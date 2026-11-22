@@ -383,6 +383,11 @@ def register(app: FastAPI, config):
         gov.revoke_permission(grant_id, actor=who, trace_id=payload.get("jti"))
         return {"ok": True}
 
+    @app.get("/api/v1/users/{user_id}/grants")
+    def list_user_grants(user_id: str, _: dict = Depends(permission("role.manage"))):
+        gov.store.get_user(user_id)
+        return {"roles": gov.list_user_roles(user_id), "permissions": gov.list_user_permissions(user_id)}
+
     @app.get("/api/v1/audit")
     def list_audit(domain_id: str | None = None, user_id: str | None = None, trace_id: str | None = None,
                    limit: int = 100, _: dict = Depends(permission("audit.read"))):

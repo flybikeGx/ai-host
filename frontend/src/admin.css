@@ -32,3 +32,6 @@
 .admin-check{flex-direction:row!important;align-items:center;gap:7px!important;}
 .admin-check input{width:auto;height:auto;}
 .admin-hint{font-size:12px;color:var(--muted,#8a8a8e);margin:0;line-height:1.5;}
+.admin-btn-row{display:flex;flex-wrap:wrap;gap:7px;}
+.admin-grants h4{font-size:12px;color:var(--muted,#6b6b70);margin:4px 0 6px;}
+.admin-grants .muted{color:var(--muted,#9a9aa0);font-size:12px;}

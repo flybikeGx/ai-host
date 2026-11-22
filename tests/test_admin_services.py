@@ -138,6 +138,50 @@ def test_gateway_call_visibility_enforced(config):
                      identity=identity)
 
 
+def test_grants_list_and_revoke_http(config, monkeypatch):
+    """权限可更改：列出某用户现有角色/权限授权，撤销后再授予即可（授权不可原地改）。"""
+    monkeypatch.setenv("AGENT_BASE_ADMIN_PASSWORD", "fixture-admin-pw")
+    from agent_base.web import create_app
+    with TestClient(create_app(config, background=False)) as client:
+        admin_h = {"Authorization": "Bearer " + client.post(
+            "/api/v1/auth/login",
+            json={"username": "admin", "password": "fixture-admin-pw"}).json()["token"]}
+        d1 = next(d for d in client.get("/api/v1/domains", headers=admin_h).json()
+                  if d["code"] == "default")
+        bob = client.post("/api/v1/users", headers=admin_h,
+                          json={"username": "grant-bob", "password": "bob-pw"}).json()
+        roles = client.get("/api/v1/roles", headers=admin_h).json()
+        viewer = next(r for r in roles if r["name"] == "viewer")
+        g1 = client.post("/api/v1/groups", headers=admin_h,
+                         json={"domain_id": d1["id"], "kind": "service", "name": "G1"}).json()
+
+        rg = client.post("/api/v1/grants/roles", headers=admin_h,
+                         json={"user_id": bob["id"], "role_id": viewer["id"], "domain_id": d1["id"],
+                               "group_id": g1["id"]}).json()
+        pg = client.post("/api/v1/grants/permissions", headers=admin_h,
+                         json={"user_id": bob["id"], "permission": "service.read",
+                               "domain_id": d1["id"]}).json()
+
+        grants = client.get(f"/api/v1/users/{bob['id']}/grants", headers=admin_h).json()
+        assert {g["id"] for g in grants["roles"]} == {rg["id"]}
+        assert {g["id"] for g in grants["permissions"]} == {pg["id"]}
+
+        # 撤销角色授权后，列表只剩直授权限；再撤销权限则二者皆空。
+        client.delete(f"/api/v1/grants/roles/{rg['id']}", headers=admin_h)
+        grants = client.get(f"/api/v1/users/{bob['id']}/grants", headers=admin_h).json()
+        assert grants["roles"] == []
+        assert {g["id"] for g in grants["permissions"]} == {pg["id"]}
+
+        client.delete(f"/api/v1/grants/permissions/{pg['id']}", headers=admin_h)
+        grants = client.get(f"/api/v1/users/{bob['id']}/grants", headers=admin_h).json()
+        assert grants["roles"] == [] and grants["permissions"] == []
+
+        # 非授权管理者不能读取他人授权清单。
+        bob_h = {"Authorization": "Bearer " + client.post(
+            "/api/v1/auth/login", json={"username": "grant-bob", "password": "bob-pw"}).json()["token"]}
+        assert client.get(f"/api/v1/users/{bob['id']}/grants", headers=bob_h).status_code == 403
+
+
 def test_admin_services_http(config, monkeypatch):
     monkeypatch.setenv("AGENT_BASE_ADMIN_PASSWORD", "fixture-admin-pw")
     from agent_base.web import create_app
