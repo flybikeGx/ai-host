@@ -171,16 +171,17 @@ function ServicesPanel({data,canWrite,canEdit,canGrant,notice}){
         <label>群组<select value={grantGroup} onChange={e=>setGrantGroup(e.target.value)}><option value="">不按组</option>{serviceGroups.map(g=><option key={g.id} value={g.id}>{g.name}</option>)}</select></label>
         {canGrant&&<>
           <div className="admin-btn-row">
-            <button className="admin-btn" onClick={grantRoleFn} disabled={!grantUser||!grantRole}><ShieldCheck size={13}/>授予角色</button>
-            <button className="admin-btn" onClick={grantPermFn} disabled={!grantUser||!grantPerm}>授予权限</button>
+            <button className="admin-btn" onClick={grantRoleFn} disabled={!grantUser||!grantRole||!!userGrants?.protected}><ShieldCheck size={13}/>授予角色</button>
+            <button className="admin-btn" onClick={grantPermFn} disabled={!grantUser||!grantPerm||!!userGrants?.protected}>授予权限</button>
             <button className="admin-btn" onClick={loadGrants} disabled={!grantUser}><RefreshCw size={13}/>现有授权</button>
           </div>
           {userGrants&&<div className="admin-grants">
             <h4>现有授权 · 撤销后重新授予即「更改」</h4>
+            {userGrants.protected&&<p className="admin-protected"><ShieldCheck size={12}/>平台管理员：权限不可修改 / 撤销</p>}
             {!userGrants.roles?.length&&!userGrants.permissions?.length&&<p className="muted">该用户暂无角色 / 权限授权。</p>}
             <ul className="admin-member-list">
-              {userGrants.roles?.map(g=><li key={`r-${g.id}`}><span><code>{g.role_name}</code><small>{scopeLabel(g.domain_id,g.group_id)}</small></span><button onClick={()=>revokeRole(g.id)} title="撤销角色授权"><X size={12}/></button></li>)}
-              {userGrants.permissions?.map(g=><li key={`p-${g.id}`}><span><code>{g.permission}</code><small>{scopeLabel(g.domain_id,g.group_id)}{g.effect==='deny'?' · 拒绝':''}</small></span><button onClick={()=>revokePerm(g.id)} title="撤销权限授权"><X size={12}/></button></li>)}
+              {userGrants.roles?.map(g=><li key={`r-${g.id}`}><span><code>{g.role_name}</code><small>{scopeLabel(g.domain_id,g.group_id)}</small></span>{!userGrants.protected&&<button onClick={()=>revokeRole(g.id)} title="撤销角色授权"><X size={12}/></button>}</li>)}
+              {userGrants.permissions?.map(g=><li key={`p-${g.id}`}><span><code>{g.permission}</code><small>{scopeLabel(g.domain_id,g.group_id)}{g.effect==='deny'?' · 拒绝':''}</small></span>{!userGrants.protected&&<button onClick={()=>revokePerm(g.id)} title="撤销权限授权"><X size={12}/></button>}</li>)}
             </ul>
           </div>}
         </>}

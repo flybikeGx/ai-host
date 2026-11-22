@@ -530,6 +530,14 @@ class ControlStore:
                 " WHERE up.user_id=? AND up.is_active=1 ORDER BY up.granted_at", (user_id,)).fetchall()
         return [dict(r) for r in rows]
 
+    def get_role_grant(self, grant_id: str) -> dict:
+        with self.connection() as conn:
+            return _row(conn, "user_roles", grant_id)
+
+    def get_permission_grant(self, grant_id: str) -> dict:
+        with self.connection() as conn:
+            return _row(conn, "user_permissions", grant_id)
+
     # ---- RBAC 求值 ----
     def role_permission_names(self, user_id: str, domain_id: str | None, group_id: str | None) -> set[str]:
         now = time.time()

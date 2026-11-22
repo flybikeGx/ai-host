@@ -182,6 +182,42 @@ def test_grants_list_and_revoke_http(config, monkeypatch):
         assert client.get(f"/api/v1/users/{bob['id']}/grants", headers=bob_h).status_code == 403
 
 
+def test_platform_admin_permissions_immutable(config, monkeypatch):
+    """平台管理员的权限不可被修改：不可撤销其 platform_admin 角色，也不可再授角色/直授权限。"""
+    monkeypatch.setenv("AGENT_BASE_ADMIN_PASSWORD", "fixture-admin-pw")
+    from agent_base.web import create_app
+    with TestClient(create_app(config, background=False)) as client:
+        admin_h = {"Authorization": "Bearer " + client.post(
+            "/api/v1/auth/login",
+            json={"username": "admin", "password": "fixture-admin-pw"}).json()["token"]}
+        roles = client.get("/api/v1/roles", headers=admin_h).json()
+        platform = next(r for r in roles if r["name"] == "platform_admin")
+        viewer = next(r for r in roles if r["name"] == "viewer")
+
+        gov = client.app.state.governance
+        admin_user = gov.store.get_user_by_username("admin")
+
+        # 清单标记 protected，platform_admin 授权不可撤销。
+        grants = client.get(f"/api/v1/users/{admin_user['id']}/grants", headers=admin_h).json()
+        assert grants["protected"] is True
+        pa_grant = next(g for g in grants["roles"] if g["role_name"] == "platform_admin")
+        assert client.delete(f"/api/v1/grants/roles/{pa_grant['id']}", headers=admin_h).status_code == 403
+
+        # 也不能再给平台管理员授角色 / 直授权限。
+        assert client.post("/api/v1/grants/roles", headers=admin_h,
+                           json={"user_id": admin_user["id"], "role_id": viewer["id"]}).status_code == 403
+        assert client.post("/api/v1/grants/permissions", headers=admin_h,
+                           json={"user_id": admin_user["id"],
+                                 "permission": "service.read"}).status_code == 403
+
+        # 普通用户仍可正常撤销（保护不误伤）。
+        bob = client.post("/api/v1/users", headers=admin_h,
+                          json={"username": "bob", "password": "bob-pw"}).json()
+        rg = client.post("/api/v1/grants/roles", headers=admin_h,
+                         json={"user_id": bob["id"], "role_id": viewer["id"]}).json()
+        assert client.delete(f"/api/v1/grants/roles/{rg['id']}", headers=admin_h).status_code == 200
+
+
 def test_admin_services_http(config, monkeypatch):
     monkeypatch.setenv("AGENT_BASE_ADMIN_PASSWORD", "fixture-admin-pw")
     from agent_base.web import create_app

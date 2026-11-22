@@ -9,7 +9,7 @@ from __future__ import annotations
 from fastapi import Depends, FastAPI, HTTPException, Request
 from pydantic import BaseModel, ConfigDict, Field
 
-from ..identity import Identity, IdentityError, get_identity, get_bearer_identity
+from ..identity import Identity, IdentityError, get_identity, get_bearer_identity, is_platform_admin
 from .gateway import Gateway
 from .registry import ServiceRegistry, service_visible
 from .service import Governance
@@ -362,31 +362,50 @@ def register(app: FastAPI, config):
         gov.remove_membership(body.user_id, body.domain_id, actor=who, trace_id=payload.get("jti"))
         return {"ok": True}
 
+    def require_not_platform_admin(user_id: str):
+        """平台管理员（全局 platform_admin 角色）的权限不可被授予/撤销修改。"""
+        if is_platform_admin(gov, user_id):
+            raise HTTPException(403, "平台管理员的权限不可修改")
+
+    def grant_by_id(table: str, grant_id: str) -> dict:
+        try:
+            return gov.store.get_role_grant(grant_id) if table == "user_roles" \
+                else gov.store.get_permission_grant(grant_id)
+        except ValueError:
+            raise HTTPException(404, "授权不存在")
+
     @app.post("/api/v1/grants/roles", status_code=201)
     def grant_role(body: RoleGrantInput, payload: dict = Depends(permission("role.manage")), who: str = Depends(actor)):
+        require_not_platform_admin(body.user_id)
         return gov.grant_role(body.user_id, body.role_id, domain_id=body.domain_id, group_id=body.group_id,
                               actor=who, trace_id=payload.get("jti"))
 
     @app.delete("/api/v1/grants/roles/{grant_id}")
     def revoke_role(grant_id: str, payload: dict = Depends(permission("role.manage")), who: str = Depends(actor)):
+        grant = grant_by_id("user_roles", grant_id)
+        require_not_platform_admin(grant["user_id"])
         gov.revoke_role(grant_id, actor=who, trace_id=payload.get("jti"))
         return {"ok": True}
 
     @app.post("/api/v1/grants/permissions", status_code=201)
     def grant_permission(body: PermissionGrantInput, payload: dict = Depends(permission("role.manage")),
                          who: str = Depends(actor)):
+        require_not_platform_admin(body.user_id)
         return gov.grant_permission(body.user_id, body.permission, domain_id=body.domain_id, group_id=body.group_id,
                                     effect=body.effect, actor=who, trace_id=payload.get("jti"))
 
     @app.delete("/api/v1/grants/permissions/{grant_id}")
     def revoke_permission(grant_id: str, payload: dict = Depends(permission("role.manage")), who: str = Depends(actor)):
+        grant = grant_by_id("user_permissions", grant_id)
+        require_not_platform_admin(grant["user_id"])
         gov.revoke_permission(grant_id, actor=who, trace_id=payload.get("jti"))
         return {"ok": True}
 
     @app.get("/api/v1/users/{user_id}/grants")
     def list_user_grants(user_id: str, _: dict = Depends(permission("role.manage"))):
         gov.store.get_user(user_id)
-        return {"roles": gov.list_user_roles(user_id), "permissions": gov.list_user_permissions(user_id)}
+        return {"roles": gov.list_user_roles(user_id), "permissions": gov.list_user_permissions(user_id),
+                "protected": is_platform_admin(gov, user_id)}
 
     @app.get("/api/v1/audit")
     def list_audit(domain_id: str | None = None, user_id: str | None = None, trace_id: str | None = None,
