@@ -101,6 +101,7 @@ class Conversations:
         self.config = config
         self.store = Store(config.data)
         self.repositories = Repositories(config)
+        self.governance_store = None  # 由 create_app 注入（收窄可见性用）
 
     def targets(self, identity=None, *, default_domain_id=None):
         """Visible Agent catalog. ``identity=None`` is the trusted local caller path.
@@ -108,18 +109,37 @@ class Conversations:
         HTTP always passes an identity: D6 keeps the Admin Agent to platform
         administrators, §7.4 filters repo Agents to the current domain and
         §8.2 treats a NULL installation domain as the default domain.
+
+        资源群组收窄（D1）：用户在某类资源上被授予了 agent 分组时，可见对象 =
+        授予分组并集（跨域分组成员一并可见）；未授予任何 agent 分组时回落域内全集。
         """
         result = []
         if identity is None or identity.platform_admin or identity.is_bootstrap:
             result.append({"id": "admin", "name": "Admin Agent", "kind": "admin", "available": self.config.runtime.get("engine", "dsh") == "dsh",
                            "description": "安装、管理和调度所有仓库 Agent", "skills": [], "mcp": ["admin"]})
+        granted_agent_groups = None
+        can_agent_read = identity.can("agent.read") if identity is not None else True
+        if (identity is not None and not identity.platform_admin and not identity.is_bootstrap
+                and self.governance_store is not None):
+            groups = self.governance_store.user_granted_groups(identity.user_id, kind="agent")
+            if groups:
+                granted_agent_groups = {g["id"] for g in groups}
+                # 群组授权自带 agent.read（组内生效），与域级 agent.read 取并集。
+                from .governance.rbac import effective_permissions as rbac_effective_permissions
+                can_agent_read = can_agent_read or any(
+                    "agent.read" in rbac_effective_permissions(
+                        self.governance_store, identity.user_id, identity.current_domain, group_id=g)
+                    for g in granted_agent_groups)
         for item in self.repositories.list():
             if item["status"] != "ready":
                 continue
             if identity is not None:
-                if identity.user_type == "service" or not identity.can("agent.read"):
+                if identity.user_type == "service" or not can_agent_read:
                     continue
-                if self._target_domain(item, default_domain_id) != identity.current_domain:
+                if granted_agent_groups is not None:
+                    if item.get("group_id") not in granted_agent_groups:
+                        continue
+                elif self._target_domain(item, default_domain_id) != identity.current_domain:
                     continue
             manifest = item["manifest"]
             result.append({"id": item["id"], "name": manifest.get("package", {}).get("name", item["repo_id"]), "kind": "repo",

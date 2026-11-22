@@ -110,7 +110,7 @@ CREATE TABLE IF NOT EXISTS user_permissions (
     granted_by TEXT, granted_at REAL NOT NULL, expires_at REAL, is_active INTEGER NOT NULL DEFAULT 1
 );
 CREATE TABLE IF NOT EXISTS groups (
-    id TEXT PRIMARY KEY, domain_id TEXT NOT NULL, kind TEXT NOT NULL DEFAULT 'service',
+    id TEXT PRIMARY KEY, domain_id TEXT, kind TEXT NOT NULL DEFAULT 'service',
     name TEXT NOT NULL, description TEXT NOT NULL DEFAULT ''
 );
 CREATE TABLE IF NOT EXISTS audit_log (
@@ -173,6 +173,18 @@ class ControlStore:
         if "huawei_w3account" not in cols:
             conn.execute("ALTER TABLE users ADD COLUMN huawei_w3account TEXT")
         conn.execute("CREATE UNIQUE INDEX IF NOT EXISTS users_w3account ON users(huawei_w3account)")
+        # 跨域分组：groups.domain_id 允许 NULL（SQLite 无法就地去掉 NOT NULL，重建表）。
+        group_cols = {row["name"]: row for row in conn.execute("PRAGMA table_info(groups)").fetchall()}
+        if "domain_id" in group_cols and group_cols["domain_id"]["notnull"]:
+            conn.execute("ALTER TABLE groups RENAME TO groups_legacy")
+            conn.execute("""
+                CREATE TABLE groups (
+                    id TEXT PRIMARY KEY, domain_id TEXT, kind TEXT NOT NULL DEFAULT 'service',
+                    name TEXT NOT NULL, description TEXT NOT NULL DEFAULT ''
+                )""")
+            conn.execute("INSERT INTO groups(id,domain_id,kind,name,description)"
+                         " SELECT id,domain_id,kind,name,description FROM groups_legacy")
+            conn.execute("DROP TABLE groups_legacy")
 
     @contextmanager
     def connection(self):
@@ -374,10 +386,11 @@ class ControlStore:
         return [dict(r) for r in rows]
 
     # ---- 分组 ----
-    def create_group(self, domain_id: str, kind: str, name: str, description: str = "") -> dict:
+    def create_group(self, domain_id: str | None, kind: str, name: str, description: str = "") -> dict:
         if kind not in {"service", "agent"}:
-            raise ValueError("kind 只支持 service / agent")
-        self.get_domain(domain_id)
+            raise ValueError("kind 只支持 service / agent（service 即网关/服务分组）")
+        if domain_id is not None:
+            self.get_domain(domain_id)
         group_id = uuid.uuid4().hex
         with self.connection() as conn:
             conn.execute("INSERT INTO groups(id,domain_id,kind,name,description) VALUES(?,?,?,?,?)",
@@ -391,9 +404,60 @@ class ControlStore:
     def list_groups(self, domain_id: str | None = None) -> list[dict]:
         with self.connection() as conn:
             if domain_id:
-                rows = conn.execute("SELECT * FROM groups WHERE domain_id=? ORDER BY name", (domain_id,)).fetchall()
+                # 跨域分组（domain_id IS NULL）对任何域都可见，但只能由平台管理员管理。
+                rows = conn.execute(
+                    "SELECT * FROM groups WHERE domain_id IS NULL OR domain_id=? ORDER BY domain_id, name",
+                    (domain_id,)).fetchall()
             else:
-                rows = conn.execute("SELECT * FROM groups ORDER BY name").fetchall()
+                rows = conn.execute("SELECT * FROM groups ORDER BY domain_id, name").fetchall()
+        return [dict(r) for r in rows]
+
+    def user_granted_groups(self, user_id: str, kind: str | None = None) -> list[dict]:
+        """用户被授予的分组（角色或直授挂在 group_id 上的并集）。"""
+        now = time.time()
+        with self.connection() as conn:
+            role_ids = [r[0] for r in conn.execute(
+                "SELECT DISTINCT ur.group_id FROM user_roles ur WHERE ur.user_id=? AND ur.is_active=1"
+                " AND (ur.expires_at IS NULL OR ur.expires_at>?) AND ur.group_id IS NOT NULL",
+                (user_id, now)).fetchall()]
+            perm_ids = [r[0] for r in conn.execute(
+                "SELECT DISTINCT up.group_id FROM user_permissions up WHERE up.user_id=? AND up.is_active=1"
+                " AND (up.expires_at IS NULL OR up.expires_at>?) AND up.group_id IS NOT NULL",
+                (user_id, now)).fetchall()]
+        groups = []
+        for group_id in sorted(set(role_ids + perm_ids)):
+            try:
+                group = self.get_group(group_id)
+            except ValueError:
+                continue
+            if kind is None or group["kind"] == kind:
+                groups.append(group)
+        return groups
+
+    def update_group(self, group_id: str, **fields) -> dict:
+        allowed = {"name", "description"}
+        if not fields or set(fields) - allowed:
+            raise ValueError("无效分组字段")
+        self.get_group(group_id)
+        with self.connection() as conn:
+            conn.execute(f"UPDATE groups SET {','.join(k + '=?' for k in fields)} WHERE id=?",
+                         (*fields.values(), group_id))
+        return self.get_group(group_id)
+
+    def delete_group(self, group_id: str):
+        """删除分组并回收其引用：服务回落到未分组（域内默认可见），指向它的
+        授权记录一律失效（收窄不能因分组删除而意外放大成全域）。"""
+        self.get_group(group_id)
+        with self.connection() as conn:
+            conn.execute("UPDATE services SET group_id=NULL WHERE group_id=?", (group_id,))
+            conn.execute("UPDATE user_roles SET is_active=0 WHERE group_id=?", (group_id,))
+            conn.execute("UPDATE user_permissions SET is_active=0 WHERE group_id=?", (group_id,))
+            conn.execute("DELETE FROM groups WHERE id=?", (group_id,))
+
+    def services_in_group(self, group_id: str) -> list[dict]:
+        self.get_group(group_id)
+        with self.connection() as conn:
+            rows = conn.execute("SELECT * FROM services WHERE group_id=? ORDER BY created", (group_id,)).fetchall()
         return [dict(r) for r in rows]
 
     # ---- 成员与授权 ----
@@ -504,7 +568,9 @@ class ControlStore:
         self.get_domain(domain_id)
         if group_id is not None:
             group = self.get_group(group_id)
-            if group["domain_id"] != domain_id:
+            if group["kind"] != "service":
+                raise ValueError("分组类型不是 service")
+            if group["domain_id"] is not None and group["domain_id"] != domain_id:
                 raise ValueError("分组不属于该域")
         now = time.time()
         service_id = uuid.uuid4().hex
@@ -541,7 +607,9 @@ class ControlStore:
             raise ValueError("transport 只支持 remote / embedded")
         if "group_id" in fields and fields["group_id"] is not None:
             group = self.get_group(fields["group_id"])
-            if group["domain_id"] != self.get_service(service_id)["domain_id"]:
+            if group["kind"] != "service":
+                raise ValueError("分组类型不是 service")
+            if group["domain_id"] is not None and group["domain_id"] != self.get_service(service_id)["domain_id"]:
                 raise ValueError("分组不属于该域")
         fields["updated"] = time.time()
         with self.connection() as conn:

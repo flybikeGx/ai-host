@@ -124,8 +124,10 @@ def create_app(config, *, background=True):
     app.state.dashboard = dashboard
     from .knowledge_web import register as register_knowledge
     register_knowledge(app, config)
+    app.state.repositories = repositories
     from .governance.web import register as register_governance
     register_governance(app, config)
+    conversations.governance_store = app.state.governance.store
     from .chat_migration import migrate_chat
     migrate_chat(repositories.store, app.state.governance.store)
     from .web_auth import register as register_browser_auth

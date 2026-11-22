@@ -3,7 +3,7 @@ import {ArrowRight,ArrowUpRight,Check,ChevronDown,Eye,EyeOff,KeyRound,LoaderCirc
 import {api,currentDomain,selectDomain} from './api';
 import './auth.css';
 
-const destinations=['/dashboard','/chat','/cron','/knowledge','/services','/workbench'];
+const destinations=['/dashboard','/chat','/cron','/knowledge','/services','/workbench','/admin'];
 function returnPath(value){
   if(!value?.startsWith('/')||value.startsWith('//'))return '/dashboard';
   try{const url=new URL(value,location.origin);return url.origin===location.origin&&destinations.includes(url.pathname)?url.pathname+url.search+url.hash:'/dashboard';}
@@ -192,6 +192,7 @@ export default function AuthShell({children}){
 
   const identity=me?pageIdentity(me,domainId):null;
   const canManage=!!session?.can_manage_workspace||!!identity?.platformAdmin;
+  const canAdmin=!!identity&&(!!identity.platformAdmin||identity.can('user.manage')||identity.can('role.manage')||identity.can('service.manage')||identity.can('audit.read'));
   const chatAccess=!!identity?.chatAccess;
 
   useEffect(()=>{
@@ -209,11 +210,13 @@ export default function AuthShell({children}){
   },[session,path,canManage]);
 
   // Chat is the only surface C6 wires to the user system. Users who can only
-  // chat stay there instead of hitting 403 responses on global admin pages.
+  // chat stay there instead of hitting 403 responses on global admin pages;
+  // the admin governance surface is an exception for platform/domain admins
+  // and auditors.
   useEffect(()=>{
     if(!session?.authenticated||!identity||path==='/login')return;
-    if(chatAccess&&!canManage&&path!=='/chat'){history.replaceState(null,'','/chat');setPath('/chat');dispatchEvent(new PopStateEvent('popstate'));}
-  },[session?.authenticated,identity,path,chatAccess,canManage]);
+    if(chatAccess&&!canManage&&!canAdmin&&path!=='/chat'){history.replaceState(null,'','/chat');setPath('/chat');dispatchEvent(new PopStateEvent('popstate'));}
+  },[session?.authenticated,identity,path,chatAccess,canManage,canAdmin]);
 
   const logout=async()=>{try{await api('auth/logout',{method:'POST'});selectDomain('');setDomainId('');setToken('');tokenRef.current='';setMe(null);setNeedsConnection(false);setNotice('你已退出登录。');await refresh();history.replaceState(null,'','/login');setPath('/login');}catch{setFailure('退出未完成，请重试。');}};
 
