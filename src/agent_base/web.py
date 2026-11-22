@@ -132,7 +132,9 @@ def create_app(config, *, background=True):
     register_browser_auth(app)
     from .identity import register as register_identity
     register_identity(app, config)
-    app.add_middleware(TrustedHostMiddleware, allowed_hosts=["localhost", "127.0.0.1", "[::1]", "testserver"])
+    app.add_middleware(TrustedHostMiddleware,
+                       allowed_hosts=config.web.get("allowed_hosts",
+                                                    ["localhost", "127.0.0.1", "[::1]", "testserver"]))
 
     @app.middleware("http")
     async def origin_guard(request: Request, call_next):

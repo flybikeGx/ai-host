@@ -108,6 +108,48 @@ def test_login_csrf_and_sso_capabilities(signed_app):
     assert client.get("/login").status_code == 200
 
 
+def test_oss_browser_login_auto_provisions_viewer(signed_app, monkeypatch):
+    """企业内网账号走 AIHub 方式：token → getUserDetail 回查 → 浏览器 HttpOnly 会话。
+
+    首次登录自动建号为低权 viewer，密码/token 不落盘（user 里没有 password_hash/api_key_hash）。
+    """
+    client, app = signed_app
+    gov = app.state.governance
+
+    class FakeOss:
+        def verify(self, token):
+            if token != "good-token":
+                raise ValueError("OSS token 无效或已过期")
+            return {"w3account": "w000001", "department": "平台部/基础设施", "region": "y"}
+
+    monkeypatch.setattr(gov, "oss", FakeOss())
+
+    # OSS 能力在会话状态里可见（前端据此显示 token 登录入口）
+    assert client.get("/api/auth/session").json()["sso"]["identity_verification_configured"] is True
+
+    # 无效 token -> 401，不建立会话
+    assert client.post("/api/auth/oss", json={"token": "bad"}).status_code == 401
+    assert not client.get("/api/auth/session").json()["authenticated"]
+
+    # 有效 token -> 浏览器 HttpOnly 会话，首次建号为低权 viewer
+    resp = client.post("/api/auth/oss", json={"token": "good-token"})
+    assert resp.status_code == 200
+    cookie = resp.headers["set-cookie"]
+    assert "HttpOnly" in cookie and "SameSite=lax" in cookie and "Max-Age=1200" in cookie
+    assert resp.json() == {"authenticated": True}
+
+    state = client.get("/api/auth/session").json()
+    assert state["authenticated"] and not state["can_manage_workspace"]
+    assert state["user"]["huawei_w3account"] == "w000001"
+    assert state["user"]["display_name"] == "平台部/基础设施"
+    assert any(role["role_name"] == "viewer" for role in state["user"]["roles"])
+    assert not {"password_hash", "api_key_hash"} & state["user"].keys()
+
+    # 二次登录复用同一工号，不重复建号
+    assert client.post("/api/auth/oss", json={"token": "good-token"}).status_code == 200
+    assert client.get("/api/auth/session").json()["user"]["id"] == state["user"]["id"]
+
+
 def test_successful_login_after_lock_expiry_creates_valid_session(signed_app):
     client, app = signed_app
     admin = app.state.governance.store.get_user_by_username("admin")

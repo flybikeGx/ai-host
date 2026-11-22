@@ -39,7 +39,9 @@ class Governance:
         self.config = config
         self.store = ControlStore(config.data)
         self._secret = _load_secret(config.data)
-        self.oss = OssAuth(config.oss["endpoint"]) if config.oss.get("endpoint") else None
+        self.oss = (OssAuth(config.oss["endpoint"],
+                            get_user_detail_path=config.oss.get("get_user_detail_path", "/auth/getUserDetail"))
+                    if config.oss.get("endpoint") else None)
 
     # ---- 引导 ----
     def bootstrap(self, admin_password: str | None = None) -> dict:

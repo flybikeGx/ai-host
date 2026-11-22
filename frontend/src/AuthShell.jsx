@@ -1,5 +1,5 @@
 import React,{useCallback,useEffect,useRef,useState} from 'react';
-import {ArrowRight,ArrowUpRight,Check,Eye,EyeOff,LoaderCircle,LogOut,ShieldCheck,User} from 'lucide-react';
+import {ArrowRight,ArrowUpRight,Check,ChevronDown,Eye,EyeOff,KeyRound,LoaderCircle,LogOut,ShieldCheck,User} from 'lucide-react';
 import {api,currentDomain,selectDomain} from './api';
 import './auth.css';
 
@@ -35,6 +35,46 @@ function pageIdentity(me,domainId){
   };
 }
 
+// 企业内网账号（OSS）登录：Web 端无法像 AIHub 桌面端那样直接读本机 .credentials.json
+// 并做 DPAPI 解密，所以改成「用户在本机 CodeAgent 取到明文 token → 粘贴到浏览器 → 平台
+// 回查 getUserDetail 认工号」。密码/token 不经过平台落盘，会话只存在 HttpOnly cookie 里。
+const OSS_POWERSHELL = `Add-Type -AssemblyName System.Security
+$c = (Get-Content "$env:USERPROFILE/.cac/.credentials.json" -Raw | ConvertFrom-Json).idaasOAuth.xAuthToken
+$b = [Convert]::FromBase64String($c)
+[Text.Encoding]::UTF8.GetString([Security.Cryptography.ProtectedData]::Unprotect($b,$null,[Security.Cryptography.DataProtectionScope]::CurrentUser))`;
+
+function OssLogin({onLogin}){
+  const [token,setToken]=useState(''),[open,setOpen]=useState(false),[busy,setBusy]=useState(false),[error,setError]=useState('');
+  const submit=async event=>{
+    event.preventDefault();if(busy)return;setBusy(true);setError('');
+    try{await api('auth/oss',{method:'POST',body:{token:token.trim()}});setToken('');await onLogin();}
+    catch(e){setError(e.status===401?e.message:'暂时无法登录，请稍后重试。');}
+    finally{setBusy(false);}
+  };
+  return <div className="auth-oss">
+    <button type="button" className="auth-oss-toggle" aria-expanded={open} onClick={()=>setOpen(v=>!v)}>
+      <KeyRound size={15}/><span>企业内网账号（OSS）登录</span><ChevronDown size={15} className={open?'flip':''}/>
+    </button>
+    {open&&<div className="auth-oss-body">
+      <p className="auth-oss-intro">本机是 Web 端，浏览器读不到 CodeAgent 的本地凭证。请在已登录华为内网账号的 Windows 机器上，按下面步骤取出 token 后粘贴登录（即 AIHub 的登录方式）。</p>
+      <ol className="auth-oss-steps">
+        <li>在装有 CodeAgent 的内网机器上登录：<code className="auth-oss-code">codeagent auth login --method idaas</code>，输入 W3 工号与密码（浏览器方式为 <code className="auth-oss-code">--method devuc</code>）。</li>
+        <li>在 PowerShell 里解密取出 token（DPAPI，仅本机本用户可解）：
+          <pre className="auth-oss-pre">{OSS_POWERSHELL}</pre>
+          浏览器方式登录时，把 <code className="auth-oss-code">.idaasOAuth.xAuthToken</code> 换成 <code className="auth-oss-code">.devUCOAuth.accessToken</code>。</li>
+        <li>把打印出的明文 token 粘贴到下方输入框，点「验证并登录」。平台用该 token 回查工号（getUserDetail）完成认证；首次登录自动建立低权限账号（viewer），不保存你的密码。</li>
+      </ol>
+      <form onSubmit={submit} aria-label="企业内网账号登录">
+        <label htmlFor="login-oss-token">访问 token</label>
+        <div className="auth-input"><KeyRound size={17}/><input id="login-oss-token" name="token" autoComplete="off" spellCheck={false} placeholder="粘贴 CodeAgent 解密出的 token" value={token} onChange={e=>setToken(e.target.value)} maxLength={8192} required disabled={busy}/></div>
+        {error&&<div className="auth-error" role="alert">{error}</div>}
+        <button className="auth-submit auth-oss-submit" type="submit" disabled={busy||!token.trim()}>{busy?<><LoaderCircle size={17} className="spin"/>正在验证…</>:<>验证并登录<ArrowRight size={18}/></>}</button>
+      </form>
+      <p className="auth-oss-note"><ShieldCheck size={13}/>token 仅用于本次登录回查，平台不落盘；登录态保存在浏览器 HttpOnly cookie 中，不对外发送明文 token。</p>
+    </div>}
+  </div>;
+}
+
 function LoginPage({session,notice,onLogin}){
   const [username,setUsername]=useState(''),[password,setPassword]=useState(''),[visible,setVisible]=useState(false),[busy,setBusy]=useState(false),[error,setError]=useState('');
   const submit=async event=>{
@@ -60,7 +100,8 @@ function LoginPage({session,notice,onLogin}){
           <button className="auth-submit" type="submit" disabled={busy||!username.trim()||!password}>{busy?<><LoaderCircle size={17} className="spin"/>正在登录…</>:<>登录工作空间<ArrowRight size={18}/></>}</button>
         </form>
         <div className="auth-account-note"><ShieldCheck size={16}/><p>账号由管理员分配。<br/>无法登录时，请联系你的平台管理员。</p></div>
-        <div className="auth-sso-note">{session.sso?.identity_verification_configured?'企业账号身份校验已配置，浏览器单点登录入口尚未接入。':'当前使用平台账号登录，企业单点登录尚未配置。'}</div>
+        <div className="auth-sso-note">{session.sso?.identity_verification_configured?'已配置企业内网账号（OSS）登录，可在下方使用 CodeAgent token 认证。':'当前使用平台账号登录，企业内网账号登录尚未配置。'}</div>
+        {session.sso?.identity_verification_configured&&<OssLogin onLogin={onLogin}/>}
         {!session.login_required&&<a className="auth-local-link" href="/dashboard">返回本地工作台<ArrowUpRight size={13}/></a>}
       </div><footer className="auth-form-footer">AGENT BASE <span>一个工作空间，连接每一次行动。</span></footer>
     </section>
