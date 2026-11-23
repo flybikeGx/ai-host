@@ -9,9 +9,9 @@ from __future__ import annotations
 from fastapi import Depends, FastAPI, HTTPException, Request
 from pydantic import BaseModel, ConfigDict, Field
 
-from ..identity import Identity, IdentityError, get_identity, get_bearer_identity
+from ..identity import Identity, IdentityError, get_identity, get_bearer_identity, is_platform_admin
 from .gateway import Gateway
-from .registry import ServiceRegistry
+from .registry import ServiceRegistry, service_visible
 from .service import Governance
 
 
@@ -59,10 +59,16 @@ class RoleInput(BaseModel):
 
 class GroupInput(BaseModel):
     model_config = ConfigDict(extra="forbid")
-    domain_id: str
+    domain_id: str | None = None  # None = 跨域分组，仅 platform_admin 可建
     kind: str = "service"
     name: str
     description: str = ""
+
+
+class GroupUpdateInput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    name: str | None = None
+    description: str | None = None
 
 
 class MembershipInput(BaseModel):
@@ -223,14 +229,127 @@ def register(app: FastAPI, config):
         return gov.create_role(body.name, description=body.description, permissions=body.permissions,
                                actor=who, trace_id=payload.get("jti"))
 
+    def require_group_scope(identity: Identity, domain_id: str | None):
+        """分组的域作用域下探：跨域分组仅平台管理员；域内分组须在自己可域内。"""
+        if identity.platform_admin or identity.is_bootstrap:
+            return
+        if domain_id is None:
+            raise IdentityError(403, "permission_denied", "只有平台管理员可以管理跨域分组")
+        if domain_id not in identity.domains:
+            raise IdentityError(403, "domain_forbidden", "只能管理自己所在域的分组")
+
+    def require_domain_scope(identity: Identity, domain_id: str | None):
+        """服务的域作用域下探：仅平台管理员/bootstrap 可跨域写，域管理员只在自己可域内。"""
+        if identity.platform_admin or identity.is_bootstrap:
+            return
+        if domain_id is None or domain_id not in identity.domains:
+            raise IdentityError(403, "domain_forbidden", "只能管理自己所在域的服务")
+
+    def scoped_service(service_id: str, identity: Identity, *, write: bool = False) -> dict:
+        """单服务作用域守卫：读走 service_visible（权限域 + 群组收窄），写走域作用域。"""
+        try:
+            service = gov.store.get_service(service_id)
+        except ValueError:
+            raise HTTPException(404, "服务不存在")
+        if write:
+            require_domain_scope(identity, service["domain_id"])
+        elif not service_visible(gov.store, identity, service):
+            raise HTTPException(403, "服务不可见")
+        return service
+
     @app.get("/api/v1/groups")
     def list_groups(domain_id: str | None = None, _: dict = Depends(current_user)):
         return gov.list_groups(domain_id)
 
     @app.post("/api/v1/groups", status_code=201)
-    def create_group(body: GroupInput, payload: dict = Depends(permission("service.manage")), who: str = Depends(actor)):
+    def create_group(body: GroupInput, payload: dict = Depends(permission("service.manage")),
+                     who: str = Depends(actor), identity: Identity = Depends(get_identity)):
+        require_group_scope(identity, body.domain_id)
         return gov.create_group(body.domain_id, body.kind, body.name, body.description,
                                 actor=who, trace_id=payload.get("jti"))
+
+    @app.get("/api/v1/users/{user_id}/groups")
+    def list_user_groups(user_id: str, kind: str | None = None,
+                         payload: dict = Depends(permission("user.manage"))):
+        gov.store.get_user(user_id)
+        return gov.list_user_groups(user_id, kind)
+
+    def scoped_group(group_id: str, identity: Identity) -> dict:
+        try:
+            group = gov.store.get_group(group_id)
+        except ValueError:
+            raise HTTPException(404, "分组不存在")
+        require_group_scope(identity, group["domain_id"])
+        return group
+
+    @app.patch("/api/v1/groups/{group_id}")
+    def update_group(group_id: str, body: GroupUpdateInput, payload: dict = Depends(permission("service.manage")),
+                     who: str = Depends(actor), identity: Identity = Depends(get_identity)):
+        scoped_group(group_id, identity)
+        fields = {k: v for k, v in body.model_dump().items() if v is not None}
+        return gov.update_group(group_id, actor=who, trace_id=payload.get("jti"), **fields)
+
+    @app.delete("/api/v1/groups/{group_id}")
+    def delete_group(group_id: str, request: Request, payload: dict = Depends(permission("service.manage")),
+                     who: str = Depends(actor), identity: Identity = Depends(get_identity)):
+        scoped_group(group_id, identity)
+        result = gov.delete_group(group_id, actor=who, trace_id=payload.get("jti"))
+        # Agent 成员引用在 runs.sqlite，分组删除时一并回收（回落未分组）。
+        request.app.state.repositories.clear_group(group_id)
+        return result
+
+    @app.get("/api/v1/groups/{group_id}/members")
+    def list_group_members(group_id: str, request: Request, _: dict = Depends(permission("service.read")),
+                           identity: Identity = Depends(get_identity)):
+        group = scoped_group(group_id, identity)
+        if group["kind"] == "service":
+            members = [{"id": s["id"], "name": s["name"], "domain_id": s["domain_id"],
+                        "status": s["status"]} for s in gov.store.services_in_group(group_id)]
+        else:
+            members = [{"id": a["id"], "name": a["manifest"].get("package", {}).get("name", a["repo_id"]),
+                        "domain_id": a.get("domain_id"), "status": a["status"]}
+                       for a in request.app.state.repositories.list() if a.get("group_id") == group_id]
+        return {"group": group, "members": members}
+
+    @app.put("/api/v1/groups/{group_id}/members/{member_id}")
+    def add_group_member(group_id: str, member_id: str, request: Request,
+                         payload: dict = Depends(permission("service.manage")),
+                         who: str = Depends(actor), identity: Identity = Depends(get_identity)):
+        group = scoped_group(group_id, identity)
+        if group["kind"] == "service":
+            service = gov.store.get_service(member_id)
+            require_group_scope(identity, service["domain_id"])
+            return gov.set_service_group(member_id, group_id, actor=who, trace_id=payload.get("jti"))
+        member = request.app.state.repositories.get(member_id)
+        require_group_scope(identity, member.get("domain_id"))
+        request.app.state.repositories.update(member_id, group_id=group_id)
+        gov.store.audit(domain_id=member.get("domain_id"), user_id=who, trace_id=payload.get("jti"),
+                        level="gateway", action="group.member_add",
+                        detail={"group_id": group_id, "agent_id": member_id})
+        return request.app.state.repositories.get(member_id)
+
+    @app.delete("/api/v1/groups/{group_id}/members/{member_id}")
+    def remove_group_member(group_id: str, member_id: str, request: Request,
+                            payload: dict = Depends(permission("service.manage")),
+                            who: str = Depends(actor), identity: Identity = Depends(get_identity)):
+        group = scoped_group(group_id, identity)
+        if group["kind"] == "service":
+            service = gov.store.get_service(member_id)
+            if service["group_id"] != group_id:
+                raise HTTPException(404, "成员不在该分组")
+            return gov.set_service_group(member_id, None, actor=who, trace_id=payload.get("jti"))
+        member = request.app.state.repositories.get(member_id)
+        if member.get("group_id") != group_id:
+            raise HTTPException(404, "成员不在该分组")
+        request.app.state.repositories.update(member_id, group_id=None)
+        gov.store.audit(domain_id=member.get("domain_id"), user_id=who, trace_id=payload.get("jti"),
+                        level="gateway", action="group.member_remove",
+                        detail={"group_id": group_id, "agent_id": member_id})
+        return request.app.state.repositories.get(member_id)
+
+    @app.get("/api/v1/agents")
+    def list_agents(request: Request, _: dict = Depends(permission("agent.read"))):
+        return request.app.state.repositories.list()
 
     @app.post("/api/v1/memberships", status_code=201)
     def add_membership(body: MembershipInput, payload: dict = Depends(permission("user.manage")),
@@ -243,26 +362,50 @@ def register(app: FastAPI, config):
         gov.remove_membership(body.user_id, body.domain_id, actor=who, trace_id=payload.get("jti"))
         return {"ok": True}
 
+    def require_not_platform_admin(user_id: str):
+        """平台管理员（全局 platform_admin 角色）的权限不可被授予/撤销修改。"""
+        if is_platform_admin(gov, user_id):
+            raise HTTPException(403, "平台管理员的权限不可修改")
+
+    def grant_by_id(table: str, grant_id: str) -> dict:
+        try:
+            return gov.store.get_role_grant(grant_id) if table == "user_roles" \
+                else gov.store.get_permission_grant(grant_id)
+        except ValueError:
+            raise HTTPException(404, "授权不存在")
+
     @app.post("/api/v1/grants/roles", status_code=201)
     def grant_role(body: RoleGrantInput, payload: dict = Depends(permission("role.manage")), who: str = Depends(actor)):
+        require_not_platform_admin(body.user_id)
         return gov.grant_role(body.user_id, body.role_id, domain_id=body.domain_id, group_id=body.group_id,
                               actor=who, trace_id=payload.get("jti"))
 
     @app.delete("/api/v1/grants/roles/{grant_id}")
     def revoke_role(grant_id: str, payload: dict = Depends(permission("role.manage")), who: str = Depends(actor)):
+        grant = grant_by_id("user_roles", grant_id)
+        require_not_platform_admin(grant["user_id"])
         gov.revoke_role(grant_id, actor=who, trace_id=payload.get("jti"))
         return {"ok": True}
 
     @app.post("/api/v1/grants/permissions", status_code=201)
     def grant_permission(body: PermissionGrantInput, payload: dict = Depends(permission("role.manage")),
                          who: str = Depends(actor)):
+        require_not_platform_admin(body.user_id)
         return gov.grant_permission(body.user_id, body.permission, domain_id=body.domain_id, group_id=body.group_id,
                                     effect=body.effect, actor=who, trace_id=payload.get("jti"))
 
     @app.delete("/api/v1/grants/permissions/{grant_id}")
     def revoke_permission(grant_id: str, payload: dict = Depends(permission("role.manage")), who: str = Depends(actor)):
+        grant = grant_by_id("user_permissions", grant_id)
+        require_not_platform_admin(grant["user_id"])
         gov.revoke_permission(grant_id, actor=who, trace_id=payload.get("jti"))
         return {"ok": True}
+
+    @app.get("/api/v1/users/{user_id}/grants")
+    def list_user_grants(user_id: str, _: dict = Depends(permission("role.manage"))):
+        gov.store.get_user(user_id)
+        return {"roles": gov.list_user_roles(user_id), "permissions": gov.list_user_permissions(user_id),
+                "protected": is_platform_admin(gov, user_id)}
 
     @app.get("/api/v1/audit")
     def list_audit(domain_id: str | None = None, user_id: str | None = None, trace_id: str | None = None,
@@ -272,66 +415,85 @@ def register(app: FastAPI, config):
     # ---- 服务注册中心 ----
     @app.get("/api/v1/registry/services")
     def registry_list(domain_id: str | None = None, request: Request = None,
+                      identity: Identity = Depends(get_identity),
                       _: dict = Depends(permission("service.read"))):
         scope = domain_id or (request.headers.get("x-domain-id") if request else None)
-        return registry.list(scope)
+        return registry.visible(identity, scope)
 
     @app.post("/api/v1/registry/services", status_code=201)
     def registry_register(body: ServiceInput, payload: dict = Depends(permission("service.write")),
-                          who: str = Depends(actor)):
+                          who: str = Depends(actor), identity: Identity = Depends(get_identity)):
+        require_domain_scope(identity, body.domain_id)
         return registry.register(body.domain_id, body.name, body.transport, body.endpoint or "",
                                  group_id=body.group_id, credential_ref=body.credential_ref,
                                  description=body.description, actor=who, trace_id=payload.get("jti"))
 
     @app.get("/api/v1/registry/services/{service_id}")
-    def registry_get(service_id: str, _: dict = Depends(permission("service.read"))):
+    def registry_get(service_id: str, _: dict = Depends(permission("service.read")),
+                     identity: Identity = Depends(get_identity)):
+        scoped_service(service_id, identity)
         return registry.get(service_id)
 
     @app.patch("/api/v1/registry/services/{service_id}")
     def registry_update(service_id: str, body: dict, payload: dict = Depends(permission("service.write")),
-                        who: str = Depends(actor)):
+                        who: str = Depends(actor), identity: Identity = Depends(get_identity)):
+        scoped_service(service_id, identity, write=True)
         allowed = {"name", "transport", "endpoint", "credential_ref", "group_id", "status", "description"}
-        return registry.update(service_id, actor=who, trace_id=payload.get("jti"),
-                               **{k: body[k] for k in allowed if k in body})
+        fields = {k: body[k] for k in allowed if k in body}
+        if "group_id" in fields and fields["group_id"] is not None:
+            try:
+                group = gov.store.get_group(fields["group_id"])
+            except ValueError:
+                raise HTTPException(404, "分组不存在")
+            require_group_scope(identity, group["domain_id"])
+        return registry.update(service_id, actor=who, trace_id=payload.get("jti"), **fields)
 
     @app.delete("/api/v1/registry/services/{service_id}")
     def registry_remove(service_id: str, payload: dict = Depends(permission("service.manage")),
-                        who: str = Depends(actor)):
+                        who: str = Depends(actor), identity: Identity = Depends(get_identity)):
+        scoped_service(service_id, identity, write=True)
         registry.remove(service_id, actor=who, trace_id=payload.get("jti"))
         return {"ok": True}
 
     @app.put("/api/v1/registry/services/{service_id}/tools")
     def registry_tools(service_id: str, body: ServiceToolsInput,
-                       payload: dict = Depends(permission("service.write")), who: str = Depends(actor)):
+                       payload: dict = Depends(permission("service.write")), who: str = Depends(actor),
+                       identity: Identity = Depends(get_identity)):
+        scoped_service(service_id, identity, write=True)
         return registry.set_tools(service_id, body.tools, actor=who, trace_id=payload.get("jti"))
 
     @app.post("/api/v1/registry/services/{service_id}/check")
     def registry_check(service_id: str, payload: dict = Depends(permission("service.read")),
-                       who: str = Depends(actor)):
+                       who: str = Depends(actor), identity: Identity = Depends(get_identity)):
+        scoped_service(service_id, identity)
         return registry.check(service_id, actor=who, trace_id=payload.get("jti"))
 
     @app.get("/api/v1/registry/services/{service_id}/server-json")
-    def registry_server_json(service_id: str, _: dict = Depends(permission("service.read"))):
+    def registry_server_json(service_id: str, _: dict = Depends(permission("service.read")),
+                             identity: Identity = Depends(get_identity)):
+        scoped_service(service_id, identity)
         return registry.server_json(service_id)
 
     # ---- 网关 ----
     @app.post("/api/v1/gateway/call")
-    def gateway_call(body: GatewayCallInput, payload: dict = Depends(current_user), request: Request = None):
+    def gateway_call(body: GatewayCallInput, payload: dict = Depends(current_user), request: Request = None,
+                     identity: Identity = Depends(get_identity)):
         try:
             return gateway.call(service_id=body.service_id, tool=body.tool, arguments=body.arguments,
                                 user_id=payload["sub"],
                                 domain_id=request.headers.get("x-domain-id") if request else None,
-                                trace_id=payload.get("jti"))
+                                trace_id=payload.get("jti"), identity=identity)
         except PermissionError as error:
             raise HTTPException(403, str(error))
         except ValueError as error:
             raise HTTPException(404, str(error))
 
     @app.api_route("/api/v1/gateway/services/{service_id}/mcp", methods=["GET", "POST", "DELETE"])
-    async def gateway_relay(service_id: str, request: Request, payload: dict = Depends(current_user)):
+    async def gateway_relay(service_id: str, request: Request, payload: dict = Depends(current_user),
+                            identity: Identity = Depends(get_identity)):
         try:
             return await gateway.relay(service_id=service_id, user_id=payload["sub"], request=request,
-                                       trace_id=payload.get("jti"))
+                                       trace_id=payload.get("jti"), identity=identity)
         except PermissionError as error:
             raise HTTPException(403, str(error))
         except ValueError as error:

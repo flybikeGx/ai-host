@@ -106,6 +106,28 @@ class ServiceClient:
                     "error": f"{type(error).__name__}: {str(error)[:200]}", "tools": []}
 
 
+def service_visible(store: ControlStore, identity, service: dict) -> bool:
+    """服务可见性收窄（D1），集中一处供目录列表与网关共用。
+
+    - 受信任本地 / 系统身份 / 平台管理员 / bootstrap 旁路：见全部。
+    - service 账号：不可见。
+    - 用户被授予 service 分组 → 仅这些分组成员可见（跨域分组成员一并可见）。
+    - 未授任何 service 分组 → 回落其可域内全集。
+
+    未来方案 A（服务原生多权限域）只改这一处判定：把 ``service["domain_id"]``
+    替换为 ``service_domains(service_id)`` 关联表求值即可，调用点无需变更。
+    """
+    if identity is None or getattr(identity, "mode", None) == "system" \
+            or identity.platform_admin or identity.is_bootstrap:
+        return True
+    if getattr(identity, "user_type", None) == "service":
+        return False
+    granted = store.user_granted_groups(identity.user_id, kind="service")
+    if granted:
+        return service.get("group_id") in {g["id"] for g in granted}
+    return service.get("domain_id") in identity.domains
+
+
 class ServiceRegistry:
     """治理面服务目录门面：注册/发现/健康检查/``server.json``，依赖 ``ControlStore``。"""
 
@@ -150,6 +172,18 @@ class ServiceRegistry:
 
     def list(self, domain_id: str | None = None) -> list[dict]:
         return [self.describe(s) for s in self.store.list_services(domain_id)]
+
+    def visible(self, identity=None, domain_id: str | None = None) -> list[dict]:
+        """按 D1 收窄后的服务目录。
+
+        ``domain_id`` 仅作受信任身份（本地/系统/平台管理员/bootstrap）浏览某域的显式初筛；
+        非受信任身份一律以 ``service_visible`` 判定，不做调用方传域的预筛——跨域群组授权时
+        成员可能不在请求域内，预筛会错误收窄可见集。
+        """
+        trusted = identity is None or getattr(identity, "mode", None) == "system" \
+            or identity.platform_admin or identity.is_bootstrap
+        services = self.store.list_services(domain_id) if trusted else self.store.list_services()
+        return [self.describe(s) for s in services if service_visible(self.store, identity, s)]
 
     def get(self, service_id: str) -> dict:
         return self.describe(self.store.get_service(service_id))

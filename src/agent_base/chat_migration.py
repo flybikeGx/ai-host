@@ -28,7 +28,7 @@ def migrate_chat(store, control):
         with store.connection() as conn:
             missing = [(table, column) for table, columns in (
                 ("conversations", ("owner_user_id", "domain_id")),
-                ("repo_installations", ("domain_id",)))
+                ("repo_installations", ("domain_id", "group_id")))
                 for column in columns
                 if column not in {r["name"] for r in conn.execute(f"PRAGMA table_info({table})")}]
             backup = store.db.with_name("runs.sqlite.pre-chat-multiuser")

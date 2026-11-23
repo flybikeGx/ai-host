@@ -85,11 +85,16 @@ class Repositories:
         return None
 
     def update(self, installation_id, **fields):
-        allowed = {"status", "pid", "birth", "endpoint", "error", "enabled", "restart_attempts", "next_retry"}
+        allowed = {"status", "pid", "birth", "endpoint", "error", "enabled", "restart_attempts", "next_retry", "group_id"}
         if not fields or fields.keys() - allowed:
             raise ValueError("无效安装字段")
         with self.store.connection() as conn:
             conn.execute(f"UPDATE repo_installations SET {','.join(k+'=?' for k in fields)} WHERE id=?", (*fields.values(), installation_id))
+
+    def clear_group(self, group_id):
+        """分组删除时回收 Agent 成员引用，回落到未分组（域内默认可见）。"""
+        with self.store.connection() as conn:
+            conn.execute("UPDATE repo_installations SET group_id=NULL WHERE group_id=?", (group_id,))
 
     def install(self, origin, ref=None, *, checkout=None, commit=None, deadline=None, cancelled=lambda: False, domain_id=None):
         origin = str(Path(origin).expanduser().resolve()) if Path(origin).expanduser().exists() else origin
