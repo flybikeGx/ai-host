@@ -12,10 +12,16 @@ import httpx
 
 
 class OssAuth:
-    """OSS 身份回查门面。endpoint 为 OSS 服务根地址（如 ``http://127.0.0.1:8890``）。"""
+    """OSS 身份回查门面。endpoint 为 OSS 服务根地址（如 ``http://127.0.0.1:8890``）。
 
-    def __init__(self, endpoint: str, *, http_transport=None, timeout: float = 10.0):
+    ``get_user_detail_path`` 为回查路径，默认 ``/auth/getUserDetail``（本地 mock），
+    真实华为内网为 ``/codeAgentPro/auth/internal/getUserDetail``。
+    """
+
+    def __init__(self, endpoint: str, *, get_user_detail_path: str = "/auth/getUserDetail",
+                 http_transport=None, timeout: float = 10.0):
         self.endpoint = endpoint.rstrip("/")
+        self.get_user_detail_path = get_user_detail_path
         self.http_transport = http_transport
         self.timeout = timeout
 
@@ -27,7 +33,7 @@ class OssAuth:
         try:
             with httpx.Client(timeout=self.timeout, trust_env=False, transport=self.http_transport) as client:
                 response = client.post(
-                    f"{self.endpoint}/auth/getUserDetail",
+                    f"{self.endpoint}{self.get_user_detail_path}",
                     headers={"X-Auth-Token": token},
                 )
         except httpx.HTTPError as error:

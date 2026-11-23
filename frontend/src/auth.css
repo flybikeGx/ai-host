@@ -33,6 +33,20 @@
 .auth-account-note{display:flex;align-items:flex-start;gap:9px;border-top:1px solid #e2e6de;margin-top:30px;padding-top:23px;color:#7a8976}
 .auth-account-note p{font-size:10px;line-height:1.9;margin:0}.auth-account-note svg{margin-top:2px;flex:none}
 .auth-sso-note{font-size:10px;line-height:1.8;color:#798476;margin-top:21px}
+.auth-oss{margin-top:16px;border:1px solid #e2e6de;border-radius:10px;background:#fff;overflow:hidden}
+.auth-oss-toggle{display:flex;align-items:center;gap:9px;width:100%;padding:12px 14px;border:0;background:transparent;color:#38533f;font:inherit;font-size:11px;font-weight:550;cursor:pointer;text-align:left}
+.auth-oss-toggle>svg:first-child{color:#68835f;flex:none}
+.auth-oss-toggle>svg:last-child{margin-left:auto;color:#91a092;transition:transform .15s}
+.auth-oss-toggle>svg.flip{transform:rotate(180deg)}
+.auth-oss-body{padding:3px 14px 16px;border-top:1px solid #eef1ea}
+.auth-oss-intro{font-size:10px;line-height:1.9;color:#6f7a72;margin:12px 0 0}
+.auth-oss-steps{margin:12px 0 0;padding-left:18px;font-size:10px;line-height:1.9;color:#5c6b60}
+.auth-oss-steps li{margin:0 0 11px}
+.auth-oss-code{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:9.5px;background:#f0f3eb;color:#3d5b46;padding:1px 5px;border-radius:4px}
+.auth-oss-pre{margin:7px 0 4px;padding:11px 12px;background:#192d29;color:#d6e5cc;border-radius:8px;font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:9px;line-height:1.7;overflow:auto;white-space:pre}
+.auth-oss-submit{margin-top:18px}
+.auth-oss-note{display:flex;align-items:flex-start;gap:7px;margin-top:13px;font-size:9px;line-height:1.7;color:#82907c}
+.auth-oss-note svg{margin-top:2px;flex:none}
 .auth-form-footer{display:flex;align-items:center;justify-content:space-between;width:100%;max-width:354px;color:#83907e;font-size:8px;letter-spacing:1.3px;gap:15px}
 .auth-form-footer>span{letter-spacing:0;font-size:9px}.auth-local-link{display:flex;align-items:center;gap:4px;color:#52725c;font-size:10px;margin-top:18px;text-decoration:none;width:fit-content}
 .auth-error,.auth-notice{padding:11px 13px;font-size:11px;line-height:1.8;border-radius:7px;margin:16px 0 0;overflow-wrap:anywhere}.auth-error{background:#fbefeb;color:#9b4338;border:1px solid #efd8d1}.auth-notice{background:#edf2e9;color:#506448;border:1px solid #dee7d7;margin-bottom:16px}

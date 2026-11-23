@@ -115,6 +115,7 @@ def main():
     knowledge_mock.add_argument("--port", type=int, default=8892)
     serve = commands.add_parser("serve", help="启动本地 Web API/UI 和调度器")
     serve.add_argument("--port", type=int, default=8765)
+    serve.add_argument("--host", help="监听地址（默认取配置 web.host，再退到 127.0.0.1）")
     worker = commands.add_parser("worker", help="运行持久化队列和 cron 调度，无 Web")
     worker.add_argument("--once", action="store_true")
     work = commands.add_parser("work", help="管理可重复触发的工作")
@@ -225,7 +226,10 @@ def main():
         if args.action == "serve":
             import uvicorn
             from .web import create_app
-            uvicorn.run(create_app(config), host="127.0.0.1", port=args.port)
+            host = args.host or config.web.get("host", "127.0.0.1")
+            uvicorn.run(create_app(config), host=host, port=args.port,
+                        proxy_headers=True,
+                        forwarded_allow_ips=config.web.get("forwarded_allow_ips", "127.0.0.1"))
             return
         if args.action == "oss-mock":
             import uvicorn
