@@ -25,6 +25,11 @@ class BrowserLogin(BaseModel):
     password: str = Field(min_length=1, max_length=4096)
 
 
+class BrowserOssLogin(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    token: str = Field(min_length=1, max_length=8192)
+
+
 class BrowserAuth:
     def __init__(self, governance):
         self.gov = governance
@@ -74,6 +79,20 @@ class BrowserAuth:
             with self.gov.store.connection() as conn:
                 conn.execute("DELETE FROM browser_sessions WHERE hash=?", (self.digest(cookie),))
 
+    def establish(self, request: Request, user_id: str) -> JSONResponse:
+        """Rotate the session cookie onto ``user_id`` and return a no-store response."""
+        self.revoke(request)
+        secret = secrets.token_urlsafe(32)
+        now = time.time()
+        with self.gov.store.connection() as conn:
+            conn.execute("DELETE FROM browser_sessions WHERE expires<=?", (now,))
+            conn.execute("INSERT INTO browser_sessions VALUES(?,?,?,?)",
+                         (self.digest(secret), user_id, now, now + SESSION_SECONDS))
+        result = JSONResponse({"authenticated": True}, headers={"Cache-Control": "no-store"})
+        result.set_cookie(COOKIE, secret, max_age=SESSION_SECONDS, httponly=True,
+                          secure=request.url.scheme == "https", samesite="lax", path="/")
+        return result
+
     def require_workspace(self, request: Request):
         identity = self.identity(request)
         if not identity:
@@ -105,17 +124,17 @@ def register(app):
             account = browser.gov.login(body.username.strip(), body.password)["user"]
         except ValueError as error:
             raise HTTPException(401, str(error))
-        browser.revoke(request)
-        secret = secrets.token_urlsafe(32)
-        now = time.time()
-        with browser.gov.store.connection() as conn:
-            conn.execute("DELETE FROM browser_sessions WHERE expires<=?", (now,))
-            conn.execute("INSERT INTO browser_sessions VALUES(?,?,?,?)",
-                         (browser.digest(secret), account["id"], now, now + SESSION_SECONDS))
-        result = response({"authenticated": True})
-        result.set_cookie(COOKIE, secret, max_age=SESSION_SECONDS, httponly=True,
-                          secure=request.url.scheme == "https", samesite="lax", path="/")
-        return result
+        return browser.establish(request, account["id"])
+
+    @app.post("/api/auth/oss")
+    def login_oss(body: BrowserOssLogin, request: Request):
+        # AIHub 的登录方式：CodeAgent 取到的 token → getUserDetail 回查工号 →
+        # 自动建号（首次 viewer）→ 落成浏览器 HttpOnly 会话。密码不经过平台。
+        try:
+            account = browser.gov.login_with_oss(body.token.strip())["user"]
+        except ValueError as error:
+            raise HTTPException(401, str(error))
+        return browser.establish(request, account["id"])
 
     @app.post("/api/auth/logout")
     def logout(request: Request):
