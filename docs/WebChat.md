@@ -27,6 +27,21 @@
 
 Enter 发送，Shift+Enter 换行。工具卡片可展开真实参数与结果；原生推理文本不展示。Markdown 禁止原始 HTML，远程图片不自动加载。
 
+## 内网 HTTP 与浏览器能力
+
+应用不强制 HTTPS，可直连内网 HTTP，也可由 Nginx 等反向代理终止 TLS 后转发 HTTP。TLS 部署不改变消息协议；明文 HTTP 不提供传输加密，是否暴露到内网仍由部署层的监听、认证和访问控制决定。
+
+消息的 `client_key` 是前端生成的非安全临时键，只用于同一会话内请求失败后的重试去重，不是身份、归属、权限凭据或持久对象 ID。后端生成权威 `turn.id`，消息响应与 SSE 事件都用它关联；前端不会为取 UUID 增加请求。待重试文本和键保留在当前标签页的 `sessionStorage`，刷新后可人工重试，不会自动重发；收到成功响应即清理。持久对象 ID 和安全凭据仍由后端生成，服务端不会凭 `client_key` 判定身份或权限。
+
+| 浏览器能力 | 调用位置与场景 | 内网 HTTP 行为与回退 |
+| --- | --- | --- |
+| `crypto.randomUUID` / `getRandomValues` | `frontend/src/api.js` 的 `newClientKey`，发送消息时生成重试键 | 检测对象和方法并捕获调用异常；依次降级到随机字节、时间戳 + 页面内递增序号 + 非安全随机数。该回退只保证非安全用途的唯一性，不作安全 token |
+| `navigator.clipboard.writeText` | `frontend/src/api.js` 的 `copyText`，点击“复制回复” | 不可用或权限拒绝时尝试用户手势内的传统复制；仍失败则打开已选中文本的手动复制窗口，不产生未处理异常 |
+| `sessionStorage` | `frontend/src/main.jsx`，保存和恢复当前标签页草稿 | 不是安全上下文专属能力，HTTP 同源语义不变；按对话键保存，成功发送后清理 |
+| Fetch / SSE / Blob 下载 | `frontend/src/api.js`、`frontend/src/main.jsx`，API、事件流与产物下载 | 均非安全上下文专属能力；HTTP 可运行但不加密。SSE 响应保留 `X-Accel-Buffering: no`，代理不应缓冲事件流 |
+
+直连 HTTP 的登录 Cookie 不设置 `Secure`；直接 HTTPS 或受信代理声明 HTTPS 时，工作台和知识库管理 Cookie 都设置 `Secure`。当前 `agent-base serve` 默认仅绑定 `127.0.0.1`，Uvicorn 默认仅信任 `127.0.0.1` / `::1` 的转发协议头；使用其他代理地址时须在部署配置中显式收窄信任，不能接受任意客户端伪造的 `X-Forwarded-Proto`。本次兼容修复没有放开默认监听地址或 Host 白名单。
+
 网页普通对话不自动执行 entrypoint 或独立 completion 检查；成功标记 `conversation_only`。要交付可验证的后台结果，请让 Admin 提交 Run，见 [运行契约](RepoContract.md)。
 
 ## 常见问题

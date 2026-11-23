@@ -10,7 +10,7 @@ import DashboardPage from './DashboardPage';
 import KnowledgePage from './KnowledgePage';
 import ServicesPage from './ServicesPage';
 import AuthShell from './AuthShell';
-import {api} from './api';
+import {api,copyText,newClientKey} from './api';
 
 const routeView=()=>location.pathname==='/chat'?'chat':location.pathname==='/cron'?'cron':location.pathname==='/knowledge'?'knowledge':location.pathname==='/services'?'services':'dashboard';
 const busy = status => ['queued','running'].includes(status);
@@ -18,6 +18,7 @@ const statusText = {queued:'排队中',running:'正在回复',succeeded:'已完�
 const initials = name => name==='Admin Agent'?'A':(name||'Agent').slice(0,1).toUpperCase();
 const time = value => new Date(value*1000).toLocaleTimeString('zh-CN',{hour:'2-digit',minute:'2-digit'});
 const phaseText = phase => ({turn_start:'准备回复',step_start:'正在处理',step_end:'继续处理',turn_end:'正在收尾'}[phase]||'正在处理');
+const pendingMessage = id => {try{const value=JSON.parse(sessionStorage.getItem('agent-pending:'+id)||'null');return value&&typeof value.text==='string'&&typeof value.key==='string'?{id,text:value.text,key:value.key}:null;}catch{return null;}};
 
 function applyEvent(current,event){
   if(!current||event.conversation_id!==current.conversation.id||event.seq<=current.cursor)return current;
@@ -54,7 +55,7 @@ function App({session,onLogout}){
   const [snapshot,setSnapshot]=useState(null),[loading,setLoading]=useState(false),[sending,setSending]=useState(false),[error,setError]=useState('');
   const [token,setToken]=useState(''),[showToken,setShowToken]=useState(false),[tokenDraft,setTokenDraft]=useState('');
   const [showSettings,setShowSettings]=useState(false),[mobileNav,setMobileNav]=useState(false),[archived,setArchived]=useState(false),[search,setSearch]=useState('');
-  const [draft,setDraft]=useState(''),[model,setModel]=useState(''),[effort,setEffort]=useState('high'),[connected,setConnected]=useState(false),[copied,setCopied]=useState(null),[editing,setEditing]=useState(false),[titleDraft,setTitleDraft]=useState('');
+  const [draft,setDraft]=useState(''),[model,setModel]=useState(''),[effort,setEffort]=useState('high'),[connected,setConnected]=useState(false),[copied,setCopied]=useState(null),[manualCopy,setManualCopy]=useState(null),[editing,setEditing]=useState(false),[titleDraft,setTitleDraft]=useState('');
   const [nearBottom,setNearBottom]=useState(true);
   const agentList=useRef(null);
   const viewport=useRef(null),textarea=useRef(null),cursor=useRef(0),activeId=useRef(selected),autoScroll=useRef(true),pending=useRef(null),latestToken=useRef(token);
@@ -75,8 +76,9 @@ function App({session,onLogout}){
 
   useEffect(()=>{
     const control=new AbortController();let cancelled=false;cursor.current=0;setSnapshot(null);setError('');setLoading(!!selected);setConnected(false);autoScroll.current=true;
-    if(!selected){setDraft(sessionStorage.getItem('agent-draft:new:'+targetId)||'');return()=>control.abort();}
-    setDraft(sessionStorage.getItem('agent-draft:'+selected)||'');
+    if(!selected){pending.current=null;setDraft(sessionStorage.getItem('agent-draft:new:'+targetId)||'');return()=>control.abort();}
+    const retry=pendingMessage(selected);pending.current=retry;
+    const savedDraft=sessionStorage.getItem('agent-draft:'+selected);setDraft(savedDraft??retry?.text??'');
     const sleep=ms=>new Promise(resolve=>{const timer=setTimeout(resolve,ms);control.signal.addEventListener('abort',()=>{clearTimeout(timer);resolve()},{once:true});});
     async function follow(){
       try{
@@ -121,17 +123,18 @@ function App({session,onLogout}){
     let id=selected;
     try{
       if(!id){const chat=await api('conversations',{token,method:'POST',body:{target:targetId,model:model||defaults.model,effort}});id=chat.id;choose(id,chat.target);}
-      const previous=pending.current;
-      const key=previous&&previous.id===id&&previous.text===value?previous.key:crypto.randomUUID();pending.current={id,text:value,key};
+      const previous=pending.current?.id===id?pending.current:pendingMessage(id);
+      const key=previous&&previous.text===value?previous.key:newClientKey();pending.current={id,text:value,key};
+      sessionStorage.setItem('agent-pending:'+id,JSON.stringify(pending.current));
       const turn=await api(`conversations/${id}/messages`,{token,method:'POST',body:{text:value,client_key:key}});
       setSnapshot(current=>current&&current.conversation.id===id&&!current.turns.some(t=>t.id===turn.id)?{...current,turns:[...current.turns,turn]}:current);
-      setDraft('');sessionStorage.removeItem('agent-draft:'+id);sessionStorage.removeItem('agent-draft:new:'+targetId);pending.current=null;reload().catch(reportError);
+      setDraft('');sessionStorage.removeItem('agent-draft:'+id);sessionStorage.removeItem('agent-draft:new:'+targetId);sessionStorage.removeItem('agent-pending:'+id);pending.current=null;reload().catch(reportError);
     }catch(e){reportError(e)}finally{setSending(false);}
   };
   const stop=async()=>{try{await api(`conversations/${selected}/stop`,{token,method:'POST',body:{}})}catch(e){reportError(e)}};
   const rename=async()=>{setEditing(false);if(!titleDraft.trim()||titleDraft===title)return;try{const c=await api('conversations/'+selected,{token,method:'PATCH',body:{title:titleDraft}});setSnapshot(s=>({...s,conversation:c}));await reload()}catch(e){reportError(e)}};
   const archive=async()=>{try{await api('conversations/'+selected,{token,method:'PATCH',body:{archived:!isArchived}});choose(null);setTargetId(null);setSnapshot(null);await reload()}catch(e){reportError(e)}};
-  const copy=async(text,id)=>{try{await navigator.clipboard.writeText(text);setCopied(id);setTimeout(()=>setCopied(null),1800)}catch{setError('无法自动复制，请选择文本复制')}};
+  const copy=async(text,id)=>{if(await copyText(text)){setCopied(id);setTimeout(()=>setCopied(null),1800)}else{setCopied(null);setManualCopy({id,text})}};
   const download=async path=>{try{const response=await fetch(`/api/conversations/${selected}/download?path=${encodeURIComponent(path)}`,{headers:token?{Authorization:'Bearer '+token}:{}});if(!response.ok)throw new Error('文件不可用，请检查会话产物');const url=URL.createObjectURL(await response.blob());const anchor=document.createElement('a');anchor.href=url;anchor.download=path.split('/').pop();anchor.click();setTimeout(()=>URL.revokeObjectURL(url),1000);}catch(e){reportError(e)}};
   const starters=target.kind==='admin'?['现在安装了哪些 Agent？它们能做什么？','检查所有已安装 Agent 的 MCP 服务状态。','我想安装一个新的 Git 仓库，从哪里开始？']:['介绍你的职责、技能和可用工具。','使用你的 skill 和 MCP，运行一次示例任务。','你生成的报告会保存在哪里？'];
   const agentName=id=>targets.find(t=>t.id===id)?.name||chats.find(c=>c.target===id)?.spec?.agent_name||'Agent';
@@ -163,6 +166,7 @@ function App({session,onLogout}){
       {!nearBottom&&turns.length>0&&<button className="jump-bottom" aria-label="回到底部" onClick={()=>{autoScroll.current=true;viewport.current.scrollTo({top:viewport.current.scrollHeight,behavior:'smooth'})}}><ArrowDown size={16}/></button>}
       {(targetId||selected)&&<section className="composer-area">{error&&<div className="error-banner" role="alert"><span>{error}</span><button className="icon-button" aria-label="关闭提示" onClick={()=>setError('')}><X size={14}/></button></div>}{isArchived&&<div className="archived-note">此对话已归档。点击右上角归档按钮可恢复。</div>}<div className="composer"><textarea ref={textarea} aria-label="消息" placeholder={`给 ${target.name} 发送消息…`} rows={2} value={draft} disabled={isArchived||target.available===false} onChange={e=>editDraft(e.target.value)} onKeyDown={e=>{if(e.key==='Enter'&&!e.shiftKey&&!e.nativeEvent.isComposing){e.preventDefault();send();}}}/><div className="composer-toolbar"><div className="model-controls"><Bot size={14}/><input aria-label="模型" title={selected?'模型在创建对话时确定；新建对话可更改':'模型 ID'} value={model} placeholder="模型 ID" disabled={!!selected} onChange={e=>setModel(e.target.value)}/><span className="toolbar-divider"/><select aria-label="推理强度" value={effort} disabled={!!selected} onChange={e=>setEffort(e.target.value)}>{['low','medium','high','max'].map(value=><option key={value} value={value}>{({low:'低',medium:'中',high:'高',max:'最高'})[value]}强度</option>)}</select></div>{activeTurn?<button className="stop-button" aria-label="停止回复" onClick={stop} disabled={activeTurn.stopping}><Square size={12} fill="currentColor"/>{activeTurn.stopping?'停止中':'停止'}</button>:<button className="send-button" aria-label="发送消息" onClick={()=>send()} disabled={sending||!draft.trim()||isArchived||target.available===false}>{sending?<LoaderCircle size={17} className="spin"/>:<ArrowUp size={18}/>}</button>}</div></div><div className="composer-caption"><span><kbd>Enter</kbd> 发送 · <kbd>Shift Enter</kbd> 换行</span><span>{activeTurn?'切换对话或刷新页面不会中断回复':'请核对 Agent 的输出与执行结果'}</span></div></section>}
     </main>}
+    {manualCopy&&<div className="modal-overlay"><section className="connection-modal manual-copy-modal" role="dialog" aria-modal="true" aria-labelledby="manual-copy-title"><div className="modal-header"><Copy size={22}/><button className="icon-button" aria-label="关闭手动复制" onClick={()=>setManualCopy(null)}><X size={18}/></button></div><h2 id="manual-copy-title">手动复制</h2><p>浏览器未允许自动复制。文本已选中，请按 Ctrl+C（macOS 为 ⌘C）复制。</p><textarea aria-label="待复制文本" readOnly value={manualCopy.text} autoFocus onFocus={e=>e.currentTarget.select()}/><button className="primary-button" onClick={()=>setManualCopy(null)}>完成</button></section></div>}
     {showToken&&<div className="modal-overlay"><form className="connection-modal" onSubmit={e=>{e.preventDefault();setToken(tokenDraft);setShowToken(false);setError('')}}><div className="modal-header"><KeyRound size={22}/><button className="icon-button" type="button" aria-label="关闭连接设置" onClick={()=>setShowToken(false)}><X size={18}/></button></div><h2>连接本地服务</h2><p>如果服务配置了管理 Token，在这里填写。Token 仅保留在当前页面内存中。</p><label>管理 Token<input type="password" autoComplete="off" placeholder="未配置时留空" value={tokenDraft} onChange={e=>setTokenDraft(e.target.value)} autoFocus/></label><button className="primary-button" type="submit">连接</button></form></div>}
   </div>;
 }

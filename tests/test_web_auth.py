@@ -3,6 +3,7 @@ import time
 
 import pytest
 from fastapi.testclient import TestClient
+from uvicorn.middleware.proxy_headers import ProxyHeadersMiddleware
 
 from agent_base.web import create_app
 from agent_base.web_auth import COOKIE
@@ -30,6 +31,7 @@ def test_browser_login_restore_and_legacy_api(signed_app):
     assert response.status_code == 200
     cookie = response.headers["set-cookie"]
     assert "HttpOnly" in cookie and "SameSite=lax" in cookie and "Max-Age=1200" in cookie
+    assert "Secure" not in cookie
     assert "token" not in response.json()
     state = client.get("/api/auth/session").json()
     assert state["authenticated"] and state["can_manage_workspace"]
@@ -42,6 +44,30 @@ def test_browser_login_restore_and_legacy_api(signed_app):
     with TestClient(app) as restored:
         restored.cookies.set(COOKIE, client.cookies.get(COOKIE))
         assert restored.get("/api/auth/session").json()["authenticated"]
+
+
+def test_https_and_only_trusted_proxy_make_cookies_secure(signed_app):
+    _, app = signed_app
+    payload = {"username": "admin", "password": "fixture-browser-password"}
+    with TestClient(app, base_url="https://testserver") as direct_https:
+        response = direct_https.post("/api/auth/login", json=payload)
+        assert "Secure" in response.headers["set-cookie"]
+        ticket = app.state.knowledge.issue("bootstrap", {"actor": "local-admin"}, 60)
+        connected = direct_https.post("/api/knowledge/connect", json={"ticket": ticket})
+        assert "Secure" in connected.headers["set-cookie"]
+    with TestClient(app, base_url="http://testserver") as direct_http:
+        response = direct_http.post("/api/auth/login", json=payload, headers={"X-Forwarded-Proto": "https"})
+        assert "Secure" not in response.headers["set-cookie"]
+        ticket = app.state.knowledge.issue("bootstrap", {"actor": "local-admin"}, 60)
+        connected = direct_http.post("/api/knowledge/connect", json={"ticket": ticket})
+        assert "Secure" not in connected.headers["set-cookie"]
+    trusted = ProxyHeadersMiddleware(app, trusted_hosts="testclient")
+    with TestClient(trusted, base_url="http://testserver") as proxied:
+        response = proxied.post("/api/auth/login", json=payload, headers={"X-Forwarded-Proto": "https"})
+        assert "Secure" in response.headers["set-cookie"]
+        ticket = app.state.knowledge.issue("bootstrap", {"actor": "local-admin"}, 60)
+        connected = proxied.post("/api/knowledge/connect", json={"ticket": ticket}, headers={"X-Forwarded-Proto": "https"})
+        assert "Secure" in connected.headers["set-cookie"]
 
 
 def test_logout_revokes_copied_cookie(signed_app):
