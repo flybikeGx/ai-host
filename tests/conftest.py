@@ -22,6 +22,9 @@ def config(tmp_path):
     from agent_base.knowledge_service import KnowledgeService
     if (configuration.data / 'knowledge/service.json').exists():
         KnowledgeService(configuration).stop()
+    from agent_base.filehub_service import FileHubService
+    if (configuration.data / 'file-hub/service.json').exists():
+        FileHubService(configuration).stop()
 
 
 @pytest.fixture

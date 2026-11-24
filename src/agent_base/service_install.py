@@ -34,11 +34,24 @@ from .store import Store
 
 INSTALL_DEADLINE = 900
 STARTUP_WAIT = 60
+LAUNCHER_EXIT_GRACE = 5
 DRAIN_TIMEOUT = 30
 
 
 def gateway_token_path(deployment_root: Path) -> Path:
     return deployment_root / "token"
+
+
+def gateway_argv(config_path, deployment_id: str, launch_id: str) -> list:
+    """Render the deployment gateway command line.
+
+    The launch id uses ``--launch-id=VALUE``: it is a random URL-safe token that
+    can begin with ``-``, which a separate argv element would make argparse read
+    as an option (``error: argument --launch-id: expected one argument``).
+    """
+    return [sys.executable, "-m", "agent_base.deployment_gateway",
+            "--config", str(config_path), "--deployment", deployment_id,
+            f"--launch-id={launch_id}"]
 
 
 class ManagedServices:
@@ -267,7 +280,8 @@ class ManagedServices:
                     deployment_id, revision_id=previous["revision_id"], config=previous["config"],
                     config_revision=previous["config_revision"], desired_state=previous["desired_state"],
                     generation=previous["generation"], gateway_pid=previous["gateway_pid"],
-                    gateway_birth=previous["gateway_birth"], observed_state=previous["observed_state"],
+                    gateway_birth=previous["gateway_birth"], gateway_launch_id=previous.get("gateway_launch_id"),
+                    observed_state=previous["observed_state"],
                     observed_at=previous["observed_at"], observed_evidence=previous["observed_evidence"],
                     verification=previous["verification"], endpoint=previous["endpoint"])
                 self.services.health_event(deployment_id, "process", "upgrade_rejected_restored",
@@ -287,7 +301,7 @@ class ManagedServices:
                                             config=previous["config"],
                                             config_revision=previous["config_revision"],
                                             desired_state="stopped", gateway_pid=None, gateway_birth=None,
-                                            observed_state="stopped", observed_at=time.time(),
+                                            gateway_launch_id=None, observed_state="stopped", observed_at=time.time(),
                                             observed_evidence=encoded({"kind": "upgrade_failed",
                                                                        "candidate_revision": plan.get("revision_id")}),
                                             verification=previous["verification"], endpoint=None)
@@ -350,7 +364,7 @@ class ManagedServices:
             # failed candidate must not silently replace the serving revision.
             previous = {key: deployment[key] for key in
                         ("revision_id", "config", "config_revision", "desired_state", "generation",
-                         "gateway_pid", "gateway_birth", "observed_state", "observed_at",
+                         "gateway_pid", "gateway_birth", "gateway_launch_id", "observed_state", "observed_at",
                          "observed_evidence", "verification", "endpoint")}
             plan = {**plan, "previous": previous, "candidate_revision_id": revision_id}
             self.services.update_operation(operation_id, plan=plan)
@@ -478,7 +492,7 @@ class ManagedServices:
                 raise ValueError("部署已标记删除")
             health = self.gateway_health(deployment)
             if health and health.get("gateway_alive"):
-                return deployment
+                return self._reload(deployment_id)
             return self._start_external_locked(deployment, reason, root)
 
     def _start_external_locked(self, deployment: dict, reason: str, root: Path) -> dict:
@@ -493,36 +507,28 @@ class ManagedServices:
         if deployment.get("gateway_pid") and alive(deployment["gateway_pid"], deployment["gateway_birth"]):
             kill_tree(deployment["gateway_pid"], deployment["gateway_birth"])
         generation = deployment["generation"] + 1
+        launch_id = secrets.token_urlsafe(18)
         port = deployment["gateway_port"] or self._allocate_port()
-        self.services.update_deployment(deployment_id, generation=generation, desired_state="running",
-                                        observed_state="starting", observed_at=time.time(),
-                                        gateway_port=port,
-                                        observed_evidence=encoded({"kind": "external_starting",
-                                                                   "reason": reason}))
-        (root / "runtime.json").unlink(missing_ok=True)
+        self.services.update_deployment(deployment_id, generation=generation, gateway_launch_id=launch_id,
+                                        desired_state="running", observed_state="starting", observed_at=time.time(),
+                                        gateway_pid=None, gateway_birth=None, gateway_port=port,
+                                        observed_evidence=encoded({"kind": "external_starting", "reason": reason}))
+        self._clear_runtime(root)
         with (root / "logs" / "gateway.log").open("ab") as log:
-            child = subprocess.Popen([sys.executable, "-m", "agent_base.deployment_gateway",
-                                      "--config", str(self.config.path), "--deployment", deployment_id],
+            child = subprocess.Popen(gateway_argv(self.config.path, deployment_id, launch_id),
                                      stdin=subprocess.DEVNULL, stdout=log, stderr=log, env=env, **spawn_options())
         birth = identity(child.pid)
         self.services.update_deployment(deployment_id, gateway_pid=child.pid, gateway_birth=birth)
-        until = time.monotonic() + max(5, STARTUP_WAIT)
-        while time.monotonic() < until:
-            if not alive(child.pid, birth):
-                break
-            runtime = self._runtime_state(self._reload(deployment_id))
-            if runtime and runtime.get("generation") == generation and runtime.get("ready"):
-                self.services.update_deployment(deployment_id, endpoint=f"http://127.0.0.1:{port}/mcp",
-                                                observed_state="healthy", observed_at=time.time(),
-                                                observed_evidence=encoded({"kind": "external_access_ready",
-                                                                           "reason": reason}))
-                self.services.health_event(deployment_id, "process", "external_access_started",
-                                           {"generation": generation, "port": port})
-                return self._reload(deployment_id)
-            time.sleep(0.1)
-        kill_tree(child.pid, birth)
-        self.services.update_deployment(deployment_id, gateway_pid=None, gateway_birth=None,
-                                        observed_state="unhealthy", observed_at=time.time(),
+        if self._await_gateway(deployment_id, generation, launch_id, STARTUP_WAIT, child.pid, birth):
+            self.services.update_deployment(deployment_id, endpoint=f"http://127.0.0.1:{port}/mcp",
+                                            observed_state="healthy", observed_at=time.time(),
+                                            observed_evidence=encoded({"kind": "external_access_ready",
+                                                                       "reason": reason}))
+            self.services.health_event(deployment_id, "process", "external_access_started",
+                                       {"generation": generation, "port": port})
+            return self._reload(deployment_id)
+        self._cleanup_launch(root, deployment_id, child.pid, birth, generation, launch_id)
+        self.services.update_deployment(deployment_id, observed_state="unhealthy", observed_at=time.time(),
                                         observed_evidence=encoded({"kind": "external_access_failed",
                                                                    "reason": reason}))
         raise ValueError(f"外部接入层启动失败，见 {root / 'logs' / 'gateway.log'}")
@@ -547,7 +553,7 @@ class ManagedServices:
                 # loopback route; the remote process is never started.
                 health = self.gateway_health(deployment)
                 if health and health.get("gateway_alive") and health.get("ready"):
-                    return deployment
+                    return self._reload(deployment_id)
                 return self._start_external_locked(deployment, reason, root)
             health = self.gateway_health(deployment)
             if health and health.get("gateway_alive") and health.get("ready"):
@@ -557,7 +563,7 @@ class ManagedServices:
                 running = (health.get("revision_id"), health.get("config_revision"))
                 target = (deployment.get("revision_id"), deployment.get("config_revision"))
                 if running == target:
-                    return deployment
+                    return self._reload(deployment_id)
                 self.services.health_event(deployment_id, "process", "revision_switch",
                                            {"running_revision": running[0], "target_revision": target[0],
                                             "running_config": running[1], "target_config": target[1]})
@@ -577,39 +583,32 @@ class ManagedServices:
             if not token_file.exists():
                 token_file.write_text(secrets.token_urlsafe(32))
                 token_file.chmod(0o600)
-            generation = deployment["generation"] + 1
-            self.services.update_deployment(deployment_id, generation=generation, desired_state="running",
+            generation = deployment["generation"]
+            self.services.update_deployment(deployment_id, desired_state="running",
                                             observed_state="starting", observed_at=time.time(),
                                             observed_evidence=encoded({"kind": "starting", "reason": reason}))
-            (root / "runtime.json").unlink(missing_ok=True)
             manifest = self.services.revision(deployment["revision_id"])["manifest"]
             timeout = manifest.get("health", {}).get("startup_timeout_seconds", STARTUP_WAIT)
             port = deployment["gateway_port"]
             for attempt in range(3):
+                generation += 1
+                launch_id = secrets.token_urlsafe(18)
+                self.services.update_deployment(deployment_id, generation=generation, gateway_launch_id=launch_id,
+                                                gateway_pid=None, gateway_birth=None, gateway_port=port,
+                                                observed_state="starting", observed_at=time.time())
+                self._clear_runtime(root)
                 with (root / "logs" / "gateway.log").open("ab") as log:
-                    child = subprocess.Popen([sys.executable, "-m", "agent_base.deployment_gateway",
-                                              "--config", str(self.config.path), "--deployment", deployment_id],
+                    child = subprocess.Popen(gateway_argv(self.config.path, deployment_id, launch_id),
                                              stdin=subprocess.DEVNULL, stdout=log, stderr=log, env=env, **spawn_options())
                 birth = identity(child.pid)
-                self.services.update_deployment(deployment_id, gateway_pid=child.pid, gateway_birth=birth,
-                                                gateway_port=port)
-                until = time.monotonic() + max(5, timeout)
-                while time.monotonic() < until:
-                    if not alive(child.pid, birth):
-                        break
-                    runtime = self._runtime_state(self._reload(deployment_id))
-                    if runtime and runtime.get("generation") == generation and runtime.get("ready"):
-                        self.services.update_deployment(deployment_id,
-                                                        endpoint=f"http://127.0.0.1:{port}/mcp")
-                        return self._reload(deployment_id)
-                    time.sleep(0.1)
-                kill_tree(child.pid, birth)
+                self.services.update_deployment(deployment_id, gateway_pid=child.pid, gateway_birth=birth)
+                if self._await_gateway(deployment_id, generation, launch_id, timeout, child.pid, birth):
+                    self.services.update_deployment(deployment_id, endpoint=f"http://127.0.0.1:{port}/mcp")
+                    return self._reload(deployment_id)
+                self._cleanup_launch(root, deployment_id, child.pid, birth, generation, launch_id)
                 log_tail = self._log_tail(root / "logs" / "gateway.log")
                 if attempt < 2 and "Address already in use" in log_tail:
-                    # The recorded port was taken between allocation and bind;
-                    # move to a fresh one and record it as the new stable address.
                     port = self._allocate_port()
-                    (root / "runtime.json").unlink(missing_ok=True)
                     continue
                 self.services.update_deployment(deployment_id, observed_state="unhealthy", observed_at=time.time(),
                                                 observed_evidence=encoded({"kind": "startup_timeout", "reason": reason}))
@@ -642,14 +641,22 @@ class ManagedServices:
         deployment_id = deployment["id"]
         root = self.deployment_root(deployment_id)
         root.mkdir(parents=True, exist_ok=True)
+        if (not self.is_builtin(deployment) and deployment.get("gateway_launch_id") is None
+                and (root / "runtime.json").exists()):
+            health = self.gateway_health(deployment)
+            if health and health.get("gateway_alive"):
+                deployment = self._reload(deployment_id)
         if deployment["mode"] == "external":
             if drain and deployment.get("gateway_pid"):
                 self._drain(deployment, timeout=DRAIN_TIMEOUT)
+                deployment = self._reload(deployment_id)
+            self.services.update_deployment(deployment_id, desired_state=desired)
             if deployment.get("gateway_pid"):
                 kill_tree(deployment["gateway_pid"], deployment["gateway_birth"])
-            (root / "runtime.json").unlink(missing_ok=True)
+            self._clear_runtime(root)
             self.services.update_deployment(deployment_id, desired_state=desired, gateway_pid=None,
-                                            gateway_birth=None, endpoint=None, observed_state="stopped",
+                                            gateway_birth=None, gateway_launch_id=None, endpoint=None,
+                                            observed_state="stopped",
                                             observed_at=time.time(),
                                             observed_evidence=encoded({"kind": "external_route_stopped",
                                                                        "reason": reason}))
@@ -661,11 +668,14 @@ class ManagedServices:
             return stop_builtin(self, deployment, reason, desired)
         if drain and deployment.get("gateway_pid"):
             self._drain(deployment, timeout=DRAIN_TIMEOUT)
+            deployment = self._reload(deployment_id)
+        self.services.update_deployment(deployment_id, desired_state=desired)
         if deployment.get("gateway_pid"):
             kill_tree(deployment["gateway_pid"], deployment["gateway_birth"])
-        (root / "runtime.json").unlink(missing_ok=True)
+        self._clear_runtime(root)
         self.services.update_deployment(deployment_id, desired_state=desired, gateway_pid=None,
-                                        gateway_birth=None, observed_state="stopped", observed_at=time.time(),
+                                        gateway_birth=None, gateway_launch_id=None,
+                                        observed_state="stopped", observed_at=time.time(),
                                         observed_evidence=encoded({"kind": "stopped", "reason": reason}))
         self.services.health_event(deployment_id, "process", "stopped", {"reason": reason})
         return self._reload(deployment_id)
@@ -743,6 +753,88 @@ class ManagedServices:
         except (OSError, ValueError):
             return None
 
+    @staticmethod
+    def _clear_runtime(root: Path):
+        with installation_lock(root / "runtime.lock", 30):
+            (root / "runtime.json").unlink(missing_ok=True)
+
+    def _runtime_identity(self, deployment: dict, *, generation: int | None = None,
+                          launch_id: str | None = None) -> dict | None:
+        runtime = self._runtime_state(deployment)
+        expected_generation = deployment["generation"] if generation is None else generation
+        expected_launch = deployment.get("gateway_launch_id") if launch_id is None else launch_id
+        if not runtime or deployment["desired_state"] != "running" or not runtime.get("ready"):
+            return None
+        if runtime.get("generation") != expected_generation or runtime.get("launch_id") != expected_launch:
+            return None
+        if (runtime.get("revision_id") != deployment.get("revision_id")
+                or runtime.get("config_revision") != deployment.get("config_revision")):
+            return None
+        pid = runtime.get("gateway_pid")
+        birth = runtime.get("gateway_birth")
+        if isinstance(pid, bool) or not isinstance(pid, int) or pid <= 0:
+            return None
+        if isinstance(birth, bool) or not isinstance(birth, (int, float)) or not alive(pid, birth):
+            return None
+        return runtime
+
+    def _adopt_gateway(self, deployment: dict, runtime: dict) -> dict | None:
+        pid = runtime["gateway_pid"]
+        birth = runtime["gateway_birth"]
+        if (deployment.get("gateway_pid") == pid and deployment.get("gateway_birth") is not None
+                and abs(deployment["gateway_birth"] - birth) < 0.01):
+            return deployment
+        adopted = self.services.adopt_gateway(deployment["id"], generation=deployment["generation"],
+                                              launch_id=deployment.get("gateway_launch_id"),
+                                              gateway_pid=pid, gateway_birth=birth)
+        return self._reload(deployment["id"]) if adopted else None
+
+    def _await_gateway(self, deployment_id: str, generation: int, launch_id: str, timeout: float,
+                       launcher_pid: int | None = None, launcher_birth: float | None = None) -> dict | None:
+        until = time.monotonic() + max(5, timeout)
+        launcher_exited_at = None
+        while time.monotonic() < until:
+            deployment = self._reload(deployment_id)
+            runtime = self._runtime_identity(deployment, generation=generation, launch_id=launch_id)
+            if runtime:
+                adopted = self._adopt_gateway(deployment, runtime)
+                if adopted:
+                    return adopted
+            if launcher_pid is not None and not alive(launcher_pid, launcher_birth):
+                launcher_exited_at = launcher_exited_at or time.monotonic()
+                if time.monotonic() - launcher_exited_at >= LAUNCHER_EXIT_GRACE:
+                    break
+            else:
+                launcher_exited_at = None
+            time.sleep(0.1)
+        return None
+
+    def _cleanup_launch(self, root: Path, deployment_id: str, launcher_pid: int,
+                        launcher_birth: float | None, generation: int, launch_id: str):
+        deployment = self._reload(deployment_id)
+        runtime = self._runtime_identity(deployment, generation=generation, launch_id=launch_id)
+        if runtime:
+            gateway_pid = runtime["gateway_pid"]
+            gateway_birth = runtime["gateway_birth"]
+            if gateway_pid != launcher_pid or gateway_birth != launcher_birth:
+                kill_tree(gateway_pid, gateway_birth)
+        kill_tree(launcher_pid, launcher_birth)
+        deployment = self._reload(deployment_id)
+        if deployment["generation"] == generation and deployment.get("gateway_launch_id") == launch_id:
+            self.services.update_deployment(deployment_id, gateway_pid=None, gateway_birth=None,
+                                            gateway_launch_id=None)
+            self._clear_runtime(root)
+
+    @staticmethod
+    def _health_matches(health: dict, deployment: dict, pid: int, birth: float) -> bool:
+        reported_birth = health.get("birth")
+        return (health.get("deployment_id") == deployment["id"]
+                and health.get("generation") == deployment["generation"]
+                and health.get("pid") == pid
+                and not isinstance(reported_birth, bool)
+                and isinstance(reported_birth, (int, float))
+                and abs(reported_birth - birth) < 0.01)
+
     # -- health / probing -----------------------------------------------------
     def gateway_health(self, deployment: dict) -> dict | None:
         if self.is_builtin(deployment):
@@ -753,10 +845,15 @@ class ManagedServices:
         token_file = gateway_token_path(self.deployment_root(deployment["id"]))
         if not token_file.is_file():
             return None
-        gateway_alive = alive(deployment.get("gateway_pid"), deployment.get("gateway_birth"))
-        result = {"gateway_alive": gateway_alive, "deployment_id": deployment["id"],
-                  "generation": deployment["generation"]}
-        if not gateway_alive:
+        runtime = self._runtime_identity(deployment)
+        recorded_alive = alive(deployment.get("gateway_pid"), deployment.get("gateway_birth"))
+        runtime_pending = bool(runtime and (
+            runtime["gateway_pid"] != deployment.get("gateway_pid")
+            or deployment.get("gateway_birth") is None
+            or abs(runtime["gateway_birth"] - deployment["gateway_birth"]) >= 0.01))
+        result = {"gateway_alive": recorded_alive and not runtime_pending,
+                  "deployment_id": deployment["id"], "generation": deployment["generation"]}
+        if not recorded_alive and not runtime:
             return result
         try:
             with httpx.Client(timeout=5, trust_env=False) as client:
@@ -764,7 +861,14 @@ class ManagedServices:
                                       headers={"Authorization": "Bearer " + token_file.read_text().strip()})
                 if response.status_code == 200:
                     result.update(response.json())
-                    result["gateway_alive"] = result.get("pid") == deployment.get("gateway_pid")
+                    matches_record = (not runtime_pending and recorded_alive and self._health_matches(
+                        result, deployment, deployment.get("gateway_pid"), deployment.get("gateway_birth")))
+                    matches_runtime = bool(runtime and self._health_matches(
+                        result, deployment, runtime["gateway_pid"], runtime["gateway_birth"]))
+                    if matches_runtime and (runtime_pending or not matches_record):
+                        result["gateway_alive"] = self._adopt_gateway(deployment, runtime) is not None
+                    else:
+                        result["gateway_alive"] = matches_record or matches_runtime
         except (httpx.HTTPError, OSError, ValueError):
             pass
         return result

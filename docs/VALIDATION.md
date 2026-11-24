@@ -1,5 +1,14 @@
 # 初版验证记录
 
+## 2026-11-23：内网 HTTP 浏览器能力回退
+
+- 审计前端安全上下文能力后，消息临时键统一走能力检测：`randomUUID` → `getRandomValues` → 时间戳、页面内递增序号和非安全随机数。`client_key` 仅承担会话内重试去重；后端 `turn.id` 继续作为 POST/SSE 的权威关联 ID，没有新增取 UUID 请求或认证用途。
+- 剪贴板按现代 API、传统复制、手动选择复制逐级回退。请求失败后的待重试文本和键保留在当前标签页 `sessionStorage`，刷新后不自动重发，人工重试复用原键。知识库管理 Cookie 在 HTTPS 或受信代理声明 HTTPS 时补齐 `Secure`，直连 HTTP 不设置。
+- 完整 Python 回归：**273 passed、3 skipped**，1 个既有 Starlette/httpx 弃用提示，207.15 秒。覆盖同键重试不新增 Turn、同键不同内容拒绝、会话隔离、未认证拒绝、POST/SSE 权威 ID 关联、事件游标重放、直连 HTTP/HTTPS 与仅受信代理的 Cookie 策略。
+- 完整 Playwright 回归：**27 passed**，40.5 秒。新增覆盖 `randomUUID` 缺失、全部 crypto 不可用、5000 次同毫秒且随机源退化为常数时无碰撞、剪贴板不可用/权限拒绝、手动复制文本选中、失败后刷新并人工重试复用键，以及控制台无未捕获异常。
+- Chrome 158 隔离实测使用 fake CLI 和真实测试后端：本机局域网 IP 的 HTTP 页面明确为 `isSecureContext=false`，`randomUUID` 与 Clipboard API 均为 `undefined`，`getRandomValues` 可用；发送、SSE 完成和传统复制成功。`http://127.0.0.1` 与测试 TLS 的 `https://localhost` 均为安全上下文，发送、SSE 和复制成功。三种场景均无未捕获异常。
+- 本轮临时 Vite/自签证书只用于浏览器能力验证，不是生产部署或 CA 验证。真实 Nginx TLS 终止、代理 Host/Origin 配置和事件流不缓冲仍需在目标部署复核；受信 `X-Forwarded-Proto` 与 Cookie 行为已有中间件回归，不能据此声称完成真实 Nginx 验收。
+
 ## 2026-11-17：MCP 发现本地层与设计文档整合
 
 **背景**：平台全部 MCP 已统一为 Streamable HTTP，但外部 Agent 客户端（opencode、Claude Code 等）没有发现与接入入口。本次新增 `mcp_discovery.py` 发现层；同时因该实现未先对照既有 MCP 发现与托管设计（事实设计并入总纲 §12，远程愿景并入 §18.3；原文见 Git 历史 docs/MCP_DISCOVERY_HOSTING_DESIGN.md）评审即动手（流程失误），将全部历史设计文档整合为 [系统设计总纲](ARCHITECTURE.md) 并建立"先设计后实现"的变更约定。

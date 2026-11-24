@@ -286,22 +286,23 @@ class Service:
                 if spec.get("installation_id"):
                     from .repo_runtime import repo_patch
                     patch = repo_patch(runtime, root, repositories, spec["installation_id"], run_id, env)
-                    if manifest.get("schema_version") == 3:
-                        # Explicit v3 service declarations resolve through the
-                        # shared catalog; the same resolver serves cron and web.
-                        from .service_resolver import ServiceResolver
-                        service_instructions = ServiceResolver(self.config).attach(
-                            patch=patch, env=env, workspace=workspace, manifest=manifest,
-                            installation=repositories.get(spec["installation_id"]),
-                            run_id=run_id, deadline=deadline)
-                        if service_instructions:
-                            prompt.write_text(service_instructions + prompt.read_text(encoding="utf-8"), encoding="utf-8")
-                            contract_file = root / "prompt-contract.json"
-                            contract = json.loads(contract_file.read_text())
-                            contract["prompt_sha256"] = hashlib.sha256(prompt.read_bytes()).hexdigest()
-                            contract_file.write_text(json.dumps(contract, ensure_ascii=False, indent=2))
+                    installation, declared = repositories.get(spec["installation_id"]), manifest
                 else:
                     patch = dsh_patch(runtime, root, package=root / "package", workspace=workspace, manifest=manifest, python=python)
+                    installation, declared = None, {}
+                # One resolver feeds every execution entry: v3 declarations,
+                # the builtin shared services (File Hub) and the workspace
+                # catalog all mount here instead of through a side path.
+                from .service_resolver import ServiceResolver
+                service_instructions = ServiceResolver(self.config).attach(
+                    patch=patch, env=env, workspace=workspace, manifest=declared,
+                    installation=installation, run_id=run_id, deadline=deadline)
+                if service_instructions:
+                    prompt.write_text(service_instructions + prompt.read_text(encoding="utf-8"), encoding="utf-8")
+                    contract_file = root / "prompt-contract.json"
+                    contract = json.loads(contract_file.read_text())
+                    contract["prompt_sha256"] = hashlib.sha256(prompt.read_bytes()).hexdigest()
+                    contract_file.write_text(json.dumps(contract, ensure_ascii=False, indent=2))
                 from .knowledge_service import attach
                 actor = 'repo:' + repositories.get(spec['installation_id'])['repo_id'] if spec.get('installation_id') else None
                 if actor:

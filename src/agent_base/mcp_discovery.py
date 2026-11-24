@@ -48,7 +48,8 @@ class MCPDiscovery:
 
     # -- inventory ------------------------------------------------------------
     def inventory(self) -> dict:
-        servers = [*self._repo_servers(), *self._deployment_servers(), *self._legacy_knowledge()]
+        servers = [*self._repo_servers(), *self._deployment_servers(), *self._legacy_knowledge(),
+                   *self._file_hub()]
         return {"servers": servers, "count": len(servers), "generated_at": time.time()}
 
     def _repo_servers(self) -> list[dict]:
@@ -227,6 +228,27 @@ class MCPDiscovery:
             "reason": None if status == "running" else "知识库当前不可用",
             "usage": {"headers": {"Authorization": "Bearer <知识库授权>"},
                       "notes": "POST /api/mcp/grants 签发只读授权；范围见响应 scope"},
+        }]
+
+    def _file_hub(self) -> list[dict]:
+        from .filehub_mcp import TOOLS
+        from .filehub_service import FileHubService
+        state = FileHubService(self.config).status()
+        status = {"healthy": "running", "down": "stopped", "disabled": "disabled"}.get(
+            state["state"], "unhealthy")
+        return [{
+            "id": "file-hub", "name": "文件中转站", "kind": "file_hub",
+            "transport": "streamable_http",
+            "url": state.get("endpoint") if status == "running" else None,
+            "status": status, "stable_endpoint": False,
+            "tools": [tool["name"] for tool in TOOLS],
+            "auth": {"mode": "run_turn_grant", "credential": {"type": "platform",
+                     "note": "由 ServiceResolver 按活跃 Run/Turn 自动签发；数据面另有 upload/file 级短期凭证"}},
+            "connectable": False,
+            "reason": "文件中转站由平台按 Run/Turn 自动挂载，不开放通用授权端点" if status == "running"
+                      else "文件中转站当前不可用；可由 agent-base filehub start 显式启动",
+            "usage": {"headers": {"Authorization": "Bearer <Run/Turn 短期授权>"},
+                      "notes": "所有执行入口共享同一服务与空间，本期无 Agent 隔离；大文件走返回的 data URL"},
         }]
 
     def well_known(self) -> dict:

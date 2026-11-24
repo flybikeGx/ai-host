@@ -39,7 +39,9 @@ class Governance:
         self.config = config
         self.store = ControlStore(config.data)
         self._secret = _load_secret(config.data)
-        self.oss = OssAuth(config.oss["endpoint"]) if config.oss.get("endpoint") else None
+        self.oss = (OssAuth(config.oss["endpoint"],
+                            get_user_detail_path=config.oss.get("get_user_detail_path", "/auth/getUserDetail"))
+                    if config.oss.get("endpoint") else None)
 
     # ---- 引导 ----
     def bootstrap(self, admin_password: str | None = None) -> dict:
@@ -123,12 +125,13 @@ class Governance:
         self.store.add_membership(user["id"], domain_id)
         return user
 
-    def _issue_session(self, user: dict) -> dict:
+    def _issue_session(self, user: dict, *, ttl: int | None = None) -> dict:
         payload = {
             "sub": user["id"], "username": user["username"], "user_type": user["user_type"],
             "home_domain_id": user["home_domain_id"], "jti": uuid.uuid4().hex,
         }
-        ttl = 1200 if user["user_type"] == "person" else 86400 * 30
+        if ttl is None:
+            ttl = 1200 if user["user_type"] == "person" else 86400 * 30
         token = auth.issue_token(payload, self._secret, ttl=ttl)
         return {"token": token, "expires_in": ttl, "user": _public_user(user)}
 
@@ -212,15 +215,42 @@ class Governance:
         return self.store.list_permissions()
 
     # ---- 分组 ----
-    def create_group(self, domain_id: str, kind: str, name: str, description: str = "",
+    def create_group(self, domain_id: str | None, kind: str, name: str, description: str = "",
                      *, actor: str | None = None, trace_id: str | None = None) -> dict:
         group = self.store.create_group(domain_id, kind, name, description)
         self.store.audit(domain_id=domain_id, user_id=actor, trace_id=trace_id, level="gateway",
-                         action="group.create", detail={"name": name, "kind": kind})
+                         action="group.create", detail={"name": name, "kind": kind,
+                                                        "cross_domain": domain_id is None})
         return group
 
     def list_groups(self, domain_id: str | None = None) -> list[dict]:
         return self.store.list_groups(domain_id)
+
+    def list_user_groups(self, user_id: str, kind: str | None = None) -> list[dict]:
+        return self.store.user_granted_groups(user_id, kind)
+
+    def update_group(self, group_id: str, *, actor: str | None = None, trace_id: str | None = None, **fields) -> dict:
+        group = self.store.update_group(group_id, **fields)
+        self.store.audit(domain_id=group["domain_id"], user_id=actor, trace_id=trace_id, level="gateway",
+                         action="group.update", detail={"group_id": group_id, **fields})
+        return group
+
+    def delete_group(self, group_id: str, *, actor: str | None = None, trace_id: str | None = None) -> dict:
+        group = self.store.get_group(group_id)
+        self.store.delete_group(group_id)
+        self.store.audit(domain_id=group["domain_id"], user_id=actor, trace_id=trace_id, level="gateway",
+                         action="group.delete", detail={"group_id": group_id, "name": group["name"],
+                                                        "kind": group["kind"]})
+        return {"ok": True}
+
+    def set_service_group(self, service_id: str, group_id: str | None, *, actor: str | None = None,
+                          trace_id: str | None = None) -> dict:
+        """把注册服务移入/移出某个 service 分组，并记录成员审计。"""
+        service = self.store.update_service(service_id, group_id=group_id)
+        action = "group.member_add" if group_id else "group.member_remove"
+        self.store.audit(domain_id=service["domain_id"], user_id=actor, trace_id=trace_id, level="gateway",
+                         action=action, detail={"group_id": group_id, "service_id": service_id})
+        return service
 
     # ---- 成员 / 授权 ----
     def add_membership(self, user_id: str, domain_id: str, *, actor: str | None = None,

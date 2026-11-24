@@ -18,7 +18,7 @@ from pathlib import Path
 
 from .store import Store
 
-SERVICE_SCHEMA_VERSION = 2
+SERVICE_SCHEMA_VERSION = 3
 DEPLOYMENT_STATES = {"running", "stopped", "removed"}
 PUBLISH_STATES = {"unpublished", "published", "withdrawn"}
 OBSERVED_STATES = {"unknown", "starting", "healthy", "degraded", "unhealthy", "stopped"}
@@ -67,7 +67,7 @@ class ServiceStore:
                         publish_state TEXT NOT NULL DEFAULT 'unpublished',
                         observed_state TEXT NOT NULL DEFAULT 'unknown', observed_at REAL, observed_evidence TEXT,
                         verification TEXT NOT NULL DEFAULT 'not_verified', endpoint TEXT,
-                        gateway_port INTEGER, gateway_pid INTEGER, gateway_birth REAL,
+                        gateway_port INTEGER, gateway_pid INTEGER, gateway_birth REAL, gateway_launch_id TEXT,
                         generation INTEGER NOT NULL DEFAULT 0, config TEXT NOT NULL DEFAULT '{}',
                         config_revision INTEGER NOT NULL DEFAULT 1,
                         recovery_attempts INTEGER NOT NULL DEFAULT 0, recovery_window_start REAL, next_retry_at REAL,
@@ -115,6 +115,9 @@ class ServiceStore:
                          "agent_identity_sources", "service_bindings", "service_incidents", "service_health_events",
                          "service_grants", "platform_settings"):
                 conn.execute(f"SELECT 1 FROM {name} LIMIT 1")
+            deployment_columns = {row[1] for row in conn.execute("PRAGMA table_info(deployments)")}
+            if "gateway_launch_id" not in deployment_columns:
+                conn.execute("ALTER TABLE deployments ADD COLUMN gateway_launch_id TEXT")
 
     @contextmanager
     def connection(self, *, write: bool = False):
@@ -209,7 +212,8 @@ class ServiceStore:
 
     def update_deployment(self, deployment_id: str, **fields):
         allowed = {"revision_id", "desired_state", "publish_state", "observed_state", "observed_at", "observed_evidence",
-                   "verification", "endpoint", "gateway_port", "gateway_pid", "gateway_birth", "generation", "config",
+                   "verification", "endpoint", "gateway_port", "gateway_pid", "gateway_birth", "gateway_launch_id",
+                   "generation", "config",
                    "config_revision", "recovery_attempts", "recovery_window_start", "next_retry_at",
                    "probe_failures", "probe_successes", "maintenance"}
         if not fields or set(fields) - allowed:
@@ -222,6 +226,18 @@ class ServiceStore:
                                    (*fields.values(), deployment_id)).rowcount
         if not changed:
             raise ValueError(f"部署不存在：{deployment_id}")
+
+    def adopt_gateway(self, deployment_id: str, *, generation: int, launch_id: str | None,
+                      gateway_pid: int, gateway_birth: float) -> bool:
+        values = (gateway_pid, gateway_birth, time.time(), deployment_id, generation)
+        condition = "gateway_launch_id IS NULL" if launch_id is None else "gateway_launch_id=?"
+        parameters = values if launch_id is None else (*values, launch_id)
+        with self.connection(write=True) as conn:
+            changed = conn.execute(
+                f"UPDATE deployments SET gateway_pid=?,gateway_birth=?,updated=? "
+                f"WHERE id=? AND generation=? AND desired_state='running' AND {condition}",
+                parameters).rowcount
+        return bool(changed)
 
     def delete_deployment(self, deployment_id: str):
         with self.connection(write=True) as conn:
