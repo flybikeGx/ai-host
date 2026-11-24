@@ -22,6 +22,10 @@ Repo 引入：[本地 Agent 导出指南](docs/export-guild.md) · [entrypoint �
 
 共享服务：第二阶段已实现 MCP 独立托管、发布、显式绑定与看护，使用说明见 [共享 MCP 托管与看护](docs/ManagedServices.md)。MCP 发现与多 Agent 接入（2026-11-17）见设计总纲 §12。仍不建设本地 fetch、GUI 自动接入和集群高可用。
 
+## 文件中转站（共享文件）
+
+内置 `file-hub` 共享 MCP 让所有执行入口（Run、cron、网页对话、Admin）读写同一批文件空间：MCP 负责控制面（元数据、≤1 MiB 内联读写），HTTP 数据面负责大文件断点续传与 Range 下载，单文件上限 10 GiB、默认空间配额 100 GiB、未完成上传保留 7 天。人类管理 API 在 `/api/files/*`，复用治理层 `file.read` / `file.write` / `file.delete` / `quota.manage` 权限；本机可用 `agent-base filehub status|start|stop|restart` 管理。当前不按 Agent 隔离，也没有页面入口。详见 [FileHub.md](docs/FileHub.md)。
+
 ## Repo 引入与无人值守入口
 
 将本地 Agent 整理为完整 repo，可把 [export-guild.md](docs/export-guild.md) 交给本地编码 Agent。新导出的 repo 提供 AGENTS.md、Installation.md 和根 entrypoint.md：分别定义长期角色、安装资源和无人值守工作流程。

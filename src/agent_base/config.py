@@ -123,6 +123,7 @@ class Config:
     web: dict = field(default_factory=dict)
     per_user_max_turns: int = 8
     per_user_max_streams: int = 4
+    file_hub: dict = field(default_factory=lambda: {"enabled": True})
 
     def web_auth_mode(self) -> str:
         mode = os.environ.get("AGENT_BASE_WEB_AUTH", self.web.get("auth", "hybrid"))
@@ -173,7 +174,8 @@ class Config:
         if not isinstance(forwarded_allow_ips, str) or not forwarded_allow_ips:
             raise ValueError("web.forwarded_allow_ips 必须是非空字符串")
         web["forwarded_allow_ips"] = forwarded_allow_ips
-        result = cls(path, data, runtime, cap, guardian, oss=oss, web=web)
+        file_hub = _parse_file_hub(raw.get("file_hub", {}))
+        result = cls(path, data, runtime, cap, guardian, oss=oss, web=web, file_hub=file_hub)
         result.web_auth_mode()
         result.per_user_max_turns = _web_limit(
             os.environ.get("AGENT_BASE_WEB_PER_USER_TURNS", web.get("per_user_max_turns", 8)),
@@ -194,6 +196,32 @@ def _web_limit(value, label: str) -> int:
     if not isinstance(value, int) or isinstance(value, bool) or not 1 <= value <= 32:
         raise ValueError(f"{label} 必须是 1–32 的整数")
     return value
+
+
+def _parse_file_hub(raw) -> dict:
+    """Shared File Hub settings; enabled by default and never per-Agent scoped."""
+    if not isinstance(raw, dict):
+        raise ValueError("file_hub 必须是表")
+    unknown = set(raw) - {"enabled", "public_url", "upload_ttl_seconds"}
+    if unknown:
+        raise ValueError(f"file_hub 包含不支持的字段：{sorted(unknown)}")
+    enabled = raw.get("enabled", True)
+    if not isinstance(enabled, bool):
+        raise ValueError("file_hub.enabled 必须是布尔值")
+    result = {"enabled": enabled}
+    public = raw.get("public_url")
+    if public is not None:
+        if not isinstance(public, str) or not public.startswith(("http://", "https://")):
+            raise ValueError("file_hub.public_url 必须是 HTTP(S) 端点")
+        parsed = urlparse(public)
+        if parsed.username or parsed.password or parsed.query or parsed.fragment or not parsed.netloc:
+            raise ValueError("file_hub.public_url 不得包含凭据、查询或片段")
+        result["public_url"] = public.rstrip("/")
+    ttl = raw.get("upload_ttl_seconds", 7 * 24 * 60 * 60)
+    if not isinstance(ttl, int) or isinstance(ttl, bool) or not 60 <= ttl <= 90 * 24 * 60 * 60:
+        raise ValueError("file_hub.upload_ttl_seconds 必须在 60–7776000 之间")
+    result["upload_ttl_seconds"] = ttl
+    return result
 
 
 def _parse_guardian(raw) -> dict:
@@ -279,7 +307,10 @@ def initialize(path: Path, *, engine: str = "dsh", command: str | None = None) -
     executable = command or (str(local) if engine == "dsh" and local.exists() else shutil.which(engine) or engine)
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(
-        '[storage]\nroot = ".agent-base"\n\n[queue]\nmax_concurrent = 2\n\n[runtime]\n'
+        '[storage]\nroot = ".agent-base"\n\n[queue]\nmax_concurrent = 2\n\n'
+        '# 共享文件中转站（默认启用；public_url 供反向代理时填写外部地址）\n'
+        '[file_hub]\nenabled = true\n# public_url = "https://agent-base.example.com"\n'
+        '# upload_ttl_seconds = 604800\n\n[runtime]\n'
         f'engine = {json.dumps(engine)}\ncommand = {json.dumps([executable])}\n'
         'provider = "deepseek-official"\nmodel = "deepseek-flash"\neffort = "high"\n'
         'timeout_seconds = 1800\npermission_mode = "workspace-write"\n'

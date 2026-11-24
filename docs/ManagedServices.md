@@ -10,6 +10,7 @@
 - 托管对象是 MCP 服务包（`kind: mcp-service`）或用户维护的外部 HTTP MCP。平台不接管外部机器的进程。
 - 不实现下载已发布 Agent、临时本地运行目录、dsh GUI 自动连接、集群高可用和多租户身份平台。
 - 目录、绑定、部署数据仍在本机 `.agent-base` 下；不是安全沙箱，适用于可信团队的单机环境。
+- 内置 **文件中转站**（`file-hub`）不走这里的安装/发布/绑定流程：它由平台随进程常驻，所有执行入口经 `ServiceResolver` 统一挂载，本期不做按 Agent 绑定或域隔离。`services: []` 只关闭通用共享服务声明，不会关闭它；`[file_hub] enabled=false` 才关闭。说明见 [FileHub.md](FileHub.md)。
 
 ## 2. 从本机调试到共享使用
 

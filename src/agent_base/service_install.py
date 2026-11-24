@@ -42,6 +42,18 @@ def gateway_token_path(deployment_root: Path) -> Path:
     return deployment_root / "token"
 
 
+def gateway_argv(config_path, deployment_id: str, launch_id: str) -> list:
+    """Render the deployment gateway command line.
+
+    The launch id uses ``--launch-id=VALUE``: it is a random URL-safe token that
+    can begin with ``-``, which a separate argv element would make argparse read
+    as an option (``error: argument --launch-id: expected one argument``).
+    """
+    return [sys.executable, "-m", "agent_base.deployment_gateway",
+            "--config", str(config_path), "--deployment", deployment_id,
+            f"--launch-id={launch_id}"]
+
+
 class ManagedServices:
     """Install, validate and operate shared MCP deployments."""
 
@@ -503,9 +515,7 @@ class ManagedServices:
                                         observed_evidence=encoded({"kind": "external_starting", "reason": reason}))
         self._clear_runtime(root)
         with (root / "logs" / "gateway.log").open("ab") as log:
-            child = subprocess.Popen([sys.executable, "-m", "agent_base.deployment_gateway",
-                                      "--config", str(self.config.path), "--deployment", deployment_id,
-                                      "--launch-id", launch_id],
+            child = subprocess.Popen(gateway_argv(self.config.path, deployment_id, launch_id),
                                      stdin=subprocess.DEVNULL, stdout=log, stderr=log, env=env, **spawn_options())
         birth = identity(child.pid)
         self.services.update_deployment(deployment_id, gateway_pid=child.pid, gateway_birth=birth)
@@ -588,9 +598,7 @@ class ManagedServices:
                                                 observed_state="starting", observed_at=time.time())
                 self._clear_runtime(root)
                 with (root / "logs" / "gateway.log").open("ab") as log:
-                    child = subprocess.Popen([sys.executable, "-m", "agent_base.deployment_gateway",
-                                              "--config", str(self.config.path), "--deployment", deployment_id,
-                                              "--launch-id", launch_id],
+                    child = subprocess.Popen(gateway_argv(self.config.path, deployment_id, launch_id),
                                              stdin=subprocess.DEVNULL, stdout=log, stderr=log, env=env, **spawn_options())
                 birth = identity(child.pid)
                 self.services.update_deployment(deployment_id, gateway_pid=child.pid, gateway_birth=birth)

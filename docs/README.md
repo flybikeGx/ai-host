@@ -20,6 +20,7 @@
 | [定时任务页面](SchedulingUI.md) | 一次性计划、周期计划和运行报告 |
 | [运行仪表盘](Dashboard.md) | Agent、MCP、工作区和系统指标 |
 | [项目知识库](Knowledge.md) | 项目绑定、检索、投稿、审批和版本 |
+| [文件中转站](FileHub.md) | 共享文件 MCP、HTTP 数据面（10 GiB 断点续传）、人类 API、配额与运维 |
 | [CodeAgent 迁移指南](CODEAGENT_MIGRATION.md) | 内网环境准备、适配边界和验收路线 |
 | [Git 与离线交接](GIT_GUIDE.md) | 双远端、离线 bundle 和源码交接 |
 

@@ -26,6 +26,8 @@ def main():
     opening.add_argument('--port', type=int, default=8765)
     knowledge = commands.add_parser('knowledge', help='管理集中式 Knowledge MCP')
     knowledge.add_argument('knowledge_action', choices=['status','start','stop','restart'])
+    filehub = commands.add_parser('filehub', help='管理共享文件中转站（MCP + HTTP 数据面）')
+    filehub.add_argument('filehub_action', choices=['status','start','stop','restart'])
     control = commands.add_parser('control', help='治理面：域/用户/角色/RBAC/审计控制面')
     control_actions = control.add_subparsers(dest='control_action', required=True)
     control_init = control_actions.add_parser('init', help='引导：种子内置角色 + 创建 admin 平台管理员')
@@ -170,6 +172,19 @@ def main():
                 result = service.status()
             emit(result)
             return
+        if args.action == 'filehub':
+            from .filehub_service import FileHubService
+            service = FileHubService(config)
+            if args.filehub_action == 'status':
+                result = service.status()
+            elif args.filehub_action == 'stop':
+                result = service.stop()
+            elif args.filehub_action == 'start':
+                result = service.start()
+            else:
+                result = service.restart()
+            emit(result)
+            return
         if args.action == 'control':
             import secrets
             from .governance.service import Governance
@@ -256,6 +271,14 @@ def main():
                 except ValueError:
                     import logging
                     logging.exception('Knowledge MCP unavailable')
+                from .filehub_service import FileHubService
+                filehub_service = FileHubService(config)
+                if filehub_service.enabled:
+                    try:
+                        filehub_service.ensure()
+                    except ValueError:
+                        import logging
+                        logging.exception('File Hub MCP unavailable')
                 if args.once:
                     emit(scheduler.tick())
                 else:

@@ -106,6 +106,39 @@ if 'FIXTURE_SERVICES' in text:
         Path('captured-services.json').write_text(json.dumps({'count': len(results),
                                                                'aliases': [r['alias'] for r in results]}))
     asyncio.run(exercise_services())
+if 'FIXTURE_FILE_HUB' in text:
+    import asyncio
+    import httpx
+    from mcp import ClientSession
+    from mcp.client.streamable_http import streamable_http_client
+    configs = [plugin['config'] for row in patch for plugin in row.get('insert', [])
+               if plugin.get('id') == 'file-hub']
+    assert len(configs) == 1, configs
+    config = configs[0]
+    reference = str(config['headers']['Authorization'])
+    match = re.fullmatch(r'process\.env\["([^"]+)"\]', reference)
+    authorization = os.environ[match.group(1)] if match else reference
+
+    async def exercise_file_hub():
+        async with httpx.AsyncClient(headers={'Authorization': authorization}, trust_env=False) as client:
+            async with streamable_http_client(config['url'], http_client=client) as streams:
+                async with ClientSession(streams[0], streams[1]) as session:
+                    await session.initialize()
+                    tools = [tool.name for tool in (await session.list_tools()).tools]
+                    call_id = uuid.uuid4().hex
+                    print(json.dumps({'type': 'tool_call', 'callId': call_id,
+                                      'tool': 'mcp__file-hub__file_spaces', 'input': {}}), flush=True)
+                    answer = await session.call_tool('file_spaces', {})
+                    print(json.dumps({'type': 'tool_result', 'callId': call_id,
+                                      'status': 'failed' if answer.isError else 'completed',
+                                      'result': answer.content[0].text if answer.content else ''}), flush=True)
+                    assert not answer.isError, answer
+                    result = json.loads(answer.content[0].text)
+                    Path('artifacts').mkdir(exist_ok=True)
+                    Path('artifacts/file-hub.json').write_text(json.dumps({
+                        'server': config['serverName'], 'tools': tools, 'spaces': result['spaces'],
+                    }, ensure_ascii=False, indent=2))
+    asyncio.run(exercise_file_hub())
 if 'FIXTURE_GUARDIAN' in text:
     import asyncio
     from mcp import ClientSession
@@ -155,7 +188,10 @@ if 'FIXTURE_GUARDIAN' in text:
                             actions['restart'] = {'ok': False, 'error': repr(error)[:200]}
                 Path('captured-guardian.json').write_text(json.dumps(actions, ensure_ascii=False))
     asyncio.run(exercise_guardian())
-if Path(".agent/resources.json").is_file() and "FIXTURE_NO_ARTIFACT" not in text and "FIXTURE_SERVICES" not in text:
+if (Path(".agent/resources.json").is_file()
+        and any(plugin.get("id") == "repo-resources" for row in patch for plugin in row.get("insert", []))
+        and "FIXTURE_NO_ARTIFACT" not in text and "FIXTURE_SERVICES" not in text
+        and "FIXTURE_FILE_HUB" not in text):
     # Deterministic model stand-in, using the real persistent MCP protocol.
     import asyncio
     import httpx

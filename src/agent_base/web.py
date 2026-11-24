@@ -97,6 +97,8 @@ def create_app(config, *, background=True):
     dashboard = Dashboard(config, scheduler)
     from .knowledge_service import KnowledgeService
     knowledge_service = KnowledgeService(config)
+    from .filehub_service import FileHubService
+    filehub_service = FileHubService(config)
     token = os.environ.get("AGENT_BASE_WEB_TOKEN")
 
     @asynccontextmanager
@@ -109,6 +111,12 @@ def create_app(config, *, background=True):
             except ValueError:
                 import logging
                 logging.exception('Knowledge MCP unavailable; management UI remains accessible')
+            if filehub_service.enabled:
+                try:
+                    await asyncio.to_thread(filehub_service.ensure)
+                except ValueError:
+                    import logging
+                    logging.exception('File Hub MCP unavailable; management UI remains accessible')
             thread.start()
             dashboard.start()
         yield
@@ -132,6 +140,10 @@ def create_app(config, *, background=True):
     migrate_chat(repositories.store, app.state.governance.store)
     from .web_auth import register as register_browser_auth
     register_browser_auth(app)
+    # The human file API reads governance identities, so it registers after the
+    # browser session and governance surfaces it depends on.
+    from .filehub_web import register as register_filehub
+    register_filehub(app, config)
     from .identity import register as register_identity
     register_identity(app, config)
     app.add_middleware(TrustedHostMiddleware,

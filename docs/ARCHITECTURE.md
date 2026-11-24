@@ -56,9 +56,12 @@ flowchart TB
     SUP[监督器 + 看护 Agent] --> SVC
     SVC --> BACKEND[stdio / 私有端口 HTTP / 外部上游]
     SVC --> KB[内置知识库服务]
+    SVC --> FH[内置文件中转站]
     EXT -->|Streamable HTTP + Bearer| REPOGW
     EXT -->|Streamable HTTP + 会话授权| SVC
     EXT -->|Streamable HTTP + 知识库授权| KB
+    EXT -->|Streamable HTTP + Run/Turn 授权| FH
+    FH -->|上传/下载凭证| DATA[HTTP 数据面]
 ```
 
 ### 2.1 进程拓扑
@@ -71,6 +74,7 @@ flowchart TB
 | `repo_server.py`（repo 命名空间网关） | 常驻，独立于 Run；随机本机端口 | 每个启用的 repo 安装 1 个 |
 | `deployment_gateway.py`（部署网关） | 常驻，固定本机端口；持私有端口后端或 stdio 会话 | 每个非 builtin 部署 1 个 |
 | `knowledge_server.py` | 常驻，独立数据根；`KnowledgeService` 管理 | 1（legacy）或每 builtin 部署 1 个 |
+| `filehub_server.py` | 常驻，同一进程提供 MCP 控制面与 HTTP 数据面；`FileHubService` 管理 | 1（所有入口共享） |
 | dsh CLI | 随 Run/对话轮次 | 同上 |
 
 ### 2.2 模块职责
@@ -91,6 +95,7 @@ flowchart TB
 | `service_supervisor.py`、`guardian.py`、`guardian_server.py` | 探测/恢复预算/故障单；看护 Agent 受限工具 |
 | `service_resolver.py` | 统一资源解析：绑定 → grant + dsh patch + 资源清单 |
 | `knowledge*.py` | 知识库存储、MCP 服务、管理 Web、共享部署迁移 |
+| `filehub*.py` | 文件中转站存储内核、MCP 工具、MCP+数据面进程、人类 API、HTTP 展示助手 |
 | `conversations.py`、`web.py`、`frontend/` | 网页对话、JSON API、SSE、管理页 |
 | `dashboard.py`、`resource_metrics.py` | 只读快照、主机/受管进程采样、指标归属 |
 | `admin.py`、`mcp_server.py` | Admin 原生对话、管理 MCP（stdio）、v1 业务工具桥接 |
@@ -165,6 +170,16 @@ flowchart TB
 - 常驻 Knowledge MCP（Streamable HTTP，独立 `knowledge.sqlite` WAL，与 `runs.sqlite` 分离）；`serve`/`worker` 幂等 ensure；Web 管理走应用服务直连数据库，MCP 进程不可用不影响管理页。
 - 第二阶段迁移：`prepare/apply/verify/rollback_knowledge_migration`；默认复制数据不改写来源，就地接管需显式授权；迁移后唯一监督者与显式绑定。
 - 使用与运维见 [Knowledge.md](Knowledge.md)。
+
+## 9.1 文件中转站
+
+- **形态**：内置共享服务 `file-hub`，独立 `file-hub.sqlite`（WAL）+ `blobs/`（内容寻址）+ `uploads/`；`serve`/`worker` 幂等 ensure，CLI `agent-base filehub status/start/stop/restart`。单个常驻进程同时承载 MCP 控制面（`/mcp`）与 HTTP 数据面（`/data/*`）。
+- **挂载**：`ServiceResolver.attach` 是唯一注入点，v2/v3 Run、无安装 Run、cron/worker、Repo/Admin 网页对话与独立 Admin 都挂同一实例，`AGENT_BASE_FILE_HUB_AUTH` 只走环境；v3 `services: []` 不影响它。本期不做按 Agent/域绑定，别名冲突显式报错，服务不可用为 fail-soft。
+- **控数分离**：MCP 单请求 ≤1 MiB、响应 ≤8000 字符；大文件由 `file_upload_start`/`file_download_url` 返回带 upload/file 级短期凭证的 URL，走 HTTP 断点续传（HEAD 取 offset、409 回 received）与 Range 下载。size/offset 全部 int64。
+- **限额**：单文件 10 GiB、默认空间配额 100 GiB（0 = 不按空间限制）、未完成上传 7 天 TTL；创建会话前做 size/配额/磁盘预检，配额按声明 size 预留防止并发超卖。
+- **权限**：MCP 只认平台签发的 Run/Turn grant（哈希存储、逐调用校验进程与运行状态）；人类 API 复用治理层 `file.read`/`file.write`/`file.delete`/`quota.manage`，service 账号 403；无治理账号时沿用知识库的本机 bootstrap（`AGENT_BASE_WEB_TOKEN` / 一次性连接）。
+- **审计**：空间/配额、put/download/move/delete 与上传生命周期入库，不含正文、base64、token 或绝对路径。
+- 使用与运维见 [FileHub.md](FileHub.md)。
 
 ## 10. 网页对话与管理台
 
@@ -287,6 +302,7 @@ flowchart TB
   runs.sqlite                 队列/任务/事件/对话/repo 安装/服务目录（service_* v2 表）/grant 哈希
   control.sqlite              治理面：域/用户/角色/权限/分组/审计（与执行库分离，§13）
   knowledge/knowledge.sqlite  知识库（或 builtin 部署各自的 data_root）
+  file-hub/                   文件中转站：file-hub.sqlite、blobs/、uploads/、service.json、token、日志
   repos/<repo_id>/installations/<installation_id>/
     source/ env/ receipt.json token service.json dependencies.log install-N.log service.log
   services/<service_id>/revisions/<revision_id>/    冻结源码与运行环境
@@ -335,6 +351,7 @@ flowchart TB
 - 会话授权签发依赖 Web 管理面身份；对外开放前需独立主体模型（见路线图）。
 - Windows 真机、真实内网（CodeAgent、企业代理/CA、真实工单后端）为现场待验收项。
 - 知识库扩展（Installation 声明式绑定、分层过滤、自动退避恢复、导入导出）未实现。
+- 文件中转站本期不按 Agent/Run/域隔离文件，也没有每 Agent 配额、历史版本、外链分享、对象存储或前端页面；MCP 通道只适合 ≤1 MiB 的内联读写，10 GiB 数据传输依赖 HTTP 数据面与反向代理长连接配置。
 - chat 页面面的多用户接入是**单进程**实现：每用户 SSE 连接计数在内存中，`agent-base serve` 多 worker/多进程时各自计数，不能作为全局配额；本期不支持。会话列表与按 id 访问已按 owner+domain 收敛，但同机其他用户仍共享进程、配置与数据库文件，不能当作多租户安全沙箱。
 - 页面面默认只绑定 loopback，`TrustedHostMiddleware` 只接受本机 Host；跨主机访问必须由反向代理终止 HTTPS 并保持允许的 Host，不能为「先能用」放宽该校验。浏览器 Cookie 会话 20 分钟绝对到期需重登；Bearer `refresh` 无状态换新、没有绝对会话上限。
 - `conversations.owner_user_id IS NULL` 的存量会话对所有人 404（含平台管理员 `scope=all`），不做额外回填（glisxx 2026-11-20 决策 A）；这是 §8.2 表格与 §5.3 冻结代码的已记录差异，实现采用 §5.3 顺序。
