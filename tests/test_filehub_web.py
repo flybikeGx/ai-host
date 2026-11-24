@@ -453,3 +453,15 @@ def test_concurrent_upload_sessions_never_oversell_the_quota(local_app):
     assert second.status_code == 413
     assert second.json()['code'] == 'quota_exceeded'
     hub.save_space({'quota_bytes': 0}, default['id'])
+
+
+def test_files_page_serves_the_spa_shell_for_the_human_api(local_app):
+    client, app, hub = local_app
+    page = client.get('/files')
+    assert page.status_code == 200
+    assert page.headers['cache-control'] == 'no-cache'
+    assert '<div id="root">' in page.text
+    # The console is a thin client over the documented permission envelope.
+    status = client.get('/api/files/status').json()
+    assert {'can_read', 'can_write', 'can_delete', 'can_manage_quota'} <= set(status)
+    assert {'name', 'slug', 'used_bytes', 'reserved_bytes', 'quota_bytes', 'file_count'} <= set(status['spaces'][0])

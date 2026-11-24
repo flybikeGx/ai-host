@@ -231,6 +231,7 @@ def create_app(config, *, background=True):
     @app.get("/cron", response_class=HTMLResponse)
     @app.get("/dashboard", response_class=HTMLResponse)
     @app.get("/knowledge", response_class=HTMLResponse)
+    @app.get("/files", response_class=HTMLResponse)
     @app.get("/services", response_class=HTMLResponse)
     @app.get("/login", response_class=HTMLResponse)
     def chat_page():

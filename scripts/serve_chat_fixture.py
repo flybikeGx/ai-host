@@ -126,6 +126,14 @@ try:
         response = JSONResponse({'namespace':project['id'],'submission':proposal['id']})
         response.set_cookie('kb_admin', knowledge.issue('admin',{'actor':'local-admin'},3600),httponly=True,samesite='strict',path='/api/knowledge')
         return response
+    @app.post('/fixture/files-login')
+    def files_login():
+        # Test-only switch for the local File Hub management cookie; the real
+        # console obtains the same grant through `POST /api/files/connect`.
+        response = JSONResponse({'connected': True})
+        response.set_cookie('files_admin', app.state.filehub.issue('admin',{'actor':'local-admin'},3600),
+                            httponly=True, samesite='strict', path='/api/files')
+        return response
     @app.post("/fixture/fire/{name}")
     def fire_fixture_schedule(name: str):
         # Deterministic clock hook only in this fake-CLI test server, never in production.
