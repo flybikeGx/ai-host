@@ -1,4 +1,85 @@
 import {test,expect} from '@playwright/test';
+import {newClientKey} from '../../first_party/_shared/frontend/api.js';
+
+test('client keys detect crypto capabilities and remain unique without crypto',()=>{
+  expect(newClientKey({randomUUID:()=> '5e4f13a2-5f4b-4f0b-b94f-c9ce23de3a53'})).toBe('5e4f13a2-5f4b-4f0b-b94f-c9ce23de3a53');
+  const random={getRandomValues(bytes){for(let index=0;index<bytes.length;index+=1)bytes[index]=index;return bytes;}};
+  expect(newClientKey({randomUUID(){throw new Error('unavailable');},...random})).toBe('msg-000102030405060708090a0b0c0d0e0f');
+  expect(newClientKey({getRandomValues:random.getRandomValues})).toBe('msg-000102030405060708090a0b0c0d0e0f');
+  const now=Date.now,randomValue=Math.random;
+  let keys;
+  try{
+    Date.now=()=>1700000000000;Math.random=()=>0;
+    keys=Array.from({length:5000},(_,index)=>newClientKey(index%2?null:{randomUUID(){throw new Error('denied');},getRandomValues(){throw new Error('denied');}}));
+  }finally{Date.now=now;Math.random=randomValue;}
+  expect(new Set(keys).size).toBe(keys.length);
+  for(const key of keys){expect(key).toMatch(/^msg-/);expect(key.length).toBeLessThanOrEqual(200);}
+});
+
+test('HTTP chat works without randomUUID and legacy clipboard copy succeeds',async({page})=>{
+  const errors=[];page.on('pageerror',error=>errors.push(error.message));
+  await page.addInitScript(()=>{
+    Object.defineProperty(globalThis.crypto,'randomUUID',{value:undefined,configurable:true});
+    Object.defineProperty(navigator,'clipboard',{value:undefined,configurable:true});
+    document.execCommand=()=>true;
+  });
+  await page.goto('/chat');
+  await page.getByRole('button',{name:/与 Admin Agent 新建对话/}).click();
+  await page.getByRole('textbox',{name:'消息',exact:true}).fill('FIXTURE_MARKDOWN');
+  const request=page.waitForRequest(value=>value.method()==='POST'&&value.url().includes('/messages'));
+  await page.getByRole('button',{name:'发送消息',exact:true}).click();
+  const body=(await request).postDataJSON();
+  expect(body.client_key).toMatch(/^msg-[0-9a-f]{32}$/);
+  await expect(page.getByRole('button',{name:'复制回复',exact:true})).toBeVisible();
+  await page.getByRole('button',{name:'复制回复',exact:true}).click();
+  await expect(page.getByText('已复制',{exact:true})).toBeVisible();
+  await expect(page.getByRole('dialog')).toHaveCount(0);
+  expect(errors).toEqual([]);
+});
+
+test('missing crypto and denied clipboard permission have usable fallbacks',async({page})=>{
+  const errors=[];page.on('pageerror',error=>errors.push(error.message));
+  await page.addInitScript(()=>{
+    Object.defineProperty(globalThis,'crypto',{value:undefined,configurable:true});
+    Object.defineProperty(navigator,'clipboard',{value:{writeText:()=>Promise.reject(new DOMException('denied','NotAllowedError'))},configurable:true});
+    document.execCommand=()=>false;
+  });
+  await page.goto('/chat');
+  await page.getByRole('button',{name:/与 Admin Agent 新建对话/}).click();
+  await page.getByRole('textbox',{name:'消息',exact:true}).fill('hello');
+  const request=page.waitForRequest(value=>value.method()==='POST'&&value.url().includes('/messages'));
+  await page.getByRole('button',{name:'发送消息',exact:true}).click();
+  expect((await request).postDataJSON().client_key).toMatch(/^msg-/);
+  await expect(page.locator('.markdown')).toContainText('fixture completed');
+  await page.getByRole('button',{name:'复制回复',exact:true}).click();
+  const dialog=page.getByRole('dialog',{name:'手动复制'});
+  await expect(dialog).toBeVisible();
+  const text=dialog.getByRole('textbox',{name:'待复制文本'});
+  await expect(text).toHaveValue(/fixture completed/);
+  expect(await text.evaluate(node=>node.selectionStart===0&&node.selectionEnd===node.value.length)).toBeTruthy();
+  await dialog.getByRole('button',{name:'完成',exact:true}).click();
+  await expect(dialog).toHaveCount(0);
+  expect(errors).toEqual([]);
+});
+
+test('retry after a failed request and reload reuses the same client key',async({page})=>{
+  const keys=[];
+  await page.route('**/api/conversations/*/messages',async route=>{
+    keys.push(route.request().postDataJSON().client_key);
+    if(keys.length===1)await route.abort('failed');else await route.continue();
+  });
+  await page.goto('/chat');
+  await page.getByRole('button',{name:/与 Admin Agent 新建对话/}).click();
+  await page.getByRole('textbox',{name:'消息',exact:true}).fill('hello');
+  await page.getByRole('button',{name:'发送消息',exact:true}).click();
+  await expect(page.getByRole('alert')).toBeVisible();
+  await page.reload();
+  await expect(page.getByRole('textbox',{name:'消息',exact:true})).toHaveValue('hello');
+  await page.getByRole('button',{name:'发送消息',exact:true}).click();
+  await expect(page.locator('.user-message')).toHaveCount(1);
+  expect(keys).toHaveLength(2);
+  expect(keys[1]).toBe(keys[0]);
+});
 
 test('multi-turn admin, history, Markdown safety and reload',async({page})=>{
   const errors=[];page.on('pageerror',error=>errors.push(error.message));

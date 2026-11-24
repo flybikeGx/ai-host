@@ -61,14 +61,16 @@ frontend:
 
 ### 4.1 构建
 
-- `scripts/frontend_registry.py`（D2 已落地）扫描 `first_party/*/mcp.yaml`，生成并提交 `frontend/src/packages.js`：
+- `scripts/frontend_registry.py`（D2 落地，D3 增加 `routes` 与包键引号）扫描 `first_party/*/mcp.yaml`，生成并提交 `frontend/src/packages.js`：
   ```js
+  import FileHubPage from '../../first_party/file_hub/frontend/src/index.jsx';
   import KnowledgePage from '../../first_party/knowledge/frontend/src/index.jsx';
-  export const modules = {knowledge: KnowledgePage};
-  export const icons = {'book-open': BookOpen};
+  export const modules = {'file-hub': FileHubPage, 'knowledge': KnowledgePage};
+  export const icons = {'book-open': BookOpen, 'folder-open': FolderOpen};
   export const fallbackIcon = Box;
+  export const routes = {'/files': 'file-hub', '/knowledge': 'knowledge'};
   ```
-- `main.jsx` 不再硬编码 `KnowledgePage`/`FilesPage`；页面组件从 `modules[view]` 取，导航项由 `/api/mcp/packages` 驱动（D2 只有知识库）；
+- `main.jsx` 不再硬编码 `KnowledgePage`/`FilesPage`；页面组件从 `modules[view]` 取，`routeView()` 用 `routes` 把路径映射到包 id（`/files` → `file-hub`），导航项由 `/api/mcp/packages` 驱动；
 - `python3 scripts/frontend_registry.py --check` 在 CI/测试中校验生成文件未过期；
 - 构建仍是一次 `npm run build`，产物仍提交到 `src/agent_base/static/chat/`；
 - 新增/删除第一方包需要重建并提交产物；**启用/停用不需要重建**。

@@ -107,6 +107,13 @@ try:
         with app.state.governance.store.connection() as conn:
             conn.execute('UPDATE browser_sessions SET expires=?', (time.time()-1,))
         return {'expired': True}
+
+    @app.post('/fixture/auth/shared-token')
+    def shared_token(body: dict | None = None):
+        # Test-only switch for the hybrid `AGENT_BASE_WEB_TOKEN` bootstrap entry.
+        # This fixture never receives the real environment token.
+        app.state.identity_resolver.shared_token = (body or {}).get('token') or None
+        return {'shared_token': bool(app.state.identity_resolver.shared_token)}
     from first_party.knowledge.backend.knowledge import Knowledge
     from fastapi.responses import JSONResponse
     knowledge = Knowledge(config)
@@ -119,6 +126,14 @@ try:
         response = JSONResponse({'namespace':project['id'],'submission':proposal['id']})
         response.set_cookie('kb_admin', knowledge.issue('admin',{'actor':'local-admin'},3600),httponly=True,samesite='strict',path='/api/knowledge')
         return response
+    @app.post('/fixture/files-login')
+    def files_login():
+        # Test-only switch for the local File Hub management cookie; the real
+        # console obtains the same grant through `POST /api/files/connect`.
+        response = JSONResponse({'connected': True})
+        response.set_cookie('files_admin', app.state.filehub.issue('admin',{'actor':'local-admin'},3600),
+                            httponly=True, samesite='strict', path='/api/files')
+        return response
     @app.post("/fixture/fire/{name}")
     def fire_fixture_schedule(name: str):
         # Deterministic clock hook only in this fake-CLI test server, never in production.
@@ -129,6 +144,8 @@ try:
         return {"dispatched": app.state.scheduler.dispatch()}
     uvicorn.run(app, host="127.0.0.1", port=8879, log_level="warning")
 finally:
+    from first_party.file_hub.backend.service import FileHubService
+    FileHubService(config).stop()
     from first_party.knowledge.backend.service import KnowledgeService
     KnowledgeService(config).stop()
     try:

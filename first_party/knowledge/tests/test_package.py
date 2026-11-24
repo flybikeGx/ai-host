@@ -32,8 +32,8 @@ def test_missing_state_falls_back_to_installed(config):
     assert installation.installed is True
     assert installation.enabled is True
     assert installation.source == "default"
-    assert [item["id"] for item in registry.navigation()] == ["knowledge"]
-    assert [item["id"] for item in registry.frontend_modules()] == ["knowledge"]
+    assert "knowledge" in [item["id"] for item in registry.navigation()]
+    assert "knowledge" in [item["id"] for item in registry.frontend_modules()]
 
 
 def test_disable_hides_page_and_navigation(config):
@@ -49,14 +49,14 @@ def test_disable_hides_page_and_navigation(config):
     assert client.get("/knowledge").status_code == 404
     assert "knowledge" not in [server["id"] for server in MCPDiscovery(config).inventory()["servers"]]
     payload = client.get("/api/mcp/packages").json()
-    assert payload["navigation"] == []
-    assert payload["frontends"] == []
+    assert "knowledge" not in [item["id"] for item in payload["navigation"]]
+    assert "knowledge" not in [item["id"] for item in payload["frontends"]]
     assert client.get("/api/knowledge/status").status_code == 200  # management API stays
 
     assert activate(config, package, enabled=True)["state"] != "disabled"
     assert client.get("/knowledge").status_code in {200, 503}
     assert "knowledge" in [server["id"] for server in MCPDiscovery(config).inventory()["servers"]]
-    assert [item["id"] for item in client.get("/api/mcp/packages").json()["navigation"]] == ["knowledge"]
+    assert "knowledge" in [item["id"] for item in client.get("/api/mcp/packages").json()["navigation"]]
     KnowledgeService(config).disable()
 
 

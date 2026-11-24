@@ -21,7 +21,7 @@
 
 ### 1.2 文件中转站（不在本任务基线）
 
-FileHub 的代码在 `agent/ds/aiho-30` 与 `agent/ds/aiho-31` 分支上（AIHO-30 服务、AIHO-31 页面），本任务起始提交 `d4182d4` 尚未包含它们。**D1/D2 不受影响；D3 开始前必须先合并 `agent/ds/aiho-31`（或等价的 gitee/main 合并）**，否则没有可迁移的实现。这是本任务的依赖风险，不是设计缺口。
+FileHub 的代码在 `agent/ds/aiho-30` 与 `agent/ds/aiho-31` 分支上（AIHO-30 服务、AIHO-31 页面），本任务起始提交 `d4182d4` 尚未包含它们。D3 开始时先合并 `agent/ds/aiho-31`（该分支已含 gitee/main），再按 D2 的方式迁入 `first_party/file_hub/`。下表保留为迁移前对照。
 
 | 类别 | 文件（AIHO-31 分支） |
 | --- | --- |
@@ -113,7 +113,19 @@ first_party/
 
 验收门槛：知识库现有测试全过；停用后 `/knowledge` 404、服务停止、Agent 不再注入；启用/重启后数据、文档版本、投稿、审计都在；`mcp packages` 显示 `knowledge` 已安装且启用。
 
-### D3：文件枢纽 + 按需安装
+### D3：文件枢纽 + 按需安装（已交付）
+
+> 状态：D3 已完成。先合并 `agent/ds/aiho-31`（FileHub 服务与页面、gitee/main 基线），再把 `filehub*` 迁入 `first_party/file_hub/backend/{filehub,filehub_http,mcp,server,service,web}.py`，页面与样式迁入 `frontend/src/`，测试、文档同包；新增 `mcp.yaml`（`installation.default: installed`、`route: /files`）。`/files`、`/api/files/*`、`/data/*`、服务名 `file-hub`、13 个工具名、数据根 `.agent-base/file-hub` 全部不变。
+>
+> 迁移后：`FileHubService` 与知识库共用同一套包状态语义（`package_enabled`、`enable()`/`disable()`、旧 `disabled` 标记识别）；`mcp install/enable/disable file-hub` 与 `filehub start/stop` 是同一生命周期；停用后服务停止、`/files` 404、`/api/mcp/packages` 不再返回入口、`MCPDiscovery` 不再广播 `file-hub`；`mcp uninstall` 停止服务并标记未安装（数据保留，重新 `install` 恢复同一空间/文件）；`serve`/`worker` 只拉起已启用包；`mcp list` 新增 `packages` 段。前端 registry 现在生成 `modules`/`icons`/`routes`，页面路由完全由清单决定（`/files` → `file-hub`）。
+>
+> 验证记录（单台 arm64 Mac，worktree `agent/ds/aiho-33`，已合并 `agent/ds/aiho-31` 含 gitee/main 基线）：
+> - `pytest -q`：**457 passed, 3 skipped**（D1/D2 未合并旧基线为 296 passed；合并 AIHO-31 后纳入 chat/多用户/文件枢纽用例，D3 新增 7 个文件枢纽包用例）；
+> - `npm run build`：成功，产物更新到 `src/agent_base/static/chat/`；
+> - Playwright 全量：**46 passed**，其中包内 `first_party/file_hub/tests/files.spec.js` 11 项（上传/断点续传/409/100 MiB/10 GiB 边界/权限/配额/Range/手机布局）、`knowledge.spec.js` 3 项、仪表盘与导航 4 项；
+> - CLI 冒烟（临时配置 + 独立数据根）：`mcp packages` 初始 `file-hub`/`knowledge` 均 `installed+enabled`（source `default`）；`mcp enable file-hub` → `healthy`；`mcp list` 含 `packages` 段且广播 `file-hub`；`mcp disable file-hub` → `disabled`、`servers` 不再含 `file-hub`、空间与文件仍在；`mcp enable file-hub` → `healthy` 且数据保留；
+> - 页面门控：停用时 `/files` 404、`/api/mcp/packages` 导航移除，`/api/files/*` 管理 API 保留（包内 `test_package.py` 覆盖）；
+> - Playwright 用本机 Chrome（`/Applications/Google Chrome.app`），`node_modules` 挂在 `frontend/`，包内 spec 由根 `node_modules` 链接解析（`scripts/ci.py` 在 `full` 前创建）。
 
 1. 先合并 AIHO-31 分支（或等价提交），确认 FileHub 基线测试通过；
 2. 按 D2 同样的方式迁移 `filehub*` 到 `first_party/file_hub/`，`/files`、`/api/files/*`、`/data/*`、工具名、服务名、数据根 `.agent-base/file-hub` 全部不变；
@@ -186,20 +198,20 @@ first_party/
 | 安全 | 路径/清单校验 | 同源会话、CSP | 能力票据、sandbox | 同左 + 越权 |
 | 全量回归 | `pytest` | `pytest` + Playwright | 同左 | `scripts/ci.py full` |
 
-**当前基线说明**：本任务起始提交 `d4182d4` 没有 `scripts/ci.py`（该脚本在 `gitee/main` 与 AIHO-31 分支上），因此 D1 用 `uv run --frozen pytest` 和前端构建校验；D2 合并 gitee/main 后再跑 `scripts/ci.py full`。验证平台是单台 arm64 Mac；Windows 原生生命周期、真实企业代理/证书、真实大文件 10 GiB 不在本期验证范围，如实记录。
+**当前基线说明**：D3 已把 `agent/ds/aiho-31`（含 gitee/main）合并进本分支，`scripts/ci.py` 与 Playwright 配置随之可用。D1/D2 是在未同步的旧基线上完成的，因此当时的验证只有 pytest + 前端构建；D3 之后以合并基线为准。验证平台是单台 arm64 Mac；Windows 原生生命周期、真实企业代理/证书、真实大文件 10 GiB 不在本期验证范围，如实记录。
 
 ## 8. 风险与未决项
 
 | 风险 | 影响 | 处理 |
 | --- | --- | --- |
-| 基线缺少 AIHO-31 代码 | D3 无法开始 | 先合并 `agent/ds/aiho-31` 或等 gitee/main 合并；D1/D2 不受影响 |
-| 基线缺少 `scripts/ci.py` | 无法执行任务书要求的全量 CI | D1 用 pytest/构建；D2 同步 gitee/main 后补跑 |
+| 基线缺少 AIHO-31 代码 | D3 无法开始 | 已解决：D3 合并 `agent/ds/aiho-31`（含 gitee/main）后再迁移 |
+| 基线缺少 `scripts/ci.py` | 无法执行任务书要求的全量 CI | 已解决：合并后 `scripts/ci.py` 可用；D4 用它跑 full |
 | 模块移动改 import 面大 | 回归风险 | 每包单独提交、只改 import；保留兼容别名；逐项对照 URL/工具/数据 |
 | 前端抽壳 | 视觉回归 | D2 先搬后改，`style.css` token 化不改变计算样式；Playwright 截图/交互对照 |
 | 知识库兼容 grant | 旧绑定失效 | D2 不迁移授权表和 actor 记录；迁移后旧 grant 继续解析 |
 | 服务自报端口 vs 平台注入端口 | 迁移期行为差异 | 知识库 D2 保留自报端口适配器；新包才用 `${service.port}` |
 | 第三方隔离 | 同源 iframe 可读 cookie | 强制 `capability-token` + 无 `allow-same-origin`；见 MCP_FRONTEND |
 
-## 9. 评审通过后的第一步
+## 9. 下一步（D4）
 
-D2 只做知识库：先提交“移动 + import + 清单 + 服务适配器”，再提交“前端 registry + 导航门控”，最后补测试与对照记录。文件枢纽和信息台在 D2 验收通过后再动，避免一次性大爆炸。
+D2 只做知识库、D3 只做文件中转站，均按“移动 + import + 清单 + 服务适配器”与“前端 registry + 导航门控”分批落地，每批可独立回滚。D4 提供 `_template` 脚手架、第三方示例包，并更新 `docs/ARCHITECTURE.md`、`docs/ManagedServices.md`、`docs/Specifications.md`，最后用干净 checkout 跑 `python3 scripts/ci.py full`。信息台由 AIHO-32 从 D1 冻结的规范与模板新增，不在本任务实现。

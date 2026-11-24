@@ -10,14 +10,7 @@ from .knowledge import Knowledge,KnowledgeError
 from .service import KnowledgeService
 
 
-def admin_secret(store):
-    if os.environ.get('AGENT_BASE_WEB_TOKEN'):return os.environ['AGENT_BASE_WEB_TOKEN']
-    file=store.root/'admin-token'
-    try:
-        fd=os.open(file,os.O_WRONLY|os.O_CREAT|os.O_EXCL,0o600)
-        with os.fdopen(fd,'w') as stream:stream.write(secrets.token_urlsafe(32))
-    except FileExistsError:pass
-    return file.read_text().strip()
+from first_party._shared.python.auth import admin_secret
 
 
 def register(app,config):
@@ -47,11 +40,11 @@ def register(app,config):
         if os.environ.get('AGENT_BASE_WEB_TOKEN') or (browser and (browser.required() or request.cookies.get('agent_base_session'))):administrator(request)
 
     @app.post('/api/knowledge/connect')
-    def connect(body:dict=Body(...)):
+    def connect(request:Request,body:dict=Body(...)):
         store.grant(body.get('ticket',''),'bootstrap',consume=True)
         token=store.issue('admin',{'actor':'local-admin'},43200)
         result=JSONResponse({'connected':True})
-        result.set_cookie('kb_admin',token,max_age=43200,httponly=True,samesite='strict',path='/api/knowledge')
+        result.set_cookie('kb_admin',token,max_age=43200,httponly=True,secure=request.url.scheme=='https',samesite='strict',path='/api/knowledge')
         return result
 
     @app.get('/api/knowledge/status')

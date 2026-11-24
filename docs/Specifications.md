@@ -10,6 +10,7 @@
 | Repo 长期安装 | schema_version:2，固定 skills、环境和常驻私有 MCP |
 | 跨 Agent 共享服务 | schema_version:3，服务部署、发布、Agent 绑定分别管理 |
 | 第一方 MCP 包 | `first_party/<id>/mcp.yaml`，schema_version:1、kind:mcp-package；目录名 = id 中的 `-` 换 `_` |
+| 包生命周期 | `agent-base mcp install/enable/disable/uninstall <id>`；停用/卸载停止服务、页面 404、导航消失，数据根保留；`knowledge`/`filehub` 子命令是兼容别名 |
 | 安装机器配置 | 根 agent.yaml 或 Installation.md 唯一 agent-base-install 块，不能双写 |
 | 服务传输 | stdio、streamable_http；外部服务仅经本机接入层代理 |
 | 安装版本 | 固定 commit，更新源码后需重新安装 |

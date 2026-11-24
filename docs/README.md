@@ -16,6 +16,7 @@
 | 挂载 MCP 页面、导航与第三方隔离 | [MCP 前端挂载](MCP_FRONTEND.md) |
 | 了解第一方 MCP 目录化迁移 | [迁移计划](FIRST_PARTY_MCP_REFACTOR.md) |
 | 管理正式知识与审批投稿 | [知识库](../first_party/knowledge/docs/Knowledge.md) |
+| 共享文件空间、大文件传输与配额 | [文件中转站](../first_party/file_hub/docs/FileHub.md) |
 | 理解指标与未知值 | [仪表盘](Dashboard.md) |
 | 迁入企业内网 | [CodeAgent 迁移](CODEAGENT_MIGRATION.md) |
 | 同步 Git 与离线交接 | [Git 指南](GIT_GUIDE.md) |

@@ -138,18 +138,27 @@ def test_web_history_event_replay_auth_and_archive(config, monkeypatch):
         assert client.get("/api/chat/targets").status_code == 401
         assert client.get("/api/chat/targets", headers=headers).json()["targets"][0]["id"] == "admin"
         chat = client.post("/api/conversations", headers=headers, json={"target": "admin"}).json()
+        assert client.get(f"/api/conversations/{chat['id']}").status_code == 401
         sent = client.post(f"/api/conversations/{chat['id']}/messages", headers=headers, json={"text": "hello", "client_key": "request-1"})
         assert sent.status_code == 202
+        assert sent.json()["id"] != "request-1" and "client_key" not in sent.json()
         chats = Conversations(config)
         assert finish(chats, sent.json()["id"])["status"] == "succeeded"
         stream = client.get(f"/api/conversations/{chat['id']}/events?once=true", headers=headers)
         assert stream.headers["content-type"].startswith("text/event-stream")
         frames = [part for part in stream.text.split("\n\n") if "data: " in part]
+        events = [json.loads(next(line[6:] for line in frame.splitlines() if line.startswith("data: "))) for frame in frames]
+        queued = next(event for event in events if event["type"] == "turn.queued")
+        assert queued["turn_id"] == sent.json()["id"] and queued["data"]["id"] == sent.json()["id"]
+        assert all(event["turn_id"] == sent.json()["id"] for event in events)
         first_id = int(frames[0].splitlines()[0].split(": ")[1])
         replay = client.get(f"/api/conversations/{chat['id']}/events?once=true", headers={**headers, "Last-Event-ID": str(first_id)})
         assert f"id: {first_id}\n" not in replay.text
         history = client.get(f"/api/conversations/{chat['id']}", headers=headers).json()
         assert history["turns"][0]["assistant_text"] == "fixture completed"
+        retry = client.post(f"/api/conversations/{chat['id']}/messages", headers=headers, json={"text": "hello", "client_key": "request-1"})
+        assert retry.json()["duplicate"] and retry.json()["id"] == sent.json()["id"]
+        assert len(client.get(f"/api/conversations/{chat['id']}", headers=headers).json()["turns"]) == 1
         assert client.patch(f"/api/conversations/{chat['id']}", headers=headers, json={"title": "保留的会话", "archived": True}).status_code == 200
         assert client.get("/api/conversations", headers=headers).json() == []
         assert client.get("/api/conversations?archived=true", headers=headers).json()[0]["title"] == "保留的会话"

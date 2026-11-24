@@ -221,7 +221,7 @@ def runtime_environment(runtime: dict, home: Path, *, credential: bool = True) -
     root = str(Path(__file__).resolve().parents[2])
     env["PYTHONPATH"] = os.pathsep.join([source, root]) + os.pathsep + env.get("PYTHONPATH", "")
     for key in list(env):
-        if key.startswith(("CLAUDE_HUB_", "CODEAGENT_HUB_", "AGENT_BASE_KNOWLEDGE_")) or key in {"CODEAGENT3_LAUNCHER_PID", "AGENT_BASE_WEB_TOKEN"}:
+        if key.startswith(("CLAUDE_HUB_", "CODEAGENT_HUB_", "AGENT_BASE_KNOWLEDGE_", "AGENT_BASE_FILE_HUB_")) or key in {"CODEAGENT3_LAUNCHER_PID", "AGENT_BASE_WEB_TOKEN"}:
             del env[key]
     if runtime.get("engine", "dsh") == "dsh":
         env.update(DSH_HOME=str(home), DSH_AGENTS_HOME=str(home / "agents"), DSH_TELEMETRY_DISABLED="1",

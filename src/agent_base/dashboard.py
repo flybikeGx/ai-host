@@ -264,6 +264,11 @@ class Dashboard:
         core_status = KnowledgeService(self.config).status()
         if pid_state(core_status.get('pid'), core_status.get('birth')) == 'alive':
             roots.append({'pid': core_status['pid'], 'birth': core_status['birth'], 'owner': '_knowledge_core', 'category': 'mcp'})
+        from first_party.file_hub.backend.service import FileHubService
+        filehub_status = FileHubService(self.config).status()
+        if pid_state(filehub_status.get('pid'), filehub_status.get('birth')) == 'alive':
+            roots.append({'pid': filehub_status['pid'], 'birth': filehub_status['birth'],
+                          'owner': '_file_hub_core', 'category': 'mcp'})
         # Shared service deployments are measured once per real process, keyed
         # by deployment_id; external endpoints never get local process metrics.
         owner_by_pid = {(root['pid'], root['birth']): root['owner'] for root in roots}
@@ -519,7 +524,11 @@ class Dashboard:
                 'services': service_rows,
                 'workspaces': workspace_list[:100], 'workspace_stats': workspace_stats,
                 'core_services': [{'id':'knowledge','name':'Knowledge MCP','state':core_status['state'], 'pid':core_status.get('pid'),
-                                   'resources':group_metrics.get('_knowledge_core'),'stats':core_status.get('stats',{})}],
+                                   'resources':group_metrics.get('_knowledge_core'),'stats':core_status.get('stats',{})},
+                                  {'id':'file-hub','name':'文件中转站','state':filehub_status['state'],
+                                   'pid':filehub_status.get('pid'),
+                                   'resources':group_metrics.get('_file_hub_core'),
+                                   'stats':filehub_status.get('stats',{})}],
                 'counts': {'installed_agents': len({i['repo_id'] for i in installations if i['status']=='ready'}),
                            'running_instances': sum(i['state']=='alive' for i in instances), 'unknown_instances': sum(i['state']=='unknown' for i in instances),
                            'queued_runs': counts.get('queued', 0), 'queued_turns': sum(t['status']=='queued' for t in turns),

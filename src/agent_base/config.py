@@ -120,6 +120,16 @@ class Config:
     max_concurrent: int = 2
     guardian: dict = field(default_factory=dict)
     oss: dict = field(default_factory=dict)
+    web: dict = field(default_factory=dict)
+    per_user_max_turns: int = 8
+    per_user_max_streams: int = 4
+    file_hub: dict = field(default_factory=lambda: {"enabled": True})
+
+    def web_auth_mode(self) -> str:
+        mode = os.environ.get("AGENT_BASE_WEB_AUTH", self.web.get("auth", "hybrid"))
+        if not isinstance(mode, str) or mode not in {"hybrid", "jwt"}:
+            raise ValueError("web.auth 必须是 hybrid / jwt")
+        return mode
 
     @classmethod
     def load(cls, filename: str | Path | None = None) -> "Config":
@@ -148,7 +158,70 @@ class Config:
             raise ValueError("timeout_seconds 必须在 1–86400 之间")
         guardian = _parse_guardian(raw.get("guardian", {}))
         oss = _parse_oss(raw.get("oss", {}))
-        return cls(path, data, runtime, cap, guardian, oss=oss)
+        web = raw.get("web", {})
+        if not isinstance(web, dict):
+            raise ValueError("web 必须是表")
+        allowed_hosts = web.get("allowed_hosts", ["localhost", "127.0.0.1", "[::1]", "testserver"])
+        if not isinstance(allowed_hosts, list) or not allowed_hosts or \
+                not all(isinstance(h, str) and h for h in allowed_hosts):
+            raise ValueError("web.allowed_hosts 必须是非空字符串列表")
+        web["allowed_hosts"] = allowed_hosts
+        host = web.get("host", "127.0.0.1")
+        if not isinstance(host, str) or not host:
+            raise ValueError("web.host 必须是非空字符串")
+        web["host"] = host
+        forwarded_allow_ips = web.get("forwarded_allow_ips", "127.0.0.1")
+        if not isinstance(forwarded_allow_ips, str) or not forwarded_allow_ips:
+            raise ValueError("web.forwarded_allow_ips 必须是非空字符串")
+        web["forwarded_allow_ips"] = forwarded_allow_ips
+        file_hub = _parse_file_hub(raw.get("file_hub", {}))
+        result = cls(path, data, runtime, cap, guardian, oss=oss, web=web, file_hub=file_hub)
+        result.web_auth_mode()
+        result.per_user_max_turns = _web_limit(
+            os.environ.get("AGENT_BASE_WEB_PER_USER_TURNS", web.get("per_user_max_turns", 8)),
+            "web.per_user_max_turns")
+        result.per_user_max_streams = _web_limit(
+            os.environ.get("AGENT_BASE_WEB_PER_USER_STREAMS", web.get("per_user_max_streams", 4)),
+            "web.per_user_max_streams")
+        return result
+
+
+def _web_limit(value, label: str) -> int:
+    """§9/§12: per-user limits are integers in 1–32; zero never means unlimited."""
+    if isinstance(value, str):
+        try:
+            value = int(value.strip())
+        except ValueError:
+            raise ValueError(f"{label} 必须是 1–32 的整数") from None
+    if not isinstance(value, int) or isinstance(value, bool) or not 1 <= value <= 32:
+        raise ValueError(f"{label} 必须是 1–32 的整数")
+    return value
+
+
+def _parse_file_hub(raw) -> dict:
+    """Shared File Hub settings; enabled by default and never per-Agent scoped."""
+    if not isinstance(raw, dict):
+        raise ValueError("file_hub 必须是表")
+    unknown = set(raw) - {"enabled", "public_url", "upload_ttl_seconds"}
+    if unknown:
+        raise ValueError(f"file_hub 包含不支持的字段：{sorted(unknown)}")
+    enabled = raw.get("enabled", True)
+    if not isinstance(enabled, bool):
+        raise ValueError("file_hub.enabled 必须是布尔值")
+    result = {"enabled": enabled}
+    public = raw.get("public_url")
+    if public is not None:
+        if not isinstance(public, str) or not public.startswith(("http://", "https://")):
+            raise ValueError("file_hub.public_url 必须是 HTTP(S) 端点")
+        parsed = urlparse(public)
+        if parsed.username or parsed.password or parsed.query or parsed.fragment or not parsed.netloc:
+            raise ValueError("file_hub.public_url 不得包含凭据、查询或片段")
+        result["public_url"] = public.rstrip("/")
+    ttl = raw.get("upload_ttl_seconds", 7 * 24 * 60 * 60)
+    if not isinstance(ttl, int) or isinstance(ttl, bool) or not 60 <= ttl <= 90 * 24 * 60 * 60:
+        raise ValueError("file_hub.upload_ttl_seconds 必须在 60–7776000 之间")
+    result["upload_ttl_seconds"] = ttl
+    return result
 
 
 def _parse_guardian(raw) -> dict:
@@ -175,7 +248,7 @@ def _parse_guardian(raw) -> dict:
 def _parse_oss(raw) -> dict:
     if not isinstance(raw, dict):
         raise ValueError("oss 必须是表")
-    unknown = set(raw) - {"endpoint"}
+    unknown = set(raw) - {"endpoint", "get_user_detail_path"}
     if unknown:
         raise ValueError(f"oss 包含不支持的字段：{sorted(unknown)}")
     endpoint = os.environ.get("AGENT_BASE_OSS_ENDPOINT") or raw.get("endpoint")
@@ -186,7 +259,10 @@ def _parse_oss(raw) -> dict:
     parsed = urlparse(endpoint)
     if parsed.username or parsed.password or parsed.query or parsed.fragment or not parsed.netloc:
         raise ValueError("oss.endpoint 不得包含凭据、查询或片段")
-    return {"endpoint": endpoint.rstrip("/")}
+    path = raw.get("get_user_detail_path", "/auth/getUserDetail")
+    if not isinstance(path, str) or not path.startswith("/"):
+        raise ValueError("oss.get_user_detail_path 必须以 / 开头")
+    return {"endpoint": endpoint.rstrip("/"), "get_user_detail_path": path}
 
 
 def validate_selection(runtime: dict):
@@ -231,7 +307,10 @@ def initialize(path: Path, *, engine: str = "dsh", command: str | None = None) -
     executable = command or (str(local) if engine == "dsh" and local.exists() else shutil.which(engine) or engine)
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(
-        '[storage]\nroot = ".agent-base"\n\n[queue]\nmax_concurrent = 2\n\n[runtime]\n'
+        '[storage]\nroot = ".agent-base"\n\n[queue]\nmax_concurrent = 2\n\n'
+        '# 共享文件中转站（默认启用；public_url 供反向代理时填写外部地址）\n'
+        '[file_hub]\nenabled = true\n# public_url = "https://agent-base.example.com"\n'
+        '# upload_ttl_seconds = 604800\n\n[runtime]\n'
         f'engine = {json.dumps(engine)}\ncommand = {json.dumps([executable])}\n'
         'provider = "deepseek-official"\nmodel = "deepseek-flash"\neffort = "high"\n'
         'timeout_seconds = 1800\npermission_mode = "workspace-write"\n'
@@ -249,5 +328,16 @@ def initialize(path: Path, *, engine: str = "dsh", command: str | None = None) -
         '# 切换：runtime.provider = "internal-gateway"，model 填目录内 id。\n\n'
         '# CodeAgent: 设置 engine/command/model，并按内网实际版本调整 capabilities。\n'
         '# config_dir = "C:/Users/me/.cac"\n'
-        '# max_concurrent 建议先改为 1，验证共享账号并发后再增加。\n', encoding="utf-8")
+        '# max_concurrent 建议先改为 1，验证共享账号并发后再增加。\n'
+        '\n'
+        '# 企业内网（OSS）统一登录回查（可选）：\n'
+        '# [oss]\n'
+        '# endpoint = "https://codeagentcli.rnd.huawei.com"\n'
+        '# get_user_detail_path = "/codeAgentPro/auth/internal/getUserDetail"  # 默认 /auth/getUserDetail\n'
+        '\n'
+        '# Web 服务（可选）：\n'
+        '# [web]\n'
+        '# allowed_hosts = ["localhost", "127.0.0.1", "[::1]", "testserver", "agentbase.internal.example.com"]\n'
+        '# host = "127.0.0.1"  # 或 serve --host 0.0.0.0\n'
+        '# forwarded_allow_ips = "127.0.0.1"  # 信任哪些反代 IP 的 X-Forwarded-*（HTTPS 反代时改这里）\n', encoding="utf-8")
     return path

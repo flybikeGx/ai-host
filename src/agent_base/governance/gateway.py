@@ -20,7 +20,7 @@ import httpx
 from fastapi import Request
 from fastapi.responses import StreamingResponse
 
-from .registry import ServiceRegistry
+from .registry import ServiceRegistry, service_visible
 from .service import Governance
 
 
@@ -36,10 +36,12 @@ class Gateway:
     # ---- 统一调用入口 ----
     def call(self, *, service_id: str, tool: str, arguments: dict, user_id: str,
              trace_id: str | None = None, domain_id: str | None = None,
-             group_id: str | None = None) -> dict:
+             group_id: str | None = None, identity=None) -> dict:
         service = self.registry.store.get_service(service_id)
         if service["status"] != "active":
             raise PermissionError("服务不可用")
+        if identity is not None and not service_visible(self.registry.store, identity, service):
+            raise PermissionError("服务不可见")
         if domain_id is not None and domain_id != service["domain_id"]:
             raise PermissionError("越域访问")
         trace_id = trace_id or uuid.uuid4().hex
@@ -85,12 +87,14 @@ class Gateway:
         return json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode("utf-8"), tools
 
     async def relay(self, *, service_id: str, user_id: str, request: Request,
-                    trace_id: str | None = None) -> StreamingResponse:
+                    trace_id: str | None = None, identity=None) -> StreamingResponse:
         service = self.registry.store.get_service(service_id)
         if service["transport"] != "remote":
             raise PermissionError("反向代理仅支持 remote 服务")
         if service["status"] != "active":
             raise PermissionError("服务不可用")
+        if identity is not None and not service_visible(self.registry.store, identity, service):
+            raise PermissionError("服务不可见")
         if not self.gov.authorize(user_id, "service.read", service["domain_id"], service["group_id"]):
             self._audit(service, user_id, trace_id or "", "gateway.relay", {"decision": "deny"})
             raise PermissionError("缺少权限：service.read")

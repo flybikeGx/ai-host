@@ -16,6 +16,9 @@ def adapter(config, package: McpPackage):
     if package.id == "knowledge":
         from first_party.knowledge.backend.service import KnowledgeService
         return KnowledgeService(config)
+    if package.id == "file-hub":
+        from first_party.file_hub.backend.service import FileHubService
+        return FileHubService(config)
     return None
 
 

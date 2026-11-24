@@ -271,11 +271,10 @@ def test_cli_validate_and_packages(tmp_path, config):
                               capture_output=True, text=True, env=environment, timeout=60)
     assert packages.returncode == 0, packages.stderr
     summary = json.loads(packages.stdout)
-    assert summary["count"] == 1
-    assert [item["id"] for item in summary["packages"]] == ["knowledge"]
-    assert summary["packages"][0]["installed"] is True
-    assert summary["packages"][0]["enabled"] is True
-    assert summary["skipped"] == ["file_hub"]
+    assert summary["count"] == 2
+    assert [item["id"] for item in summary["packages"]] == ["file-hub", "knowledge"]
+    assert all(item["installed"] is True and item["enabled"] is True for item in summary["packages"])
+    assert summary["skipped"] == []
 
 
 def test_frontend_registry_is_generated_from_manifests():
@@ -285,4 +284,7 @@ def test_frontend_registry_is_generated_from_manifests():
     assert check.returncode == 0, check.stderr
     content = (PROJECT / "frontend" / "src" / "packages.js").read_text(encoding="utf-8")
     assert "first_party/knowledge/frontend/src/index.jsx" in content
-    assert "knowledge: KnowledgePage" in content
+    assert "first_party/file_hub/frontend/src/index.jsx" in content
+    assert "'knowledge': KnowledgePage" in content
+    assert "'file-hub': FileHubPage" in content
+    assert "routes = {'/files': 'file-hub', '/knowledge': 'knowledge'}" in content

@@ -301,9 +301,9 @@ D1 只定义接口与状态；进程管理在 D2（知识库试点）实现，D3
 
 **为什么不再用一份 v3 `mcp-service` 清单**：v3 描述“共享服务部署”，缺少前端、包级启停、包目录与导入边界；本清单在其上补包层，字段命名（`service`/`runtime`/`health`/`operations`/`installation.steps`）尽量与 v3 保持一致，便于 D3 把 `service` 段交给同一套进程/健康实现。转换规则在 D2 评审时以实际代码为准。
 
-## 10. 命令与加载器（D1 只读，D2 接入知识库生命周期）
+## 10. 命令与加载器（D2 知识库、D3 文件枢纽与卸载）
 
-D1 提供只读入口；D2 把知识库包接上真实启停，`uninstall/upgrade` 留到 D3：
+D1 提供只读入口；D2 把知识库包接上真实启停；D3 把文件枢纽接上同一生命周期，并补上删除安装记录的 `uninstall`（数据保留）：
 
 ```sh
 agent-base mcp packages            # 列出包清单、安装/启用状态和数据目录
@@ -311,10 +311,11 @@ agent-base mcp validate [path]     # 校验单个包或 first_party 根目录，
 agent-base mcp install <id>        # 写安装记录并启用；幂等
 agent-base mcp enable <id>         # 拉起服务、恢复导航/页面
 agent-base mcp disable <id>        # 停止服务、撤下导航/页面，保留数据
-agent-base mcp list                # 保留现有端点清单；D3 起追加 packages 摘要
+agent-base mcp uninstall <id>      # 停止服务并删除安装记录；数据根保留，重新 install 恢复
+agent-base mcp list                # 端点清单 + packages 摘要（D3 起）
 ```
 
-`mcp install/enable/disable` 通过 `src/agent_base/mcp_runtime.py` 调用包适配器：D2 只有 `knowledge` 适配器（`KnowledgeService.enable/disable`），没有适配器的包仍会写安装状态，导航与路由按状态门控。`agent-base knowledge start/stop/restart` 保留为同一生命周期的兼容别名。
+`mcp install/enable/disable/uninstall` 通过 `src/agent_base/mcp_runtime.py` 调用包适配器：D3 有 `knowledge`（`KnowledgeService`）与 `file-hub`（`FileHubService`）两个适配器，没有适配器的包仍会写安装状态，导航与路由按状态门控。`agent-base knowledge start/stop/restart` 保留为同一生命周期的兼容别名。
 
 解析器/加载器位于 `src/agent_base/mcp_packages.py`：
 
@@ -325,14 +326,7 @@ agent-base mcp list                # 保留现有端点清单；D3 起追加 pac
 - `default_registry(config.data)`：按仓库 `first_party/` 与 `<state>/mcp/` 组装注册表；
 - `expand_runtime`：占位符展开。
 
-D3 继续补齐：
-
-```sh
-agent-base mcp uninstall <id> [--purge-data]
-agent-base mcp upgrade <id> [--version <v>]
-```
-
-`mcp list` 继续输出 `servers`，并追加 `packages`；`mcp packages` 作为只显示包的稳定子命令保留。
+仍未实现（留待 D4 或后续工单）：`mcp uninstall --purge-data`（当前只支持保留数据）与 `mcp upgrade`（清单摘要不一致只标记 `stale`，不静默换版本）。`mcp list` 继续输出 `servers`，并追加 `packages`；`mcp packages` 作为只显示包的稳定子命令保留。
 
 ## 11. 评审确认点（D1 已确认）
 
@@ -341,4 +335,4 @@ agent-base mcp upgrade <id> [--version <v>]
 3. **命令命名**：`agent-base mcp install/enable/disable/uninstall` 与保留的 `mcp list`/`mcp config` 共存是否可接受。
 4. **安装状态文件**：`data/mcp/installations.json` + 缺省推导（旧三个自动视为已安装）是否作为唯一迁移机制。
 
-D2 已按上述选择落地知识库试点：包目录、清单、服务启停、前端 registry 与 `/knowledge` 门控；URL/数据/工具契约保持不变。
+D2 按上述选择落地知识库试点；D3 按同一契约落地文件枢纽（`first_party/file_hub/`）、`/files` 门控与 `uninstall`。URL/数据/工具契约保持不变。
