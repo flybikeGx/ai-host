@@ -12,6 +12,7 @@ import pytest
 from mcp import ClientSession
 from mcp.client.streamable_http import streamable_http_client
 
+from agent_base.deployment_gateway import Gateway
 from agent_base.manifests import load_service_manifest
 from agent_base.package import load_package
 from agent_base.processes import alive
@@ -45,6 +46,60 @@ def call_grant(config, deployment, tools, *, actor="repo:aabbccddeeff0011", run=
 def _birth():
     from agent_base.processes import identity
     return identity(os.getpid())
+
+
+def health_deployment(managed, deployment_id="ticket-health"):
+    deployment = managed.services.create_deployment(
+        deployment_id, service_id="ticket-center", mode="managed", config={},
+        endpoint=f"http://127.0.0.1:29001/mcp", gateway_port=29001)
+    managed.services.update_deployment(deployment_id, desired_state="running", generation=1,
+                                       gateway_pid=100, gateway_birth=10.0)
+    root = managed._prepare_dirs(deployment_id)
+    (root / "token").write_text("fixture-token", encoding="utf-8")
+    return managed.services.deployment(deployment_id)
+
+
+def write_runtime(managed, deployment, pid=200, birth=20.0, **changes):
+    item = {"generation": deployment["generation"], "launch_id": deployment.get("gateway_launch_id"),
+            "gateway_pid": pid, "gateway_birth": birth, "revision_id": deployment.get("revision_id"),
+            "config_revision": deployment["config_revision"], "ready": True}
+    item.update(changes)
+    (managed.deployment_root(deployment["id"]) / "runtime.json").write_text(json.dumps(item), encoding="utf-8")
+
+
+def patch_health(monkeypatch, payload=None, error=None):
+    class Client:
+        def __init__(self, **kwargs):
+            pass
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return None
+
+        def get(self, *args, **kwargs):
+            if error:
+                raise error
+            return type("Response", (), {"status_code": 200, "json": lambda self: payload})()
+
+    monkeypatch.setattr("agent_base.service_install.httpx.Client", Client)
+
+
+def runtime_gateway(managed, deployment):
+    gateway = Gateway.__new__(Gateway)
+    gateway.deployment_id = deployment["id"]
+    gateway.services = managed.services
+    gateway.deployment = deployment
+    gateway.root = managed.deployment_root(deployment["id"])
+    gateway.generation = deployment["generation"]
+    gateway.launch_id = deployment.get("gateway_launch_id")
+    gateway.external = False
+    gateway.state = {"backend": {}}
+    gateway.backend_port = None
+    gateway.transport = "stdio"
+    gateway.tools = []
+    return gateway
 
 
 async def exercise(endpoint, token, calls):
@@ -200,6 +255,138 @@ def test_stop_start_new_generation_and_no_leftovers(managed, service_repos):
     started = managed.start("ticket-stdio", reason="fixture")
     assert started["generation"] == 2 and started["gateway_pid"] != first_pid
     assert managed.gateway_health(started)["gateway_alive"]
+
+
+def test_start_adopts_real_gateway_identity_from_runtime(config):
+    managed = ManagedServices(config)
+    deployment = health_deployment(managed)
+    managed.services.update_deployment(deployment["id"], gateway_launch_id="launch-a")
+    deployment = managed.services.deployment(deployment["id"])
+    write_runtime(managed, deployment, pid=os.getpid(), birth=_birth())
+    adopted = managed._await_gateway(deployment["id"], 1, "launch-a", 0.1)
+    assert adopted["gateway_pid"] == os.getpid()
+    assert adopted["gateway_birth"] == pytest.approx(_birth())
+    assert managed.services.deployment(deployment["id"])["gateway_pid"] == os.getpid()
+
+
+def test_start_waits_for_real_pid_after_launcher_exits(config, monkeypatch):
+    managed = ManagedServices(config)
+    deployment = health_deployment(managed)
+    managed.services.update_deployment(deployment["id"], gateway_launch_id="launch-a")
+    deployment = managed.services.deployment(deployment["id"])
+    write_runtime(managed, deployment, pid=os.getpid(), birth=_birth())
+    runtime = managed._runtime_state(deployment)
+    states = iter([None, runtime])
+    monkeypatch.setattr(managed, "_runtime_state", lambda _: next(states, runtime))
+    monkeypatch.setattr("agent_base.service_install.alive", lambda pid, birth: (
+        pid == os.getpid() and birth == pytest.approx(_birth())))
+    adopted = managed._await_gateway(deployment["id"], 1, "launch-a", 0.1, 100, 10.0)
+    assert adopted["gateway_pid"] == os.getpid()
+
+
+@pytest.mark.parametrize("launcher_alive", [True, False])
+def test_gateway_health_migrates_legacy_launcher_identity(managed, monkeypatch, launcher_alive):
+    deployment = health_deployment(managed)
+    write_runtime(managed, deployment)
+    monkeypatch.setattr("agent_base.service_install.alive", lambda pid, birth: (
+        (pid == 100 and launcher_alive) or (pid == 200 and birth == 20.0)))
+    patch_health(monkeypatch, {"deployment_id": deployment["id"], "generation": 1,
+                               "pid": 200, "birth": 20.0, "ready": True})
+    health = managed.gateway_health(deployment)
+    assert health["gateway_alive"] and health["ready"]
+    assert managed.services.deployment(deployment["id"])["gateway_pid"] == 200
+
+
+def test_stop_legacy_launcher_kills_adopted_real_gateway(managed, monkeypatch):
+    deployment = health_deployment(managed)
+    write_runtime(managed, deployment)
+    killed = []
+    monkeypatch.setattr("agent_base.service_install.alive", lambda pid, birth: (
+        (pid, birth) in {(100, 10.0), (200, 20.0)}))
+    monkeypatch.setattr("agent_base.service_install.kill_tree", lambda pid, birth: killed.append((pid, birth)))
+    patch_health(monkeypatch, {"deployment_id": deployment["id"], "generation": 1,
+                               "pid": 200, "birth": 20.0, "ready": True})
+    stopped = managed.stop(deployment["id"], drain=False)
+    assert killed == [(200, 20.0)]
+    assert stopped["gateway_pid"] is None and stopped["gateway_launch_id"] is None
+
+
+def test_gateway_health_accepts_same_pid_and_birth(managed, monkeypatch):
+    deployment = health_deployment(managed)
+    managed.services.update_deployment(deployment["id"], gateway_pid=200, gateway_birth=20.0)
+    deployment = managed.services.deployment(deployment["id"])
+    monkeypatch.setattr("agent_base.service_install.alive", lambda pid, birth: (pid, birth) == (200, 20.0))
+    patch_health(monkeypatch, {"deployment_id": deployment["id"], "generation": 1,
+                               "pid": 200, "birth": 20.0, "ready": True})
+    assert managed.gateway_health(deployment)["gateway_alive"]
+
+
+def test_gateway_health_rejects_unrelated_runtime_pid(managed, monkeypatch):
+    deployment = health_deployment(managed)
+    write_runtime(managed, deployment)
+    monkeypatch.setattr("agent_base.service_install.alive", lambda pid, birth: (
+        (pid, birth) in {(100, 10.0), (200, 20.0)}))
+    patch_health(monkeypatch, {"deployment_id": deployment["id"], "generation": 1,
+                               "pid": 300, "birth": 30.0, "ready": True})
+    assert not managed.gateway_health(deployment)["gateway_alive"]
+    assert managed.services.deployment(deployment["id"])["gateway_pid"] == 100
+
+
+def test_gateway_health_rejects_pid_reuse(managed, monkeypatch):
+    deployment = health_deployment(managed)
+    managed.services.update_deployment(deployment["id"], gateway_pid=200, gateway_birth=20.0)
+    deployment = managed.services.deployment(deployment["id"])
+    monkeypatch.setattr("agent_base.service_install.alive", lambda pid, birth: (pid, birth) == (200, 20.0))
+    patch_health(monkeypatch, {"deployment_id": deployment["id"], "generation": 1,
+                               "pid": 200, "birth": 21.0, "ready": True})
+    assert not managed.gateway_health(deployment)["gateway_alive"]
+
+
+def test_gateway_health_query_error_does_not_adopt_runtime(managed, monkeypatch):
+    deployment = health_deployment(managed)
+    write_runtime(managed, deployment)
+    monkeypatch.setattr("agent_base.service_install.alive", lambda pid, birth: (
+        (pid, birth) in {(100, 10.0), (200, 20.0)}))
+    patch_health(monkeypatch, error=httpx.HTTPError("unavailable"))
+    assert not managed.gateway_health(deployment)["gateway_alive"]
+    assert managed.services.deployment(deployment["id"])["gateway_pid"] == 100
+
+
+def test_gateway_health_rejects_stale_generation(managed, monkeypatch):
+    deployment = health_deployment(managed)
+    write_runtime(managed, deployment, generation=0)
+    monkeypatch.setattr("agent_base.service_install.alive", lambda pid, birth: (pid, birth) == (200, 20.0))
+    patch_health(monkeypatch, {"deployment_id": deployment["id"], "generation": 0,
+                               "pid": 200, "birth": 20.0, "ready": True})
+    assert not managed.gateway_health(deployment)["gateway_alive"]
+    assert managed.services.deployment(deployment["id"])["gateway_pid"] == 100
+
+
+def test_runtime_write_is_atomic_and_tracks_real_pid(managed):
+    deployment = health_deployment(managed)
+    managed.services.update_deployment(deployment["id"], gateway_launch_id="launch-a")
+    deployment = managed.services.deployment(deployment["id"])
+    runtime_gateway(managed, deployment)._write_runtime()
+    runtime = json.loads((managed.deployment_root(deployment["id"]) / "runtime.json").read_text(encoding="utf-8"))
+    assert runtime["gateway_pid"] == os.getpid()
+    assert runtime["gateway_birth"] == pytest.approx(_birth())
+    assert runtime["launch_id"] == "launch-a"
+    assert not list(managed.deployment_root(deployment["id"]).glob("runtime.json.*.tmp"))
+
+
+@pytest.mark.parametrize(("generation", "launch_id"), [(0, "launch-a"), (1, "launch-old")])
+def test_runtime_write_rejects_stale_generation_and_launch(managed, generation, launch_id):
+    deployment = health_deployment(managed)
+    managed.services.update_deployment(deployment["id"], gateway_launch_id="launch-current")
+    deployment = managed.services.deployment(deployment["id"])
+    path = managed.deployment_root(deployment["id"]) / "runtime.json"
+    path.write_text('{"generation":1,"launch_id":"launch-current","marker":"current"}', encoding="utf-8")
+    stale = runtime_gateway(managed, deployment)
+    stale.generation = generation
+    stale.launch_id = launch_id
+    with pytest.raises(RuntimeError, match="过期运行状态"):
+        stale._write_runtime()
+    assert json.loads(path.read_text(encoding="utf-8"))["marker"] == "current"
 
 
 def test_concurrent_installs_produce_one_active_generation(managed, service_repos):

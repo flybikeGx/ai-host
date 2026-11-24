@@ -36,6 +36,7 @@ from starlette.routing import Route
 from .config import Config
 from .manifests import service_expand
 from .processes import alive, identity
+from .repositories import installation_lock
 from .service_install import gateway_token_path
 from .service_store import ServiceStore
 from .store import Store
@@ -51,7 +52,7 @@ class GrantError(ValueError):
 
 
 class Gateway:
-    def __init__(self, config: Config, deployment_id: str, endpoint: str):
+    def __init__(self, config: Config, deployment_id: str, endpoint: str, launch_id: str | None = None):
         self.config = config
         self.deployment_id = deployment_id
         self.endpoint = endpoint
@@ -78,6 +79,7 @@ class Gateway:
             self.transport = self.manifest["runtime"]["transport"]
         self.token = gateway_token_path(self.root).read_text().strip()
         self.generation = self.deployment["generation"]
+        self.launch_id = launch_id or self.deployment.get("gateway_launch_id")
         self.tools: list[str] = []
         self.tool_definitions: list[types.Tool] = []
         self.in_flight = 0
@@ -492,15 +494,25 @@ class Gateway:
                 "last_check": self.state["last_check"], "error": self.state["error"]}
 
     def _write_runtime(self):
-        item = {"generation": self.generation, "gateway_pid": os.getpid(), "gateway_birth": identity(os.getpid()),
+        item = {"generation": self.generation, "launch_id": self.launch_id,
+                "gateway_pid": os.getpid(), "gateway_birth": identity(os.getpid()),
                 "revision_id": self.deployment.get("revision_id"),
                 "config_revision": self.deployment.get("config_revision"),
                 "external": self.external,
                 "backend": self.state.get("backend") or {}, "backend_port": self.backend_port,
                 "transport": self.transport, "tools": self.tools, "started_at": time.time(), "ready": True}
-        temporary = self.root / "runtime.json.tmp"
-        temporary.write_text(json.dumps(item))
-        temporary.replace(self.root / "runtime.json")
+        with installation_lock(self.root / "runtime.lock", 30):
+            current = self.services.deployment(self.deployment_id)
+            if (not current or current["generation"] != self.generation
+                    or current["desired_state"] != "running"
+                    or current.get("gateway_launch_id") != self.launch_id):
+                raise RuntimeError("部署启动代际已变化，拒绝写入过期运行状态")
+            temporary = self.root / f"runtime.json.{os.getpid()}.{secrets.token_hex(6)}.tmp"
+            try:
+                temporary.write_text(json.dumps(item), encoding="utf-8")
+                temporary.replace(self.root / "runtime.json")
+            finally:
+                temporary.unlink(missing_ok=True)
 
     # -- proxy mode -----------------------------------------------------------
     async def proxy_mcp(self, request: Request):
@@ -693,6 +705,7 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--config", required=True)
     parser.add_argument("--deployment", required=True)
+    parser.add_argument("--launch-id")
     args = parser.parse_args()
     config = Config.load(args.config)
     services = ServiceStore(config.data)
@@ -700,7 +713,7 @@ def main():
     if not deployment:
         raise SystemExit(f"部署不存在：{args.deployment}")
     port = deployment["gateway_port"]
-    gateway = Gateway(config, args.deployment, f"http://127.0.0.1:{port}/mcp")
+    gateway = Gateway(config, args.deployment, f"http://127.0.0.1:{port}/mcp", args.launch_id)
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
         sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
         try:
