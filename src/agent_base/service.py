@@ -302,7 +302,7 @@ class Service:
                             contract_file.write_text(json.dumps(contract, ensure_ascii=False, indent=2))
                 else:
                     patch = dsh_patch(runtime, root, package=root / "package", workspace=workspace, manifest=manifest, python=python)
-                from .knowledge_service import attach
+                from first_party.knowledge.backend.service import attach
                 actor = 'repo:' + repositories.get(spec['installation_id'])['repo_id'] if spec.get('installation_id') else None
                 if actor:
                     instructions = attach(self.config, patch, env, actor, {'run_id': run_id, 'installation_id': spec['installation_id']}, deadline, workspace)

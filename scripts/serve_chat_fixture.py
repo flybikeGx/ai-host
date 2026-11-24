@@ -107,7 +107,7 @@ try:
         with app.state.governance.store.connection() as conn:
             conn.execute('UPDATE browser_sessions SET expires=?', (time.time()-1,))
         return {'expired': True}
-    from agent_base.knowledge import Knowledge
+    from first_party.knowledge.backend.knowledge import Knowledge
     from fastapi.responses import JSONResponse
     knowledge = Knowledge(config)
     project = knowledge.save_namespace({'slug':'kb-ui-demo','name':'知识演示项目','description':'浏览器隔离验收'})
@@ -129,7 +129,7 @@ try:
         return {"dispatched": app.state.scheduler.dispatch()}
     uvicorn.run(app, host="127.0.0.1", port=8879, log_level="warning")
 finally:
-    from agent_base.knowledge_service import KnowledgeService
+    from first_party.knowledge.backend.service import KnowledgeService
     KnowledgeService(config).stop()
     try:
         from agent_base.service_install import ManagedServices

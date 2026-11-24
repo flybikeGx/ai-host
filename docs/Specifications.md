@@ -43,7 +43,7 @@
 | 第一方 MCP 安装状态 | `data/mcp/installations.json` | 缺省条目按清单 `installation.default` 推导；停用/卸载默认保留数据根 |
 | 包页面挂载 | 第一方 `spa-module`、第三方 `static-iframe` | 页面与导航由清单和启用状态决定；停用后路由 404 |
 
-实现依据：[配置](../src/agent_base/config.py)、[队列和输入](../src/agent_base/scheduler.py)、[对话](../src/agent_base/conversations.py)、[报告](../src/agent_base/reports.py)、[服务清单](../src/agent_base/manifests.py)、[知识库](../src/agent_base/knowledge.py)。变更限制时同步此表。
+实现依据：[配置](../src/agent_base/config.py)、[队列和输入](../src/agent_base/scheduler.py)、[对话](../src/agent_base/conversations.py)、[报告](../src/agent_base/reports.py)、[服务清单](../src/agent_base/manifests.py)、[知识库](../first_party/knowledge/backend/knowledge.py)。变更限制时同步此表。
 
 ## 状态与权限
 

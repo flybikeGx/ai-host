@@ -91,7 +91,7 @@ def create_app(config, *, background=True):
     schedules = Schedules(scheduler)
     from .dashboard import Dashboard
     dashboard = Dashboard(config, scheduler)
-    from .knowledge_service import KnowledgeService
+    from first_party.knowledge.backend.service import KnowledgeService
     knowledge_service = KnowledgeService(config)
     token = os.environ.get("AGENT_BASE_WEB_TOKEN")
 
@@ -101,7 +101,8 @@ def create_app(config, *, background=True):
         dashboard.scheduler_thread = thread if background else None
         if background:
             try:
-                await asyncio.to_thread(knowledge_service.ensure)
+                if knowledge_service.package_enabled:
+                    await asyncio.to_thread(knowledge_service.ensure)
             except ValueError:
                 import logging
                 logging.exception('Knowledge MCP unavailable; management UI remains accessible')
@@ -117,7 +118,7 @@ def create_app(config, *, background=True):
     app = FastAPI(title="Agent Base", lifespan=lifespan)
     app.state.scheduler = scheduler
     app.state.dashboard = dashboard
-    from .knowledge_web import register as register_knowledge
+    from first_party.knowledge.backend.web import register as register_knowledge
     register_knowledge(app, config)
     from .governance.web import register as register_governance
     register_governance(app, config)
@@ -156,13 +157,16 @@ def create_app(config, *, background=True):
     from .mcp_discovery import register as register_mcp_discovery
     register_mcp_discovery(app, config, api)
     static = Path(__file__).parent / "static" / "chat"
+    # Package manifests own page routes and navigation; the SPA reads the same
+    # data from /api/mcp/packages so hiding a package is server-enforced.
+    from .mcp_web import register as register_mcp_packages
+    register_mcp_packages(app, config, static=static)
     if (static / "assets").is_dir():
         app.mount("/chat/assets", StaticFiles(directory=static / "assets"), name="chat-assets")
 
     @app.get("/chat", response_class=HTMLResponse)
     @app.get("/cron", response_class=HTMLResponse)
     @app.get("/dashboard", response_class=HTMLResponse)
-    @app.get("/knowledge", response_class=HTMLResponse)
     @app.get("/services", response_class=HTMLResponse)
     @app.get("/login", response_class=HTMLResponse)
     def chat_page():

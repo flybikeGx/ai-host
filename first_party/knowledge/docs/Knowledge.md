@@ -16,7 +16,7 @@
 
 启用平台账号后，请从 `/login` 登录；具备全部全局管理权限的浏览器会话也可管理知识库，无需再执行 `open` 或输入 Token。匿名和普通用户不能通过旧知识管理 Cookie 绕过全局工作台权限。投稿详情、绑定、写入及审批继续要求管理认证。会话到期/退出行为见 [登录说明](WebChat.md#账号登录与会话)。
 
-![知识库桌面界面](assets/knowledge-desktop.png)
+![知识库桌面界面](../../docs/assets/knowledge-desktop.png)
 
 1. 点击项目旁的加号创建 namespace，填写稳定项目标识和显示名。
 2. 在“知识文档”新建知识，填写标题、摘要和 Markdown 正文并发布。
@@ -84,6 +84,6 @@ namespace 与安装版本分开，一个项目可以绑定多个 repo。相同 r
 
 拟议 Installation 中 knowledge 字段仍未启用；以管理页面配置为权威。服务迁移时复制源码并不能迁移知识数据，应停写后使用 SQLite backup 接口备份/恢复数据库；不能只复制有活动 WAL 的主文件。源码离线 bundle 不包含知识、会话或凭据。
 
-<img src="assets/knowledge-mobile.png" alt="手机知识库" width="300" />
+<img src="../../docs/assets/knowledge-mobile.png" alt="手机知识库" width="300" />
 
-设计总纲见 [ARCHITECTURE.md](ARCHITECTURE.md) §9；首版设计已并入总纲，原文见 Git 历史 docs/KNOWLEDGE_BASE_DESIGN.md；验证记录见 [VALIDATION.md](VALIDATION.md)。
+设计总纲见 [ARCHITECTURE.md](../../docs/ARCHITECTURE.md) §9；首版设计已并入总纲，原文见 Git 历史 docs/KNOWLEDGE_BASE_DESIGN.md；验证记录见 [VALIDATION.md](../../docs/VALIDATION.md)。

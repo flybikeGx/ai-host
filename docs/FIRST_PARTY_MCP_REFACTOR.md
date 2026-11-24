@@ -4,9 +4,9 @@
 
 ## 1. 迁移前现状
 
-### 1.1 知识库（本分支已存在）
+### 1.1 知识库（D2 已迁入 `first_party/knowledge/`，下表保留作对照）
 
-| 类别 | 文件 |
+| 类别 | 迁移前文件 |
 | --- | --- |
 | 后端/存储 | `src/agent_base/knowledge.py`、`knowledge_migration.py` |
 | MCP | `knowledge_mcp.py`、`knowledge_server.py` |
@@ -97,7 +97,11 @@ first_party/
 - 单元测试覆盖清单校验、状态缺省、导航/前端 registry 过滤；
 - **不改任何 MCP 业务代码，不移动文件，不改 URL/数据/工具契约**。
 
-### D2：知识库试点
+### D2：知识库试点（已交付）
+
+> 状态：D2 已完成。模块改名为 `first_party/knowledge/backend/{knowledge,migration,mcp,server,service,web}.py`，前端为 `first_party/knowledge/frontend/src/index.jsx` + `knowledge.css`，测试与文档同包；`mcp enable/disable/install` 与 `knowledge start/stop` 已接线。基线未合并 `gitee/main`，因此 D2 用 `pytest` + `npm run build` 验证，`scripts/ci.py full` 留到同步 `gitee/main` 后补跑。
+>
+> D2 验证记录（单台 arm64 Mac，worktree `agent/ds/aiho-33`）：`pytest -q` = **296 passed, 3 skipped**（D1 基线 290 passed, 3 skipped；新增 6 个包/门控/registry 用例）；`npm run build` 成功并更新 `src/agent_base/static/chat/`；`agent-base mcp disable/enable knowledge` 真实起停服务、`/knowledge` 停用时 404、`/api/mcp/packages` 导航移除。Playwright 本轮未执行（worktree 无 `.venv` 与浏览器依赖），D3 前补跑。
 
 1. `git mv` 上表文件到 `first_party/knowledge/`，只改 import 和路径；
 2. 新增 `mcp.yaml`（`installation.default: installed`，数据目录 `knowledge` 不变）；

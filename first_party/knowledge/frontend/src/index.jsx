@@ -2,7 +2,7 @@ import React,{useCallback,useEffect,useState} from 'react';
 import Markdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import {BookOpen,Check,ChevronRight,Clock3,FilePlus2,Menu,Plus,RefreshCw,Save,X} from 'lucide-react';
-import {api} from './api';
+import {api} from '../../../_shared/frontend/api.js';
 import './knowledge.css';
 
 const blank=()=>({title:'',summary:'',body_markdown:'',topic_path:'',slug:'',tags:[]});
@@ -11,10 +11,12 @@ const stamp=t=>new Date(t*1000).toLocaleString('zh-CN',{hour12:false});
 function Preview({body}){return <div className="markdown kb-markdown"><Markdown remarkPlugins={[remarkGfm]} skipHtml components={{img:({alt})=><span className="kb-image-placeholder">[图片未自动加载：{alt||'图片'}]</span>,a:({href,children})=><a href={href} target="_blank" rel="noreferrer">{children}</a>}}>{body||''}</Markdown></div>}
 function Diff({before,after,diff}){return <><details className="kb-diff-lines" open><summary>新增与删除</summary><pre>{(diff||'无正文差异').split('\n').map((line,i)=><span key={i} className={line.startsWith('+')?'added':line.startsWith('-')?'removed':''}>{line+'\n'}</span>)}</pre></details><div className="kb-diff"><div><strong>基线 / 当前内容</strong><pre>{before||'（新建知识）'}</pre></div><div><strong>候选内容</strong><pre>{after}</pre></div></div></>}
 
-export default function KnowledgePage({token,onOpenNav,connectionRevision=0}){
+export default function KnowledgePage({token,onOpenNav}){
  const [namespaces,setNamespaces]=useState([]),[namespace,setNamespace]=useState(()=>new URLSearchParams(location.search).get('namespace')||''),[status,setStatus]=useState({can_write:false,stats:{}}),[tab,setTab]=useState('documents'),[query,setQuery]=useState(''),[filter,setFilter]=useState('pending'),[archived,setArchived]=useState(false),[items,setItems]=useState([]),[offset,setOffset]=useState(0),[next,setNext]=useState(null),[doc,setDoc]=useState(null),[submission,setSubmission]=useState(null),[draft,setDraft]=useState(null),[reviewEdit,setReviewEdit]=useState(false),[preview,setPreview]=useState(false),[versions,setVersions]=useState(null),[note,setNote]=useState(''),[error,setError]=useState(''),[busy,setBusy]=useState(false),[notice,setNotice]=useState(''),[project,setProject]=useState(null),[bindings,setBindings]=useState([]),[actors,setActors]=useState([]),[binding,setBinding]=useState(null),[actor,setActor]=useState('admin');
  const request=useCallback((path,options={})=>api('knowledge/'+path,{token,...options}),[token]);
  const refresh=useCallback(async()=>{const [ns,s]=await Promise.all([request('namespaces'),request('status')]);setNamespaces(ns);setStatus(s);setNamespace(old=>ns.some(n=>n.id===old)?old:ns[0]?.id||'');},[request]);
+ const [connectionRevision,setConnectionRevision]=useState(0);
+ useEffect(()=>{if(location.pathname==='/knowledge'&&location.hash.startsWith('#connect=')){const ticket=location.hash.slice(9);history.replaceState(null,'','/knowledge');api('knowledge/connect',{method:'POST',body:{ticket}}).then(()=>setConnectionRevision(n=>n+1)).catch(e=>setError(e.message));}},[]);
  useEffect(()=>{refresh().catch(e=>setError(e.message));},[refresh,connectionRevision]);
  useEffect(()=>{const unload=e=>{if(draft){e.preventDefault();e.returnValue='';}};const navigate=e=>{if(draft){e.preventDefault();setError('有未保存内容，请先发布或取消编辑。')}};addEventListener('beforeunload',unload);addEventListener('app:navigate',navigate);return()=>{removeEventListener('beforeunload',unload);removeEventListener('app:navigate',navigate)}},[draft]);
  const load=useCallback(async()=>{if(!namespace)return;const data=tab==='submissions'?await request(`submissions?namespace=${namespace}&status=${filter}&offset=${offset}`):await request(`documents?namespace=${namespace}&query=${encodeURIComponent(query)}&offset=${offset}&archived=${archived}`);setItems(data.items);setNext(data.next_offset);},[namespace,tab,query,filter,offset,archived,request]);

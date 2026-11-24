@@ -202,21 +202,21 @@ def _service_call(service, name: str, args: dict):
     if name == "list_service_agents":
         return stores.agent_identities()
     if name == "prepare_knowledge_migration":
-        from .knowledge_migration import preflight
+        from first_party.knowledge.backend.migration import preflight
         return preflight(service.config, deployment_id=args.get("deployment_id") or "project-knowledge",
                          owner=args.get("owner", ""), alias=args.get("alias") or "knowledge",
                          publish=bool(args.get("publish", True)), in_place=bool(args.get("in_place", False)))
     if name == "apply_knowledge_migration":
-        from .knowledge_migration import apply
+        from first_party.knowledge.backend.migration import apply
         return apply(service.config, args["plan"], idempotency_key=args.get("idempotency_key"))
     if name == "get_knowledge_migration":
-        from .knowledge_migration import summary
+        from first_party.knowledge.backend.migration import summary
         return summary(service.config, args.get("deployment_id") or "project-knowledge")
     if name == "verify_knowledge_migration":
-        from .knowledge_migration import verify
+        from first_party.knowledge.backend.migration import verify
         return verify(service.config, args.get("deployment_id") or "project-knowledge")
     if name == "rollback_knowledge_migration":
-        from .knowledge_migration import rollback
+        from first_party.knowledge.backend.migration import rollback
         return rollback(service.config, args.get("deployment_id") or "project-knowledge",
                         reason=args.get("reason", ""))
     if name == "bind_agent_service":

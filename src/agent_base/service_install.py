@@ -540,7 +540,7 @@ class ManagedServices:
             if deployment["desired_state"] == "removed":
                 raise ValueError("部署已标记删除")
             if self.is_builtin(deployment):
-                from .knowledge_migration import start_builtin
+                from first_party.knowledge.backend.migration import start_builtin
                 return start_builtin(self, deployment, reason)
             if deployment["mode"] == "external":
                 # Starting an external service only enables the platform-owned
@@ -657,7 +657,7 @@ class ManagedServices:
                                        {"reason": reason})
             return self._reload(deployment_id)
         if self.is_builtin(deployment):
-            from .knowledge_migration import stop_builtin
+            from first_party.knowledge.backend.migration import stop_builtin
             return stop_builtin(self, deployment, reason, desired)
         if drain and deployment.get("gateway_pid"):
             self._drain(deployment, timeout=DRAIN_TIMEOUT)
@@ -746,7 +746,7 @@ class ManagedServices:
     # -- health / probing -----------------------------------------------------
     def gateway_health(self, deployment: dict) -> dict | None:
         if self.is_builtin(deployment):
-            from .knowledge_migration import builtin_health
+            from first_party.knowledge.backend.migration import builtin_health
             return builtin_health(self.config, deployment)
         if not deployment.get("endpoint"):
             return None
@@ -778,7 +778,7 @@ class ManagedServices:
         """Real MCP validation over the gateway endpoint; never a patch check."""
         deployment = self._reload(deployment_id)
         if self.is_builtin(deployment):
-            from .knowledge_migration import validate_builtin
+            from first_party.knowledge.backend.migration import validate_builtin
             return validate_builtin(self.config, deployment, business=business)
         if deployment["mode"] == "external":
             if deployment["desired_state"] != "running":

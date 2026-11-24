@@ -215,9 +215,11 @@ def dsh_command(runtime: dict, patch: Path, *, session_id: str | None = None, ex
 def runtime_environment(runtime: dict, home: Path, *, credential: bool = True) -> dict:
     env = dict(os.environ)
     # Make the package importable in child MCP/runner processes, including before
-    # a user has installed the project in editable mode.
+    # a user has installed the project in editable mode. First-party MCP packages
+    # live in the repository root (``first_party``), hence both paths.
     source = str(Path(__file__).resolve().parents[1])
-    env["PYTHONPATH"] = source + os.pathsep + env.get("PYTHONPATH", "")
+    root = str(Path(__file__).resolve().parents[2])
+    env["PYTHONPATH"] = os.pathsep.join([source, root]) + os.pathsep + env.get("PYTHONPATH", "")
     for key in list(env):
         if key.startswith(("CLAUDE_HUB_", "CODEAGENT_HUB_", "AGENT_BASE_KNOWLEDGE_")) or key in {"CODEAGENT3_LAUNCHER_PID", "AGENT_BASE_WEB_TOKEN"}:
             del env[key]

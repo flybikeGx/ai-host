@@ -524,7 +524,14 @@ class Installations:
                                 version=record.get("version"), manifest_digest=record.get("manifest_digest"),
                                 updated_at=record.get("updated_at"), stale=stale)
         installed = package.default_installation == "installed"
-        return Installation(installed=installed, enabled=installed, source="default")
+        if not installed:
+            return Installation(installed=False, enabled=False, source="default")
+        # A legacy ``disable`` left a marker in the package data root before
+        # installations.json existed; honour it on first read so an already
+        # stopped service is not silently reported (or started) as enabled.
+        if (self.root.parent / package.data_dir / "disabled").exists():
+            return Installation(installed=True, enabled=False, source="legacy")
+        return Installation(installed=True, enabled=True, source="default")
 
     def _write(self, state: dict) -> None:
         self.root.mkdir(parents=True, exist_ok=True, mode=0o700)
@@ -628,3 +635,13 @@ class PackageRegistry:
     def summary(self) -> dict:
         return {"root": str(self.root), "count": len(self.packages),
                 "skipped": skipped(self.root), "packages": self.statuses()}
+
+
+def default_registry(data_root: Path) -> PackageRegistry:
+    """Registry for the first-party packages checked into this Agent Base tree.
+
+    ``data_root`` is the configured state root (``config.data``); installation
+    records live under ``<data_root>/mcp/installations.json``.
+    """
+    from .config import PROJECT
+    return PackageRegistry(PROJECT / MANAGED_ROOT, Path(data_root) / "mcp")

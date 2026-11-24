@@ -5,7 +5,7 @@ import json
 import pytest
 from fastapi.testclient import TestClient
 
-from agent_base.knowledge_service import KnowledgeService
+from first_party.knowledge.backend.service import KnowledgeService
 from agent_base.service_catalog import ServiceCatalog
 from agent_base.service_store import ServiceStore
 from agent_base.web import create_app

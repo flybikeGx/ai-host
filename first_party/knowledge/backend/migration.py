@@ -23,11 +23,11 @@ import time
 from pathlib import Path
 
 from .knowledge import Knowledge
-from .knowledge_mcp import TOOLS as KNOWLEDGE_TOOLS
-from .knowledge_service import KnowledgeService
-from .processes import alive, identity
-from .repositories import installation_lock
-from .service_store import ServiceStore
+from .mcp import TOOLS as KNOWLEDGE_TOOLS
+from .service import KnowledgeService
+from agent_base.processes import alive, identity
+from agent_base.repositories import installation_lock
+from agent_base.service_store import ServiceStore
 
 SERVICE_ID = "project-knowledge"
 CONTRACT = "project-knowledge/v1"
@@ -56,7 +56,7 @@ def builtin_manifest() -> dict:
         "health": {**HEALTH, "expected_tools": TOOL_NAMES,
                    "probe_tool": {"tool": "knowledge_catalog", "arguments": {}}},
         "operations": {"restart_safe": True, "session_sharing": "safe",
-                       "runbook": "docs/Knowledge.md"},
+                       "runbook": "first_party/knowledge/docs/Knowledge.md"},
     }
 
 
@@ -339,7 +339,7 @@ def _execute(config, stores: ServiceStore, operation: dict, plan: dict, root: Pa
         step("registration", revision_id=revision["id"])
 
     # 4. Start exactly one owner for the target data root.
-    from .service_install import ManagedServices
+    from agent_base.service_install import ManagedServices
     managed = ManagedServices(config)
     stores.update_operation(operation_id, status="validating")
     if not progress.get("startup"):
@@ -377,7 +377,7 @@ def _execute(config, stores: ServiceStore, operation: dict, plan: dict, root: Pa
 
     # 7. Publication is separate from authorization.
     if plan.get("publish") and not progress.get("publish"):
-        from .service_catalog import ServiceCatalog
+        from agent_base.service_catalog import ServiceCatalog
         catalog = ServiceCatalog(config)
         if stores.deployment(plan["deployment_id"])["publish_state"] != "published":
             catalog.publish(plan["deployment_id"], actor=f"knowledge-migration:{operation_id}")
@@ -543,7 +543,7 @@ def rollback(config, deployment_id: str = SERVICE_ID, *, reason: str = "") -> di
     deployment = stores.deployment(deployment_id)
     if not deployment or not is_builtin(deployment):
         raise ValueError(f"内置知识库部署不存在：{deployment_id}")
-    from .service_install import ManagedServices
+    from agent_base.service_install import ManagedServices
     try:
         ManagedServices(config).stop(deployment_id, reason=f"rollback:{reason}" or "rollback")
     except ValueError:

@@ -15,10 +15,10 @@ from starlette.requests import Request
 from starlette.responses import JSONResponse
 from starlette.routing import Route
 
-from .config import Config
+from agent_base.config import Config
 from .knowledge import Knowledge,KnowledgeError
-from .knowledge_mcp import TOOLS,call
-from .processes import identity
+from .mcp import TOOLS,call
+from agent_base.processes import identity
 
 
 def application(config, root=None):

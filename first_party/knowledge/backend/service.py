@@ -17,8 +17,8 @@ import httpx
 import psutil
 
 from .knowledge import Knowledge
-from .processes import alive,identity,kill_tree,spawn_options
-from .repositories import installation_lock
+from agent_base.processes import alive,identity,kill_tree,spawn_options
+from agent_base.repositories import installation_lock
 
 
 class KnowledgeService:
@@ -31,14 +31,51 @@ class KnowledgeService:
     def data_root(self) -> Path:
         return self.root
 
+    @property
+    def legacy_root(self) -> bool:
+        """The platform-wide root is the one governed by the package state.
+
+        Migrated shared deployments own a different data root and track their
+        desired state on the deployment record, so a package toggle must not
+        silently stop them.
+        """
+        return self.root == Path(self.config.data) / 'knowledge'
+
+    def _package(self):
+        from agent_base.mcp_packages import default_registry
+        registry = default_registry(self.config.data)
+        return registry, registry.packages.get('knowledge')
+
+    @property
+    def package_enabled(self) -> bool:
+        if not self.legacy_root:
+            return True
+        registry, package = self._package()
+        return package is None or registry.installation(package).enabled
+
+    def _set_package(self, enabled: bool) -> None:
+        if not self.legacy_root:
+            return
+        registry, package = self._package()
+        if package is None:
+            return
+        if enabled:
+            if registry.installation(package).installed:
+                registry.installations.enable(package)
+            else:
+                registry.installations.install(package)
+        else:
+            registry.installations.disable(package)
+
     def metadata(self):
         try:return json.loads((self.root/'service.json').read_text())
         except (OSError,ValueError):return {}
 
     def status(self):
         item=self.metadata()
-        result={'state':'disabled' if (self.root/'disabled').exists() else 'down','pid':item.get('pid'),'birth':item.get('birth'),'endpoint':item.get('endpoint')}
-        if not alive(item.get('pid'),item.get('birth')):return result
+        stopped = (self.root/'disabled').exists() or not self.package_enabled
+        result={'state':'disabled' if stopped else 'down','pid':item.get('pid'),'birth':item.get('birth'),'endpoint':item.get('endpoint')}
+        if stopped or not alive(item.get('pid'),item.get('birth')):return result
         result['state']='unhealthy'
         try:
             parsed=urlsplit(item['endpoint'])
@@ -51,19 +88,22 @@ class KnowledgeService:
         return result
 
     def ensure(self,explicit=False):
+        if (self.root/'disabled').exists() or not self.package_enabled:
+            if not explicit:raise ValueError('Knowledge MCP 已停用')
+            (self.root/'disabled').unlink(missing_ok=True)
+            # ``knowledge start`` and ``mcp enable`` are the same lifecycle:
+            # an explicit start means the package is installed and enabled.
+            self._set_package(True)
         with installation_lock(self.root/'service.lock',30):
-            if (self.root/'disabled').exists():
-                if not explicit:raise ValueError('Knowledge MCP 已停用')
-                (self.root/'disabled').unlink()
             status=self.status()
             if status['state']=='healthy':return status
             if alive(status.get('pid'),status.get('birth')):raise ValueError('Knowledge MCP 健康异常，请检查后显式重启')
             if not (self.root/'service-token').exists():
                 file=self.root/'service-token';file.write_text(secrets.token_urlsafe(32));file.chmod(0o600)
             (self.root/'service.json').unlink(missing_ok=True)
-            from .engines import runtime_environment
+            from agent_base.engines import runtime_environment
             env=runtime_environment(self.config.runtime,self.root/'service-home',credential=False)
-            argv=[sys.executable,'-m','agent_base.knowledge_server','--config',str(self.config.path)]
+            argv=[sys.executable,'-m','first_party.knowledge.backend.server','--config',str(self.config.path)]
             if self.root != self.config.data/'knowledge':
                 argv += ['--data',str(self.root)]
             with (self.root/'service.log').open('ab') as log:
@@ -89,6 +129,17 @@ class KnowledgeService:
             (self.root/'service.json').unlink(missing_ok=True)
         return self.status()
 
+    def enable(self):
+        """Enable the package record, clear the stop marker and start the service."""
+        (self.root/'disabled').unlink(missing_ok=True)
+        self._set_package(True)
+        return self.ensure(explicit=True)
+
+    def disable(self):
+        """Persist the disabled state, then stop the process; data is kept."""
+        self._set_package(False)
+        return self.stop()
+
 
 def attach(config,patch,env,actor,source,deadline,workspace=None):
     """Return resource instructions for the compatibility knowledge path.
@@ -98,17 +149,17 @@ def attach(config,patch,env,actor,source,deadline,workspace=None):
     only records the compatibility marker and never starts a second manager.
     """
     import yaml
-    from .engines import JsEnvironment,PatchDumper,PatchLoader
+    from agent_base.engines import JsEnvironment,PatchDumper,PatchLoader
     rows=yaml.load(patch.read_text(),Loader=PatchLoader)
     if any(insert.get('id')=='shared-service-knowledge'
            for row in rows for insert in row.get('insert',[])) or any(
             insert.get('config',{}).get('serverName')=='knowledge'
             for row in rows for insert in row.get('insert',[])):
         return ''
-    from .knowledge_migration import legacy_actor_binding
+    from .migration import legacy_actor_binding
     shared=legacy_actor_binding(config,actor)
     if shared:
-        from .knowledge_migration import builtin_grant
+        from .migration import builtin_grant
         deployment,binding=shared
         status=KnowledgeService(config,deployment['config']['data_root']).status()
         if status['state']!='healthy':
@@ -132,7 +183,7 @@ def attach(config,patch,env,actor,source,deadline,workspace=None):
         if binding['required']:raise
         return '\n本轮共享知识库不可用；不要编造检索结果。\n'
     if source.get('installation_id') and source['installation_id']!='admin':
-        from .repositories import Repositories
+        from agent_base.repositories import Repositories
         source={**source,'commit':Repositories(config).get(source['installation_id'])['commit_sha']}
     definition={**binding,**source,'pid':os.getpid(),'birth':identity(os.getpid())}
     token=knowledge.issue('agent',definition,max(1,deadline-time.time()))

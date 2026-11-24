@@ -260,7 +260,7 @@ class Dashboard:
 
         agents = {'admin': {'id': 'admin', 'name': 'Admin Agent', 'kind': 'admin', 'commit': None, 'installed': True}}
         roots = [{'pid': os.getpid(), 'birth': psutil.Process().create_time(), 'owner': '_service', 'category': 'service'}]
-        from .knowledge_service import KnowledgeService
+        from first_party.knowledge.backend.service import KnowledgeService
         core_status = KnowledgeService(self.config).status()
         if pid_state(core_status.get('pid'), core_status.get('birth')) == 'alive':
             roots.append({'pid': core_status['pid'], 'birth': core_status['birth'], 'owner': '_knowledge_core', 'category': 'mcp'})

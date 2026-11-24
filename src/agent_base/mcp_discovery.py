@@ -162,9 +162,9 @@ class MCPDiscovery:
         return rows
 
     def _builtin_knowledge_server(self, stores, deployment: dict) -> dict:
-        from .knowledge_mcp import TOOLS
-        from .knowledge_migration import builtin_root
-        from .knowledge_service import KnowledgeService
+        from first_party.knowledge.backend.mcp import TOOLS
+        from first_party.knowledge.backend.migration import builtin_root
+        from first_party.knowledge.backend.service import KnowledgeService
         state = KnowledgeService(self.config, builtin_root(self.config, deployment)).status()["state"]
         status = {"healthy": "running", "down": "stopped", "disabled": "disabled"}.get(state, "unhealthy")
         published = deployment["publish_state"] == "published"
@@ -198,9 +198,9 @@ class MCPDiscovery:
         }
 
     def _legacy_knowledge(self) -> list[dict]:
-        from .knowledge_mcp import TOOLS
-        from .knowledge_migration import builtin_deployments, builtin_root
-        from .knowledge_service import KnowledgeService
+        from first_party.knowledge.backend.mcp import TOOLS
+        from first_party.knowledge.backend.migration import builtin_deployments, builtin_root
+        from first_party.knowledge.backend.service import KnowledgeService
         # An in-place migration moved the legacy root under a shared deployment.
         for deployment in builtin_deployments(self.config):
             try:
@@ -208,7 +208,11 @@ class MCPDiscovery:
                     return []
             except ValueError:
                 continue
-        state = KnowledgeService(self.config).status()
+        service = KnowledgeService(self.config)
+        if not service.package_enabled:
+            # A disabled package is not advertised to Agents or discovery.
+            return []
+        state = service.status()
         status = {"healthy": "running", "down": "stopped", "disabled": "disabled"}.get(
             state["state"], "unhealthy")
         return [{
@@ -351,9 +355,9 @@ class MCPDiscovery:
                 "note": "会话授权只在本次响应中返回一次；解绑或停用绑定立即失效"}
 
     def _legacy_knowledge_grant(self, seconds: float) -> dict:
-        from .knowledge import Knowledge
-        from .knowledge_mcp import TOOLS
-        from .knowledge_service import KnowledgeService
+        from first_party.knowledge.backend.knowledge import Knowledge
+        from first_party.knowledge.backend.mcp import TOOLS
+        from first_party.knowledge.backend.service import KnowledgeService
         status = KnowledgeService(self.config).status()
         if status["state"] != "healthy":
             raise ValueError(f"知识库当前不可用：{status['state']}")
@@ -370,7 +374,7 @@ class MCPDiscovery:
     def _builtin_knowledge_grant(self, stores, deployment: dict, agent_id: str | None,
                                  alias: str | None, seconds: float) -> dict:
         from .processes import identity
-        from .knowledge_migration import builtin_grant
+        from first_party.knowledge.backend.migration import builtin_grant
         if not agent_id:
             raise ValueError("知识库部署会话授权需要 agent_id（先建立服务绑定）")
         binding = self._select_binding(stores, agent_id, deployment["id"], alias)

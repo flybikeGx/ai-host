@@ -8,9 +8,9 @@ from fastapi.testclient import TestClient
 from mcp import ClientSession
 from mcp.client.streamable_http import streamable_http_client
 
-from agent_base.knowledge import Knowledge,KnowledgeError
-from agent_base.knowledge_mcp import call,TOOLS
-from agent_base.knowledge_service import KnowledgeService,attach
+from first_party.knowledge.backend.knowledge import Knowledge,KnowledgeError
+from first_party.knowledge.backend.mcp import call,TOOLS
+from first_party.knowledge.backend.service import KnowledgeService,attach
 from agent_base.web import create_app
 
 

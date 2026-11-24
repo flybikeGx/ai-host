@@ -184,6 +184,6 @@ Git 回退可以恢复代码，不能撤销已经发生的外部工具副作用�
 
 项目知识数据和集中式 Knowledge MCP 由 Python 服务管理，不依赖 dsh 的 session 格式；迁移时无需把知识嵌入 CodeAgent 的上下文历史。CodeAgent 适配器仍需验证第二个 Streamable HTTP MCP 挂载、有限范围凭证的环境引用、六个知识工具发现与章节分页。当前自动挂载只在 dsh 路径实现，不能假定切换 engine 后知识能力已经就绪。
 
-管理员 Token 不得进入模型环境，Agent 仍只读/投稿；审批继续由网页管理 API 完成。知识数据库位于状态目录的 `knowledge/knowledge.sqlite`，应独立备份和迁移；Git bundle 只包含源码。完整契约见 [Knowledge.md](Knowledge.md)。
+管理员 Token 不得进入模型环境，Agent 仍只读/投稿；审批继续由网页管理 API 完成。知识数据库位于状态目录的 `knowledge/knowledge.sqlite`，应独立备份和迁移；Git bundle 只包含源码。完整契约见 [Knowledge.md](../first_party/knowledge/docs/Knowledge.md)。
 
 新版主页 `/` 跳转到 `/dashboard`，知识库 `/knowledge`，原工作台 `/workbench`；现有 `/chat` 和 `/cron` 不变。

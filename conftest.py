@@ -12,14 +12,14 @@ from agent_base.config import Config
 
 @pytest.fixture
 def config(tmp_path):
-    fake = Path(__file__).parent / "fixtures" / "fake_dsh.py"
+    fake = Path(__file__).parent / "tests" / "fixtures" / "fake_dsh.py"
     file = tmp_path / "config.toml"
     file.write_text('[storage]\nroot="data"\n[queue]\nmax_concurrent=2\n[runtime]\nengine="dsh"\ncommand='
                     + json.dumps([sys.executable, str(fake)])
                     + '\nmodel="fixture-model"\neffort="high"\ntimeout_seconds=15\n')
     configuration = Config.load(file)
     yield configuration
-    from agent_base.knowledge_service import KnowledgeService
+    from first_party.knowledge.backend.service import KnowledgeService
     if (configuration.data / 'knowledge/service.json').exists():
         KnowledgeService(configuration).stop()
 
@@ -44,7 +44,7 @@ from agent_base.repositories import Repositories
 
 @pytest.fixture
 def resource_repos(tmp_path):
-    examples = Path(__file__).resolve().parents[1] / "examples/repo-resources"
+    examples = Path(__file__).resolve().parent / "examples/repo-resources"
     result = {}
     for name in ("finance", "inventory", "research"):
         path = tmp_path / name
@@ -69,7 +69,7 @@ def repositories(config):
 def service_repos(tmp_path):
     """Git repos built from the managed-service examples; isolated state."""
     import shutil as _shutil
-    examples = Path(__file__).resolve().parents[1] / "examples/managed-services"
+    examples = Path(__file__).resolve().parent / "examples/managed-services"
     result = {}
     for name in ("ticket-center-stdio", "ticket-center-http"):
         path = tmp_path / name

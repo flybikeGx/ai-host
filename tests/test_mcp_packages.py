@@ -271,5 +271,18 @@ def test_cli_validate_and_packages(tmp_path, config):
                               capture_output=True, text=True, env=environment, timeout=60)
     assert packages.returncode == 0, packages.stderr
     summary = json.loads(packages.stdout)
-    assert summary["count"] == 0
-    assert summary["skipped"] == ["file_hub", "knowledge"]
+    assert summary["count"] == 1
+    assert [item["id"] for item in summary["packages"]] == ["knowledge"]
+    assert summary["packages"][0]["installed"] is True
+    assert summary["packages"][0]["enabled"] is True
+    assert summary["skipped"] == ["file_hub"]
+
+
+def test_frontend_registry_is_generated_from_manifests():
+    environment = {**os.environ, "PYTHONPATH": str(PROJECT / "src")}
+    check = subprocess.run([sys.executable, str(PROJECT / "scripts" / "frontend_registry.py"), "--check"],
+                           capture_output=True, text=True, env=environment, timeout=60)
+    assert check.returncode == 0, check.stderr
+    content = (PROJECT / "frontend" / "src" / "packages.js").read_text(encoding="utf-8")
+    assert "first_party/knowledge/frontend/src/index.jsx" in content
+    assert "knowledge: KnowledgePage" in content

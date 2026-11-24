@@ -61,23 +61,24 @@ frontend:
 
 ### 4.1 构建
 
-- 新增脚本（D2）扫描 `first_party/*/mcp.yaml`，生成 `frontend/src/mcp-registry.generated.js`：
+- `scripts/frontend_registry.py`（D2 已落地）扫描 `first_party/*/mcp.yaml`，生成并提交 `frontend/src/packages.js`：
   ```js
-  export const mcpModules = [
-    {id: 'knowledge', route: '/knowledge', label: '知识库', icon: 'book-open', order: 30,
-     requires: ['knowledge.read'], load: () => import('../../first_party/knowledge/frontend/src/index.jsx')},
-  ];
+  import KnowledgePage from '../../first_party/knowledge/frontend/src/index.jsx';
+  export const modules = {knowledge: KnowledgePage};
+  export const icons = {'book-open': BookOpen};
+  export const fallbackIcon = Box;
   ```
-- `main.jsx` 不再硬编码 `KnowledgePage`/`FilesPage`；改为从 registry 取当前路由的组件，导航项也由 registry 生成；
+- `main.jsx` 不再硬编码 `KnowledgePage`/`FilesPage`；页面组件从 `modules[view]` 取，导航项由 `/api/mcp/packages` 驱动（D2 只有知识库）；
+- `python3 scripts/frontend_registry.py --check` 在 CI/测试中校验生成文件未过期；
 - 构建仍是一次 `npm run build`，产物仍提交到 `src/agent_base/static/chat/`；
 - 新增/删除第一方包需要重建并提交产物；**启用/停用不需要重建**。
 
 ### 4.2 运行时门控
 
-- 主应用启动时请求 `/api/mcp/packages`（只返回当前用户可见且 `enabled` 的包，含 route/nav/icon/order/requires）；
+- 主应用启动时请求 `/api/mcp/packages`（只返回 `enabled` 的包，含 route/nav/icon/order/requires）；
 - 侧栏只渲染返回项；访问未启用/未安装的 route 时，服务端直接 404，前端不再渲染组件；
-- 接口失败时回退到构建期 registry 的“全部第一方包”列表，但服务端路由仍会 404；不把失败当成“全部可用”；
-- `requires` 与用户权限取交集：无权限的包不显示，直接访问返回 404（不是 403，避免泄露包是否存在）。
+- 接口失败时侧栏不渲染包入口（不假设“全部可用”），服务端路由仍会 404；
+- `requires` 与用户权限取交集：无权限的包不显示，直接访问返回 404（不是 403，避免泄露包是否存在）。D2 的权限交集在 D3 接入按需安装时补全。
 
 ### 4.3 URL 兼容
 
@@ -183,7 +184,7 @@ sandbox allow-scripts allow-forms;
 
 ## 9. 实施顺序与回退
 
-- D2（知识库）：先加 `_shared` 抽取与 registry 生成，再把 `KnowledgePage` 搬到 `first_party/knowledge/frontend`，`/knowledge` 不变；不引入 iframe；
+- D2（知识库，已落地）：`_shared/frontend` 抽取 API client 与 registry 生成，`KnowledgePage` 搬为 `first_party/knowledge/frontend/src/index.jsx`，`/knowledge` 不变；不引入 iframe；
 - D3（文件枢纽）：同样走 `spa-module`，补按需安装门控；
 - D4（第三方示例）：新增 `static-iframe` 示例包，验证隔离与票据；
 - 回退：删除生成的 registry/清单条目即可回到硬编码路由；已提交的主 SPA 构建物随 Git 回滚；停用状态只影响运行时，不迁移数据。

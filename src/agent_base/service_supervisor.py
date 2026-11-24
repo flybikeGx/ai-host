@@ -112,7 +112,7 @@ class ServiceSupervisor:
             # The knowledge component exposes MCP directly, not through a
             # deployment gateway: probe initialize/tool directory for the
             # protocol layer and the read-only catalog for the business layer.
-            from .knowledge_migration import probe_builtin_layers
+            from first_party.knowledge.backend.migration import probe_builtin_layers
             layers = probe_builtin_layers(self.config, deployment, business=business)
             process_ok = bool(layers["process"])
             protocol_ok = bool(layers["protocol"])

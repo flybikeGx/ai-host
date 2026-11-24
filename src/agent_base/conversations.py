@@ -325,7 +325,7 @@ class Conversations:
                             patch=patch, env=env, workspace=workspace, manifest=item["manifest"],
                             installation=item, turn_id=turn_id, deadline=deadline) + prompt
                     self.store.update(run_id, status="running")
-                from .knowledge_service import attach
+                from first_party.knowledge.backend.service import attach
                 actor = 'admin' if chat['target'] == 'admin' else 'repo:' + item['repo_id']
                 prompt = attach(self.config, patch, env, actor, {'turn_id': turn_id, 'run_id': run_id, 'installation_id': chat['target']}, deadline, workspace) + prompt
                 prompt_file = root / "prompt.txt"

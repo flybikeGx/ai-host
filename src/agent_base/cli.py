@@ -103,6 +103,11 @@ def main():
     mcp_config = mcp_commands.add_parser("config")
     mcp_config.add_argument("--agent", default="opencode", choices=["dsh", "opencode", "claude-code"])
     mcp_commands.add_parser("packages", help="列出 first_party 包清单、安装/启用状态与未加载占位目录")
+    for name, help_text in (("install", "安装并启用一个第一方 MCP 包"),
+                            ("enable", "启用已安装的包：拉起服务、恢复导航/页面"),
+                            ("disable", "停用包：停止服务、撤下导航/页面，保留数据")):
+        lifecycle = mcp_commands.add_parser(name, help=help_text)
+        lifecycle.add_argument("package_id")
     mcp_validate = mcp_commands.add_parser("validate", help="校验一个包或 first_party 根目录的清单（只读）")
     mcp_validate.add_argument("path", nargs="?", help="包目录、mcp.yaml 或 first_party 根目录；缺省为仓库 first_party")
     register_external = service_commands.add_parser("register-external")
@@ -173,8 +178,8 @@ def main():
         config = Config.load(args.config)
         if args.action == 'open':
             import webbrowser
-            from .knowledge import Knowledge
-            from .knowledge_web import admin_secret
+            from first_party.knowledge.backend.knowledge import Knowledge
+            from first_party.knowledge.backend.web import admin_secret
             store = Knowledge(config)
             admin_secret(store)
             ticket = store.issue('bootstrap', {'actor':'local-admin'}, 120)
@@ -182,12 +187,15 @@ def main():
             emit({'opened': bool(opened), 'homepage': f'http://127.0.0.1:{args.port}/', 'connection': '一次性连接，有效期 120 秒，不输出凭据'})
             return
         if args.action == 'knowledge':
-            from .knowledge_service import KnowledgeService
+            from first_party.knowledge.backend.service import KnowledgeService
             service = KnowledgeService(config)
-            if args.knowledge_action in {'stop','restart'}:
-                result = service.stop()
-            if args.knowledge_action in {'start','restart'}:
-                result = service.ensure(explicit=True)
+            if args.knowledge_action == 'stop':
+                result = service.disable()
+            if args.knowledge_action == 'restart':
+                service.stop()
+                result = service.enable()
+            if args.knowledge_action == 'start':
+                result = service.enable()
             if args.knowledge_action == 'status':
                 result = service.status()
             emit(result)
@@ -269,7 +277,7 @@ def main():
             from .scheduler import Scheduler
             scheduler = Scheduler(config)
             if args.action == "worker":
-                from .knowledge_service import KnowledgeService
+                from first_party.knowledge.backend.service import KnowledgeService
                 try:
                     KnowledgeService(config).ensure()
                 except ValueError:
@@ -404,6 +412,25 @@ def main():
             if args.mcp_action == "packages":
                 from .mcp_packages import PackageRegistry
                 emit(PackageRegistry(PROJECT / "first_party", config.data / "mcp").summary())
+                return
+            if args.mcp_action in {"install", "enable", "disable"}:
+                from .mcp_packages import PackageError, default_registry
+                from .mcp_runtime import activate
+                registry = default_registry(config.data)
+                package = registry.packages.get(args.package_id)
+                if package is None:
+                    emit({"ok": False, "error": f"未知包：{args.package_id}",
+                          "packages": sorted(registry.packages)})
+                    return
+                try:
+                    if args.mcp_action == "install":
+                        registry.installations.install(package)
+                    service = activate(config, package, enabled=args.mcp_action != "disable")
+                except PackageError as error:
+                    emit({"ok": False, "error": str(error)})
+                    return
+                emit({"ok": service.get("state") != "error", "package": registry.status(package),
+                      "service": service})
                 return
             from .mcp_discovery import MCPDiscovery
             discovery = MCPDiscovery(config)

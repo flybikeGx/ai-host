@@ -1,0 +1,71 @@
+schema_version: 1
+kind: mcp-package
+
+id: knowledge
+title: 知识库
+version: 1.0.0
+contract: knowledge/v1
+description: 项目知识的检索、投稿、审批与版本管理
+
+service:
+  transport: streamable_http
+  runtime:
+    argv:
+      - ${runtime.python}
+      - -m
+      - first_party.knowledge.backend.server
+      - --config
+      - ${runtime.config}
+      - --data
+      - ${service.data}
+    endpoint_path: /mcp
+    environment: {}
+  health:
+    path: /health
+    expected_tools:
+      - knowledge_catalog
+      - knowledge_search
+      - knowledge_read
+      - knowledge_submit
+      - knowledge_submission_get
+      - knowledge_submission_list
+    probe_tool:
+      tool: knowledge_catalog
+      arguments: {}
+    startup_timeout_seconds: 60
+    interval_seconds: 30
+    timeout_seconds: 5
+  data:
+    dir: knowledge
+    retention: keep
+  operations:
+    restart_safe: true
+    session_sharing: isolated
+    drain_timeout_seconds: 10
+
+frontend:
+  mount: spa-module
+  route: /knowledge
+  navigation: {label: 知识库, icon: book-open, order: 30}
+  entry: frontend/src/index.jsx
+  requires: [knowledge.read]
+  standalone: false
+
+installation:
+  default: installed
+  steps: []
+  upgrade: restart
+  uninstall: keep-data
+  requires_agent_base: ">=0.1.0"
+
+permissions:
+  anonymous: false
+  session: same-origin-cookie
+  api: [knowledge.read, knowledge.write, knowledge.admin]
+  service_tools:
+    - knowledge_catalog
+    - knowledge_search
+    - knowledge_read
+    - knowledge_submit
+    - knowledge_submission_get
+    - knowledge_submission_list

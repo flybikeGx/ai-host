@@ -1,6 +1,6 @@
 import React,{useCallback,useEffect,useMemo,useRef,useState} from 'react';
 import {Activity,CircleAlert,ChevronRight,CirclePlay,CircleStop,ClipboardList,KeyRound,LoaderCircle,Menu,Pause,Play,RefreshCw,RefreshCcw,Radio,Server,ShieldCheck,TriangleAlert,Wrench,X} from 'lucide-react';
-import {api} from './api';
+import {api} from '../../first_party/_shared/frontend/api.js';
 import './services.css';
 
 const STATE={running:'按期望运行',stopped:'已主动停止',removed:'已标记删除',published:'已发布',unpublished:'仅安装未发布',withdrawn:'已撤销发布',healthy:'健康',degraded:'降级',unhealthy:'异常',unknown:'未知',starting:'启动中',not_verified:'未验证',protocol_verified:'协议已验证',business_verified:'业务已验证',never_run:'从未运行',stale:'心跳过期',failed:'失败',disabled:'未启用'};

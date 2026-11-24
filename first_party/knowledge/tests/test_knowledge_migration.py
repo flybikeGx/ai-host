@@ -12,10 +12,10 @@ from mcp import ClientSession
 from mcp.client.streamable_http import streamable_http_client
 
 from agent_base.engines import PatchLoader
-from agent_base.knowledge import Knowledge
-from agent_base.knowledge_migration import (apply, builtin_grant, database_state, preflight,
+from first_party.knowledge.backend.knowledge import Knowledge
+from first_party.knowledge.backend.migration import (apply, builtin_grant, database_state, preflight,
                                             rollback, summary, verify)
-from agent_base.knowledge_service import KnowledgeService
+from first_party.knowledge.backend.service import KnowledgeService
 from agent_base.service_catalog import ServiceCatalog
 from agent_base.service_install import ManagedServices
 from agent_base.service_resolver import ServiceResolver
@@ -268,7 +268,7 @@ def test_resolver_mounts_shared_knowledge_once(config, managed):
     catalog = json.loads((workspace / ".agent" / "resources.json").read_text())
     assert catalog["services"][0]["service_id"] == "project-knowledge"
     # The compatibility attach path must not mount a second knowledge client.
-    from agent_base.knowledge_service import attach
+    from first_party.knowledge.backend.service import attach
     assert attach(config, patch, env, REPO_ACTOR, {"turn_id": "fixture"}, time.time() + 60) == ""
     assert len([insert for row in yaml.load(patch.read_text(), Loader=PatchLoader)
                 for insert in row.get("insert", []) if insert["config"]["serverName"] == "knowledge"]) == 1

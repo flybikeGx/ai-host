@@ -15,5 +15,8 @@ agent-base = "agent_base.cli:main"
 [dependency-groups]
 dev = ["pytest>=8,<10"]
 
+[tool.hatch.build.targets.wheel]
+packages = ["src/agent_base", "first_party"]
+
 [tool.pytest.ini_options]
-testpaths = ["tests"]
+testpaths = ["tests", "first_party"]

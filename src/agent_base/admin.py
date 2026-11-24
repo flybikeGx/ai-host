@@ -64,7 +64,7 @@ class Admin:
             task = turn_root / "prompt.txt"
             env = runtime_environment(self.config.runtime, self.root / "dsh-home")
             deadline = time.time() + self.config.runtime.get("timeout_seconds", 1800)
-            from .knowledge_service import attach
+            from first_party.knowledge.backend.service import attach
             instructions = attach(self.config, patch, env, 'admin', {'admin_session': self.name, 'turn_id': turn_root.name}, deadline, self.workspace)
             # Authorized admin business access resolves through the same shared
             # service catalog as runs and conversations.

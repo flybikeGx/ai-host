@@ -222,16 +222,16 @@ class Knowledge:
             if not binding or not binding['enabled'] or binding['revision'] != value['revision']:
                 raise KnowledgeError('项目绑定已撤销或更改', 403)
             if value.get('pid'):
-                from .processes import alive
+                from agent_base.processes import alive
                 if not alive(value['pid'], value['birth']):
                     raise KnowledgeError('所属运行已退出', 403)
             if value.get('run_id'):
-                from .store import Store
+                from agent_base.store import Store
                 job=Store(self.config.data).get(value['run_id'])
                 if job['status'] not in {'preparing','running','verifying'} or job['cancel_requested']:
                     raise KnowledgeError('所属任务已结束或取消',403)
             if value.get('turn_id') and not value.get('admin_session'):
-                from .store import Store
+                from agent_base.store import Store
                 with Store(self.config.data).connection() as c:
                     turn=c.execute('SELECT status,cancel_requested FROM conversation_turns WHERE id=?',(value['turn_id'],)).fetchone()
                 if not turn or turn['status']!='running' or turn['cancel_requested']:

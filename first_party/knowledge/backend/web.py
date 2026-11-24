@@ -7,7 +7,7 @@ from fastapi import Body,Depends,Request
 from fastapi.responses import JSONResponse
 
 from .knowledge import Knowledge,KnowledgeError
-from .knowledge_service import KnowledgeService
+from .service import KnowledgeService
 
 
 def admin_secret(store):
@@ -77,7 +77,7 @@ def register(app,config):
     @app.put('/api/knowledge/bindings/{actor}',dependencies=writes)
     def binding(actor:str,body:dict=Body(...)):
         if actor!='admin':
-            from .repositories import Repositories
+            from agent_base.repositories import Repositories
             if not any('repo:'+i['repo_id']==actor for i in Repositories(config).list()):raise KnowledgeError('只能绑定已安装 repo')
         return store.bind(actor,body)
 

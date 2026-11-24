@@ -65,7 +65,7 @@ class ServiceCatalog:
         self.services.revoke_grants(deployment_id=deployment_id)
         deployment = self._deployment(deployment_id)
         if self.managed.is_builtin(deployment):
-            from .knowledge_migration import revoke_builtin_grants
+            from first_party.knowledge.backend.migration import revoke_builtin_grants
             for binding in self.services.bindings(deployment_id=deployment_id):
                 revoke_builtin_grants(self.config, deployment, binding["agent_id"])
         self.services.create_operation(deployment_id=deployment_id, kind="withdraw",
@@ -234,7 +234,7 @@ class ServiceCatalog:
         self.services.revoke_grants(deployment_id=binding["deployment_id"], agent_id=binding["agent_id"])
         deployment = self.services.deployment(binding["deployment_id"])
         if self.managed.is_builtin(deployment):
-            from .knowledge_migration import revoke_builtin_grants
+            from first_party.knowledge.backend.migration import revoke_builtin_grants
             revoke_builtin_grants(self.config, deployment, binding["agent_id"])
         return disabled
 

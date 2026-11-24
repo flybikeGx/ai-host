@@ -196,7 +196,7 @@ Windows 真机、真实企业 provider/代理/CA、真实内网 MCP 与真实工
 - 本地主页和知识服务已加载。创建分析/研究两个明确标记的演示项目，各含一篇使用约定；财务、库存、计划演示 repo 绑定分析项目，研究 repo 绑定研究项目，Admin 明确授权两项目。只配置中央绑定，不修改冻结 repo 源码或共享 skills。
 - 更新前确认没有活动工作；4 个既有业务 MCP 的 PID/出生时间/boot_id 未变。新版仪表盘只计 1 个共享 Knowledge MCP 进程，不按 repo 重复计数。主页和管理连接收据位于 `.agent-base/validations/knowledge-live-1794382541748478000/`，原任务数和对话轮次数未增加。
 
-使用说明及实际首版边界见 [Knowledge.md](Knowledge.md)。
+使用说明及实际首版边界见 [Knowledge.md](../first_party/knowledge/docs/Knowledge.md)。
 
 ## 2026-11-11：实例、MCP 与工作区统计口径修正
 

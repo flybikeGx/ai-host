@@ -1,6 +1,6 @@
 import React,{useCallback,useEffect,useState} from 'react';
 import {CalendarClock,CalendarDays,ChevronRight,Clock3,FileJson,LoaderCircle,Menu,Pause,Play,Plus,RefreshCw,X} from 'lucide-react';
-import {api} from './api';
+import {api} from '../../first_party/_shared/frontend/api.js';
 
 const zones=['Asia/Shanghai','Asia/Hong_Kong','Asia/Tokyo','UTC','America/New_York','Europe/London'];
 const days=[{n:1,label:'一'},{n:2,label:'二'},{n:3,label:'三'},{n:4,label:'四'},{n:5,label:'五'},{n:6,label:'六'},{n:0,label:'日'}];

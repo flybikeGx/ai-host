@@ -98,7 +98,7 @@ class ServiceResolver:
                 # The builtin knowledge MCP has its own scoped credentials; the
                 # platform binding revision is mirrored into the grant so an
                 # unbind revokes outstanding tokens immediately.
-                from .knowledge_migration import builtin_grant
+                from first_party.knowledge.backend.migration import builtin_grant
                 token = builtin_grant(self.config, deployment, binding,
                                       pid=os.getpid(), birth=identity(os.getpid()),
                                       deadline=deadline, run_id=run_id, turn_id=turn_id)
