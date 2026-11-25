@@ -1,5 +1,5 @@
 import {test,expect} from '@playwright/test';
-import {newClientKey} from '../src/api.js';
+import {newClientKey} from '../../first_party/_shared/frontend/api.js';
 
 test('client keys detect crypto capabilities and remain unique without crypto',()=>{
   expect(newClientKey({randomUUID:()=> '5e4f13a2-5f4b-4f0b-b94f-c9ce23de3a53'})).toBe('5e4f13a2-5f4b-4f0b-b94f-c9ce23de3a53');

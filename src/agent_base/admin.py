@@ -64,7 +64,7 @@ class Admin:
             task = turn_root / "prompt.txt"
             env = runtime_environment(self.config.runtime, self.root / "dsh-home")
             deadline = time.time() + self.config.runtime.get("timeout_seconds", 1800)
-            from .knowledge_service import attach
+            from first_party.knowledge.backend.service import attach
             instructions = attach(self.config, patch, env, 'admin', {'admin_session': self.name, 'turn_id': turn_root.name}, deadline, self.workspace)
             # Authorized admin business access resolves through the same shared
             # service catalog as runs and conversations.
@@ -72,6 +72,9 @@ class Admin:
             instructions = ServiceResolver(self.config).attach(
                 patch=patch, env=env, workspace=self.workspace, manifest=None,
                 installation=None, actor="admin", deadline=deadline) + instructions
+            from .mcp_runtime import attach_packages
+            instructions = attach_packages(self.config, patch=patch, env=env, actor="admin",
+                                           workspace=self.workspace, deadline=deadline) + instructions
             task.write_text(instructions + (PROJECT / "AGENTS.md").read_text(encoding="utf-8") + "\n\n用户本轮请求：\n" + text, encoding="utf-8")
             stopped = [False]
             old = signal.signal(signal.SIGINT, lambda *_: stopped.__setitem__(0, True))

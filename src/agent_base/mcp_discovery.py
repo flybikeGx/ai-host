@@ -48,8 +48,16 @@ class MCPDiscovery:
 
     # -- inventory ------------------------------------------------------------
     def inventory(self) -> dict:
-        servers = [*self._repo_servers(), *self._deployment_servers(), *self._legacy_knowledge()]
-        return {"servers": servers, "count": len(servers), "generated_at": time.time()}
+        from .mcp_packages import default_registry
+        from .mcp_runtime import package_discovery_servers
+        servers = [*self._repo_servers(), *self._deployment_servers(), *self._legacy_knowledge(),
+                   *self._file_hub(), *package_discovery_servers(self.config)]
+        # Package installation state is part of discovery output: a stopped or
+        # not-installed package never appears in ``servers``, and this section
+        # exposes why (``installed``/``enabled``) without a second command.
+        packages = default_registry(self.config.data).summary()
+        return {"servers": servers, "count": len(servers), "packages": packages,
+                "generated_at": time.time()}
 
     def _repo_servers(self) -> list[dict]:
         from .repositories import Repositories
@@ -162,9 +170,9 @@ class MCPDiscovery:
         return rows
 
     def _builtin_knowledge_server(self, stores, deployment: dict) -> dict:
-        from .knowledge_mcp import TOOLS
-        from .knowledge_migration import builtin_root
-        from .knowledge_service import KnowledgeService
+        from first_party.knowledge.backend.mcp import TOOLS
+        from first_party.knowledge.backend.migration import builtin_root
+        from first_party.knowledge.backend.service import KnowledgeService
         state = KnowledgeService(self.config, builtin_root(self.config, deployment)).status()["state"]
         status = {"healthy": "running", "down": "stopped", "disabled": "disabled"}.get(state, "unhealthy")
         published = deployment["publish_state"] == "published"
@@ -198,9 +206,9 @@ class MCPDiscovery:
         }
 
     def _legacy_knowledge(self) -> list[dict]:
-        from .knowledge_mcp import TOOLS
-        from .knowledge_migration import builtin_deployments, builtin_root
-        from .knowledge_service import KnowledgeService
+        from first_party.knowledge.backend.mcp import TOOLS
+        from first_party.knowledge.backend.migration import builtin_deployments, builtin_root
+        from first_party.knowledge.backend.service import KnowledgeService
         # An in-place migration moved the legacy root under a shared deployment.
         for deployment in builtin_deployments(self.config):
             try:
@@ -208,7 +216,11 @@ class MCPDiscovery:
                     return []
             except ValueError:
                 continue
-        state = KnowledgeService(self.config).status()
+        service = KnowledgeService(self.config)
+        if not service.package_enabled:
+            # A disabled package is not advertised to Agents or discovery.
+            return []
+        state = service.status()
         status = {"healthy": "running", "down": "stopped", "disabled": "disabled"}.get(
             state["state"], "unhealthy")
         return [{
@@ -227,6 +239,31 @@ class MCPDiscovery:
             "reason": None if status == "running" else "知识库当前不可用",
             "usage": {"headers": {"Authorization": "Bearer <知识库授权>"},
                       "notes": "POST /api/mcp/grants 签发只读授权；范围见响应 scope"},
+        }]
+
+    def _file_hub(self) -> list[dict]:
+        from first_party.file_hub.backend.mcp import TOOLS
+        from first_party.file_hub.backend.service import FileHubService
+        service = FileHubService(self.config)
+        if not service.package_enabled:
+            # A disabled package is not advertised to Agents or discovery.
+            return []
+        state = service.status()
+        status = {"healthy": "running", "down": "stopped", "disabled": "disabled"}.get(
+            state["state"], "unhealthy")
+        return [{
+            "id": "file-hub", "name": "文件中转站", "kind": "file_hub",
+            "transport": "streamable_http",
+            "url": state.get("endpoint") if status == "running" else None,
+            "status": status, "stable_endpoint": False,
+            "tools": [tool["name"] for tool in TOOLS],
+            "auth": {"mode": "run_turn_grant", "credential": {"type": "platform",
+                     "note": "由 ServiceResolver 按活跃 Run/Turn 自动签发；数据面另有 upload/file 级短期凭证"}},
+            "connectable": False,
+            "reason": "文件中转站由平台按 Run/Turn 自动挂载，不开放通用授权端点" if status == "running"
+                      else "文件中转站当前不可用；可由 agent-base filehub start 显式启动",
+            "usage": {"headers": {"Authorization": "Bearer <Run/Turn 短期授权>"},
+                      "notes": "所有执行入口共享同一服务与空间，本期无 Agent 隔离；大文件走返回的 data URL"},
         }]
 
     def well_known(self) -> dict:
@@ -351,9 +388,9 @@ class MCPDiscovery:
                 "note": "会话授权只在本次响应中返回一次；解绑或停用绑定立即失效"}
 
     def _legacy_knowledge_grant(self, seconds: float) -> dict:
-        from .knowledge import Knowledge
-        from .knowledge_mcp import TOOLS
-        from .knowledge_service import KnowledgeService
+        from first_party.knowledge.backend.knowledge import Knowledge
+        from first_party.knowledge.backend.mcp import TOOLS
+        from first_party.knowledge.backend.service import KnowledgeService
         status = KnowledgeService(self.config).status()
         if status["state"] != "healthy":
             raise ValueError(f"知识库当前不可用：{status['state']}")
@@ -370,7 +407,7 @@ class MCPDiscovery:
     def _builtin_knowledge_grant(self, stores, deployment: dict, agent_id: str | None,
                                  alias: str | None, seconds: float) -> dict:
         from .processes import identity
-        from .knowledge_migration import builtin_grant
+        from first_party.knowledge.backend.migration import builtin_grant
         if not agent_id:
             raise ValueError("知识库部署会话授权需要 agent_id（先建立服务绑定）")
         binding = self._select_binding(stores, agent_id, deployment["id"], alias)

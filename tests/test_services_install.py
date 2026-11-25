@@ -605,3 +605,21 @@ def test_concurrent_start_and_restart_cannot_activate_install_candidate(managed,
     assert current["revision_id"] == first["revision_id"]
     assert health.get("revision_id") == first["revision_id"]
     assert health.get("gateway_alive")
+
+
+def test_gateway_argv_survives_a_launch_id_that_looks_like_an_option(config):
+    """A random URL-safe token may start with ``-``; the flag must stay one argv token."""
+    import argparse
+    from agent_base.service_install import gateway_argv
+
+    argv = gateway_argv(config.path, "ticket-center", "-leading-dash-token")
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--config")
+    parser.add_argument("--deployment")
+    parser.add_argument("--launch-id")
+    parsed, unknown = parser.parse_known_args(argv[3:])
+    assert unknown == []
+    assert parsed.launch_id == "-leading-dash-token"
+    assert parsed.deployment == "ticket-center"
+    assert parsed.config == str(config.path)
+    assert argv[1:3] == ["-m", "agent_base.deployment_gateway"]

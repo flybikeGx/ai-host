@@ -95,8 +95,6 @@ def create_app(config, *, background=True):
     schedules = Schedules(scheduler)
     from .dashboard import Dashboard
     dashboard = Dashboard(config, scheduler)
-    from .knowledge_service import KnowledgeService
-    knowledge_service = KnowledgeService(config)
     token = os.environ.get("AGENT_BASE_WEB_TOKEN")
 
     @asynccontextmanager
@@ -104,11 +102,8 @@ def create_app(config, *, background=True):
         thread = threading.Thread(target=scheduler.run, name="agent-scheduler", daemon=True)
         dashboard.scheduler_thread = thread if background else None
         if background:
-            try:
-                await asyncio.to_thread(knowledge_service.ensure)
-            except ValueError:
-                import logging
-                logging.exception('Knowledge MCP unavailable; management UI remains accessible')
+            from .mcp_runtime import ensure_enabled_packages
+            await asyncio.to_thread(ensure_enabled_packages, config)
             thread.start()
             dashboard.start()
         yield
@@ -122,7 +117,7 @@ def create_app(config, *, background=True):
     app.state.chat_streams = StreamLimiter(config.per_user_max_streams)
     app.state.scheduler = scheduler
     app.state.dashboard = dashboard
-    from .knowledge_web import register as register_knowledge
+    from first_party.knowledge.backend.web import register as register_knowledge
     register_knowledge(app, config)
     app.state.repositories = repositories
     from .governance.web import register as register_governance
@@ -132,6 +127,10 @@ def create_app(config, *, background=True):
     migrate_chat(repositories.store, app.state.governance.store)
     from .web_auth import register as register_browser_auth
     register_browser_auth(app)
+    # The human file API reads governance identities, so it registers after the
+    # browser session and governance surfaces it depends on.
+    from first_party.file_hub.backend.web import register as register_filehub
+    register_filehub(app, config)
     from .identity import register as register_identity
     register_identity(app, config)
     app.add_middleware(TrustedHostMiddleware,
@@ -212,13 +211,16 @@ def create_app(config, *, background=True):
     from .mcp_discovery import register as register_mcp_discovery
     register_mcp_discovery(app, config, api)
     static = Path(__file__).parent / "static" / "chat"
+    # Package manifests own page routes and navigation; the SPA reads the same
+    # data from /api/mcp/packages so hiding a package is server-enforced.
+    from .mcp_web import register as register_mcp_packages
+    register_mcp_packages(app, config, static=static)
     if (static / "assets").is_dir():
         app.mount("/chat/assets", StaticFiles(directory=static / "assets"), name="chat-assets")
 
     @app.get("/chat", response_class=HTMLResponse)
     @app.get("/cron", response_class=HTMLResponse)
     @app.get("/dashboard", response_class=HTMLResponse)
-    @app.get("/knowledge", response_class=HTMLResponse)
     @app.get("/services", response_class=HTMLResponse)
     @app.get("/login", response_class=HTMLResponse)
     def chat_page():

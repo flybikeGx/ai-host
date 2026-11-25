@@ -1,0 +1,55 @@
+schema_version: 1
+kind: mcp-package
+
+id: echo-panel
+title: 第三方示例面板
+version: 0.1.0
+contract: echo-panel/v1
+description: 最小第三方 Streamable HTTP MCP 包，演示 static-iframe 沙箱与能力票据挂载
+
+service:
+  transport: streamable_http
+  runtime:
+    argv:
+      - ${runtime.python}
+      - ${package.root}/server.py
+      - --port
+      - ${service.port}
+      - --data
+      - ${service.data}
+    endpoint_path: /mcp
+    environment: {}
+  health:
+    path: /health
+    expected_tools: [panel_echo, panel_note_add, panel_note_list]
+    probe_tool:
+      tool: panel_echo
+      arguments: {text: "健康探测"}
+    startup_timeout_seconds: 30
+  data:
+    dir: echo-panel
+    retention: keep
+  operations:
+    restart_safe: true
+    session_sharing: safe
+
+frontend:
+  mount: static-iframe
+  route: /apps/echo-panel
+  navigation: {label: 示例面板, icon: box, order: 95}
+  assets: frontend/dist
+  requires: [echopanel.read]
+  standalone: true
+
+installation:
+  default: available
+  steps: []
+  upgrade: restart
+  uninstall: keep-data
+  requires_agent_base: ">=0.1.0"
+
+permissions:
+  anonymous: false
+  session: capability-token
+  api: [echopanel.read, echopanel.write]
+  service_tools: [panel_echo, panel_note_add, panel_note_list]

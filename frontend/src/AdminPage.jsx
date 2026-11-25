@@ -1,6 +1,6 @@
 import React,{useCallback,useEffect,useState} from 'react';
 import {BookOpen,ChevronRight,LoaderCircle,Menu,Plus,RefreshCw,Server,ShieldCheck,Trash2,Users,X} from 'lucide-react';
-import {api} from './api';
+import {api} from '../../first_party/_shared/frontend/api.js';
 import './admin.css';
 
 const kindLabel={agent:'Agent 群组',service:'Gateway / 服务群组'};

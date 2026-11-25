@@ -1,5 +1,17 @@
 # 初版验证记录
 
+## 2026-11-25：AIHO-33 D4 合并信息台、统一共享层、脚手架与第三方示例
+
+- **范围**：合入 `agent/ds/aiho-32`（`first_party/info_board/`），删除 AIHO-32 重复的临时 registry/脚本（`scripts/build_mcp_registry.py`、`frontend/src/mcp-registry.generated.js`、`tests/test_mcp_registry.py`），统一为单套 `mcp_packages.py` + `mcp_runtime.py` + `mcp_web.py` + `scripts/frontend_registry.py`（`frontend/src/packages.js`）；信息台前端复用 `first_party/_shared/frontend/api.js`，全部信息台单测与 Playwright spec 迁入 `first_party/info_board/tests/`；新增 `agent-base mcp new <id>` 脚手架与第三方 `static-iframe` 示例包 `examples/mcp-packages/echo_panel/`（`capability-token`、严格 CSP、`sandbox="allow-scripts allow-forms"`、SQLite 持久化）。
+- **验证环境**：单台 arm64 Mac（macOS 27.2.1 arm64，Python 3.15.2 / venv 3.13，Node v26.4.0，uv 0.11.26）。
+- **`python3 scripts/ci.py full`**：**exit 0**（报告 `20261125-114525-119b0e0e`，并随后在干净 clone 上完整复跑 `bootstrap` + `full`）：
+  - `unit`（`pytest -q`）：**487 passed, 3 skipped**（含三包独立启停/卸载/数据保留、脚手架新建与运行、第三方 `echo-panel` 沙箱与能力票据验证、信息台 CRUD/并发 409/404/8000 字符预算/真实 MCP/全入口注入）；
+  - `build`（`npm run build`）：成功并更新 `src/agent_base/static/chat/`；`scripts/frontend_registry.py --check` 通过；
+  - `browser-ui`（Playwright）：**47 passed**（含 `knowledge.spec.js`、`files.spec.js`、`info.spec.js` 平铺只读/搜索/展开/XSS 免疫/390px 布局及原有聊天/仪表盘/定时/共享服务用例）；
+  - `real-e2e`：`migration_backup=true`、`restart_idempotent=true`、`failed_start_unavailable=true`、`playwright_exit=0`；
+  - `mock-restart`：通过。
+- **验证边界**：仅单台 arm64 Mac；Windows 原生生命周期/文件锁、真实企业代理/CA、真实 10 GiB 大文件上传与真实付费模型调用不在本轮验证范围内。
+
 ## 2026-11-23：内网 HTTP 浏览器能力回退
 
 - 审计前端安全上下文能力后，消息临时键统一走能力检测：`randomUUID` → `getRandomValues` → 时间戳、页面内递增序号和非安全随机数。`client_key` 仅承担会话内重试去重；后端 `turn.id` 继续作为 POST/SSE 的权威关联 ID，没有新增取 UUID 请求或认证用途。
@@ -205,7 +217,7 @@ Windows 真机、真实企业 provider/代理/CA、真实内网 MCP 与真实工
 - 本地主页和知识服务已加载。创建分析/研究两个明确标记的演示项目，各含一篇使用约定；财务、库存、计划演示 repo 绑定分析项目，研究 repo 绑定研究项目，Admin 明确授权两项目。只配置中央绑定，不修改冻结 repo 源码或共享 skills。
 - 更新前确认没有活动工作；4 个既有业务 MCP 的 PID/出生时间/boot_id 未变。新版仪表盘只计 1 个共享 Knowledge MCP 进程，不按 repo 重复计数。主页和管理连接收据位于 `.agent-base/validations/knowledge-live-1794382541748478000/`，原任务数和对话轮次数未增加。
 
-使用说明及实际首版边界见 [Knowledge.md](Knowledge.md)。
+使用说明及实际首版边界见 [Knowledge.md](../first_party/knowledge/docs/Knowledge.md)。
 
 ## 2026-11-11：实例、MCP 与工作区统计口径修正
 
@@ -377,3 +389,22 @@ Web 已登记 finance-demo、inventory-demo、research-demo 三个工作，并�
 - `npm run build`、`git diff --check` 通过；生产静态文件已更新。桌面/手机截图已目视检查。
 
 全部测试使用隔离目录、虚构账号与本机模拟服务，未读取或创建现有业务账号/企业登录态，没有执行真实付费模型调用。未重启已有业务 Web/cron/MCP。日志、JUnit、源码摘要与截图保存在本机忽略目录 `.agent-base/validations/login-20261119/`。企业 SSO 跳转协议与真实身份提供方仍待后续接入验证。
+
+## 2026-11-24 信息台第一方 MCP 包（AIHO-32）
+
+基线为 AIHO-33 D1 冻结提交 `63ea6c9`（在本任务分支以合并提交接入，丢弃旧的散落布局快照），新增
+`first_party/info_board/`：五个 MCP 工具、独立 SQLite/审计、Streamable HTTP 单例服务、只读人类
+API `/api/info/*` 与平铺页面 `/info`、manifest 驱动的安装/启停与运行期注入。所有验证使用隔离临时
+目录、虚构凭据和 fake CLI，未执行真实付费模型调用。
+
+- `python3 scripts/ci.py full` **exit 0**（`.`ci-reports/20261124-170643-a0a48bb2``，提交 `2607fcd`）：
+  unit **319 passed, 3 skipped**；`npm run build`；Playwright 浏览器 **24 passed**；real-e2e 用真实
+  `agent-base serve` 进程 + CLI 安装/停用/启用/卸载 + 真实 Streamable HTTP MCP 调用 + 人类读取
+  API 验证全链路与数据保留；mock-restart 通过。
+- 信息台专项：CRUD/分页/搜索/409/404/长度限制/审计不含正文/重启数据保留；真实 MCP 握手、五工具、
+  8000 字符列表预算、错误 token 401、浏览器 Origin 403；Run、网页对话和 Admin 注入与幂等、停用与
+  启动失败不阻断 Run；HTTP 未登录 401、摘要/详情、分页/搜索与停用 404；`/info` 浏览器用例覆盖
+  平铺列表、搜索、展开、XSS/远程图片安全与 390px 布局。
+- 已知边界：本分支的 `scripts/ci.py` real-e2e 验证信息台能力；`gitee/main` 上的多用户聊天 real-e2e
+  需在合并该分支时恢复。信息台 `installation.default: available`，需显式
+  `agent-base mcp install info-board`。

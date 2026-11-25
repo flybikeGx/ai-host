@@ -42,6 +42,18 @@ def gateway_token_path(deployment_root: Path) -> Path:
     return deployment_root / "token"
 
 
+def gateway_argv(config_path, deployment_id: str, launch_id: str) -> list:
+    """Render the deployment gateway command line.
+
+    The launch id uses ``--launch-id=VALUE``: it is a random URL-safe token that
+    can begin with ``-``, which a separate argv element would make argparse read
+    as an option (``error: argument --launch-id: expected one argument``).
+    """
+    return [sys.executable, "-m", "agent_base.deployment_gateway",
+            "--config", str(config_path), "--deployment", deployment_id,
+            f"--launch-id={launch_id}"]
+
+
 class ManagedServices:
     """Install, validate and operate shared MCP deployments."""
 
@@ -503,9 +515,7 @@ class ManagedServices:
                                         observed_evidence=encoded({"kind": "external_starting", "reason": reason}))
         self._clear_runtime(root)
         with (root / "logs" / "gateway.log").open("ab") as log:
-            child = subprocess.Popen([sys.executable, "-m", "agent_base.deployment_gateway",
-                                      "--config", str(self.config.path), "--deployment", deployment_id,
-                                      "--launch-id", launch_id],
+            child = subprocess.Popen(gateway_argv(self.config.path, deployment_id, launch_id),
                                      stdin=subprocess.DEVNULL, stdout=log, stderr=log, env=env, **spawn_options())
         birth = identity(child.pid)
         self.services.update_deployment(deployment_id, gateway_pid=child.pid, gateway_birth=birth)
@@ -536,7 +546,7 @@ class ManagedServices:
             if deployment["desired_state"] == "removed":
                 raise ValueError("部署已标记删除")
             if self.is_builtin(deployment):
-                from .knowledge_migration import start_builtin
+                from first_party.knowledge.backend.migration import start_builtin
                 return start_builtin(self, deployment, reason)
             if deployment["mode"] == "external":
                 # Starting an external service only enables the platform-owned
@@ -588,9 +598,7 @@ class ManagedServices:
                                                 observed_state="starting", observed_at=time.time())
                 self._clear_runtime(root)
                 with (root / "logs" / "gateway.log").open("ab") as log:
-                    child = subprocess.Popen([sys.executable, "-m", "agent_base.deployment_gateway",
-                                              "--config", str(self.config.path), "--deployment", deployment_id,
-                                              "--launch-id", launch_id],
+                    child = subprocess.Popen(gateway_argv(self.config.path, deployment_id, launch_id),
                                              stdin=subprocess.DEVNULL, stdout=log, stderr=log, env=env, **spawn_options())
                 birth = identity(child.pid)
                 self.services.update_deployment(deployment_id, gateway_pid=child.pid, gateway_birth=birth)
@@ -656,7 +664,7 @@ class ManagedServices:
                                        {"reason": reason})
             return self._reload(deployment_id)
         if self.is_builtin(deployment):
-            from .knowledge_migration import stop_builtin
+            from first_party.knowledge.backend.migration import stop_builtin
             return stop_builtin(self, deployment, reason, desired)
         if drain and deployment.get("gateway_pid"):
             self._drain(deployment, timeout=DRAIN_TIMEOUT)
@@ -830,7 +838,7 @@ class ManagedServices:
     # -- health / probing -----------------------------------------------------
     def gateway_health(self, deployment: dict) -> dict | None:
         if self.is_builtin(deployment):
-            from .knowledge_migration import builtin_health
+            from first_party.knowledge.backend.migration import builtin_health
             return builtin_health(self.config, deployment)
         if not deployment.get("endpoint"):
             return None
@@ -874,7 +882,7 @@ class ManagedServices:
         """Real MCP validation over the gateway endpoint; never a patch check."""
         deployment = self._reload(deployment_id)
         if self.is_builtin(deployment):
-            from .knowledge_migration import validate_builtin
+            from first_party.knowledge.backend.migration import validate_builtin
             return validate_builtin(self.config, deployment, business=business)
         if deployment["mode"] == "external":
             if deployment["desired_state"] != "running":

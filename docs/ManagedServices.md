@@ -10,6 +10,7 @@
 - 托管对象是 MCP 服务包（`kind: mcp-service`）或用户维护的外部 HTTP MCP。平台不接管外部机器的进程。
 - 不实现下载已发布 Agent、临时本地运行目录、dsh GUI 自动连接、集群高可用和多租户身份平台。
 - 目录、绑定、部署数据仍在本机 `.agent-base` 下；不是安全沙箱，适用于可信团队的单机环境。
+- 内置 **文件中转站**（`file-hub`）与 **自定义信息台**（`info-board`）以及通过 `agent-base mcp install <id-or-path>` 安装的 MCP 包走包级生命周期（[MCP_PACKAGE.md](MCP_PACKAGE.md)）：所有执行入口经 `ServiceResolver` 统一挂载，停用/卸载后服务停止、页面 404、导航与注入消失且数据保留。`file-hub` 默认已安装（`[file_hub] enabled=false` 或 `mcp disable file-hub` 关闭），`info-board` 默认 `available` 需显式 `agent-base mcp install info-board`；说明见 [FileHub.md](../first_party/file_hub/docs/FileHub.md) 与 [信息台](../first_party/info_board/docs/README.md)。
 
 ## 2. 从本机调试到共享使用
 

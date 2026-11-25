@@ -82,6 +82,20 @@ try:
     ui_agent = stores.ensure_agent_identity(source="repo:" + "u" * 16, name="ui-triage-agent")
     ServiceCatalog(config).bind(agent_id=ui_agent["id"], deployment_id="ticket-ui", alias="tickets",
                                 tools=["ticket_search"])
+    from agent_base.mcp_packages import Installations, load_package
+    from first_party.info_board.backend.store import InfoBoard
+    info_package = load_package(project / "first_party/info_board")
+    Installations(config.data / "mcp").install(info_package)
+    board = InfoBoard(config.data / info_package.data_dir)
+    if not board.list_posts(limit=1)["items"]:
+        board.create(
+            "信息台浏览器演示",
+            "# 平铺信息\n\n这是通过 MCP 发布的 Markdown 信息。\n\n"
+            "- 单列卡片，最新在上\n- 页面只读\n\n"
+            "<script>window.__infoXss=true</script>\n\n"
+            "![远程图片](https://example.com/tracker.png)\n\n"
+            "[外部链接](https://example.com/docs)",
+            ["演示", "浏览器"], author="repo:ui-fixture")
     app = create_app(config)
     @app.post('/fixture/auth/setup')
     def setup_browser_auth():
@@ -114,8 +128,18 @@ try:
         # This fixture never receives the real environment token.
         app.state.identity_resolver.shared_token = (body or {}).get('token') or None
         return {'shared_token': bool(app.state.identity_resolver.shared_token)}
-    from agent_base.knowledge import Knowledge
+    from first_party.knowledge.backend.knowledge import Knowledge
+    from first_party.info_board.backend.store import InfoBoard
+    from agent_base.mcp_packages import Installations, load_package
     from fastapi.responses import JSONResponse
+    info_pkg = load_package(project / 'first_party/info_board')
+    Installations(config.data / 'mcp').install(info_pkg)
+    InfoBoard(config.data / info_pkg.data_dir).create(
+        '信息台浏览器演示',
+        '## 平铺信息\n\n来自浏览器隔离夹具，包含 [外部链接](https://example.com) 与 ![远程图片](https://example.com/pic.png)。\n\n<script>window.__infoXss=true</script>',
+        ['演示', 'markdown'],
+        author='repo:ui-fixture',
+    )
     knowledge = Knowledge(config)
     project = knowledge.save_namespace({'slug':'kb-ui-demo','name':'知识演示项目','description':'浏览器隔离验收'})
     knowledge.bind('admin', {'primary_namespace_id':project['id'],'read_namespace_ids':[project['id']],'submit_namespace_ids':[project['id']]})
@@ -125,6 +149,14 @@ try:
     def knowledge_login():
         response = JSONResponse({'namespace':project['id'],'submission':proposal['id']})
         response.set_cookie('kb_admin', knowledge.issue('admin',{'actor':'local-admin'},3600),httponly=True,samesite='strict',path='/api/knowledge')
+        return response
+    @app.post('/fixture/files-login')
+    def files_login():
+        # Test-only switch for the local File Hub management cookie; the real
+        # console obtains the same grant through `POST /api/files/connect`.
+        response = JSONResponse({'connected': True})
+        response.set_cookie('files_admin', app.state.filehub.issue('admin',{'actor':'local-admin'},3600),
+                            httponly=True, samesite='strict', path='/api/files')
         return response
     @app.post("/fixture/fire/{name}")
     def fire_fixture_schedule(name: str):
@@ -136,8 +168,8 @@ try:
         return {"dispatched": app.state.scheduler.dispatch()}
     uvicorn.run(app, host="127.0.0.1", port=8879, log_level="warning")
 finally:
-    from agent_base.knowledge_service import KnowledgeService
-    KnowledgeService(config).stop()
+    from agent_base.mcp_runtime import stop_enabled_packages
+    stop_enabled_packages(config)
     try:
         from agent_base.service_install import ManagedServices
         ManagedServices(config).stop("ticket-ui", reason="ui-fixture-teardown", drain=False)

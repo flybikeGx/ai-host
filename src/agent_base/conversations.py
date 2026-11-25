@@ -534,6 +534,12 @@ class Conversations:
                     shutil.copyfile(PROJECT / "AGENTS.md", workspace / "AGENTS.md")
                     prompt = (PROJECT / "AGENTS.md").read_text() + "\n\n用户本轮消息：\n" + turn["user_text"]
                     patch = dsh_patch(runtime, root, admin_config=self.config.path)
+                    # Admin chats mount the builtin shared services (File Hub)
+                    # through the same resolver as runs, cron and repo chats.
+                    from .service_resolver import ServiceResolver
+                    prompt = ServiceResolver(self.config).attach(
+                        patch=patch, env=env, workspace=workspace, manifest=None, installation=None,
+                        actor="admin", run_id=run_id, turn_id=turn_id, deadline=deadline) + prompt
                 else:
                     job = self.store.get(run_id)
                     self.store.update(run_id, workspace=str(workspace), started_at=time.time(), deadline=deadline, session_status="starting")
@@ -543,15 +549,19 @@ class Conversations:
                     prompt = prompt.replace("的一次独立任务", "的多轮对话")
                     prompt += "\n这是可继续追问的对话，使用本会话先前的消息。只处理本轮请求；普通问答无需重复执行默认任务或生成产物。\n"
                     patch = repo_patch(runtime, root, self.repositories, chat["target"], run_id, env)
-                    if item["manifest"].get("schema_version") == 3:
-                        from .service_resolver import ServiceResolver
-                        prompt = ServiceResolver(self.config).attach(
-                            patch=patch, env=env, workspace=workspace, manifest=item["manifest"],
-                            installation=item, turn_id=turn_id, deadline=deadline) + prompt
+                    # v3 declarations and builtin shared services resolve through
+                    # one entry so a v2 chat still gets the File Hub mount.
+                    from .service_resolver import ServiceResolver
+                    prompt = ServiceResolver(self.config).attach(
+                        patch=patch, env=env, workspace=workspace, manifest=item["manifest"],
+                        installation=item, run_id=run_id, turn_id=turn_id, deadline=deadline) + prompt
                     self.store.update(run_id, status="running")
-                from .knowledge_service import attach
+                from first_party.knowledge.backend.service import attach
                 actor = 'admin' if chat['target'] == 'admin' else 'repo:' + item['repo_id']
                 prompt = attach(self.config, patch, env, actor, {'turn_id': turn_id, 'run_id': run_id, 'installation_id': chat['target']}, deadline, workspace) + prompt
+                from .mcp_runtime import attach_packages
+                prompt = attach_packages(self.config, patch=patch, env=env, actor=actor,
+                                         workspace=workspace, deadline=deadline) + prompt
                 prompt_file = root / "prompt.txt"
                 prompt_file.write_text(prompt, encoding="utf-8")
                 output = root / "runtime.jsonl"

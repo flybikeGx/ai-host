@@ -1,0 +1,85 @@
+schema_version: 1
+kind: mcp-package
+
+id: file-hub
+title: 文件中转站
+version: 1.0.0
+contract: file-hub/v1
+description: 所有执行入口共享的持久文件空间：MCP 控制面 + HTTP 大文件数据面 + 人类管理页
+
+service:
+  transport: streamable_http
+  runtime:
+    argv:
+      - ${runtime.python}
+      - -m
+      - first_party.file_hub.backend.server
+      - --config
+      - ${runtime.config}
+      - --data
+      - ${service.data}
+    endpoint_path: /mcp
+    environment: {}
+  health:
+    path: /health
+    expected_tools:
+      - file_spaces
+      - file_list
+      - file_stat
+      - file_put
+      - file_get
+      - file_move
+      - file_delete
+      - file_upload_start
+      - file_upload_chunk
+      - file_upload_status
+      - file_upload_commit
+      - file_upload_abort
+      - file_download_url
+    probe_tool:
+      tool: file_spaces
+      arguments: {}
+    startup_timeout_seconds: 60
+    interval_seconds: 30
+    timeout_seconds: 5
+  data:
+    dir: file-hub
+    retention: keep
+  operations:
+    restart_safe: true
+    session_sharing: isolated # 每个 Run/Turn 用独立短期授权，服务进程共享
+    drain_timeout_seconds: 10
+
+frontend:
+  mount: spa-module
+  route: /files
+  navigation: {label: 文件, icon: folder-open, order: 40}
+  entry: frontend/src/index.jsx
+  requires: [file.read]
+  standalone: false
+
+installation:
+  default: installed
+  steps: []
+  upgrade: restart
+  uninstall: keep-data
+  requires_agent_base: ">=0.1.0"
+
+permissions:
+  anonymous: false
+  session: same-origin-cookie
+  api: [file.read, file.write, file.delete, quota.manage]
+  service_tools:
+    - file_spaces
+    - file_list
+    - file_stat
+    - file_put
+    - file_get
+    - file_move
+    - file_delete
+    - file_upload_start
+    - file_upload_chunk
+    - file_upload_status
+    - file_upload_commit
+    - file_upload_abort
+    - file_download_url

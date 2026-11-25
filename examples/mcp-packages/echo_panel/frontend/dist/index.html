@@ -1,0 +1,29 @@
+<!doctype html>
+<html lang="zh">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>第三方示例面板</title>
+<style>
+  body{font:14px system-ui;margin:24px auto;max-width:720px;padding:0 16px;color:#1d2b40;background:#fff}
+  h1{font-size:20px;margin:0 0 8px}
+  p.meta{color:#6d7f99;font-size:12px;margin:0 0 18px}
+  form{display:flex;gap:8px;margin-bottom:16px}
+  input{flex:1;padding:8px 10px;border:1px solid #d5dfec;border-radius:6px;font:inherit}
+  button{padding:8px 14px;border:0;border-radius:6px;background:#3a5ea8;color:#fff;font:inherit;cursor:pointer}
+  pre,ul{background:#f7f9fc;border:1px solid #e4ebf5;border-radius:8px;padding:12px}
+  ul{list-style:none;margin:0;display:flex;flex-direction:column;gap:8px}
+  li{padding:8px;background:#fff;border:1px solid #e7edf7;border-radius:6px}
+</style>
+</head>
+<body>
+<h1>第三方示例面板（static-iframe）</h1>
+<p class="meta" id="status">正在等待宿主下发能力票据…</p>
+<form id="note-form">
+  <input id="note-input" placeholder="输入一条便签文本…" maxlength="500" required>
+  <button type="submit">保存便签</button>
+</form>
+<ul id="notes"></ul>
+<script src="./app.js"></script>
+</body>
+</html>

@@ -241,10 +241,10 @@ def main() -> int:
 
     try:
         from agent_base.config import Config
-        from agent_base.knowledge import Knowledge
-        from agent_base.knowledge_migration import apply as knowledge_apply
-        from agent_base.knowledge_migration import preflight as knowledge_preflight
-        from agent_base.knowledge_migration import verify as knowledge_verify
+        from first_party.knowledge.backend.knowledge import Knowledge
+        from first_party.knowledge.backend.migration import apply as knowledge_apply
+        from first_party.knowledge.backend.migration import preflight as knowledge_preflight
+        from first_party.knowledge.backend.migration import verify as knowledge_verify
         from agent_base.processes import alive, identity, kill_tree
         from agent_base.repositories import Repositories
         from agent_base.review import Reviews
@@ -495,7 +495,7 @@ def main() -> int:
                                "supervision": verification["checks"][1],
                                "document_id": document["id"]}
         # The isolated migration does not touch a legacy production instance.
-        from agent_base.knowledge_service import KnowledgeService
+        from first_party.knowledge.backend.service import KnowledgeService
         check("未接管既有知识库进程", KnowledgeService(config).status()["state"] in {"down", "disabled"},
               KnowledgeService(config).status()["state"])
     except BaseException as error:

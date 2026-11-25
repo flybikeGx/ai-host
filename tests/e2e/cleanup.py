@@ -3,7 +3,7 @@ import sys,time
 from pathlib import Path
 from agent_base.config import Config
 from agent_base.conversations import Conversations
-from agent_base.knowledge_service import KnowledgeService
+from first_party.knowledge.backend.service import KnowledgeService
 config=Config.load(Path(sys.argv[1]))
 chats=Conversations(config)
 with chats.store.connection() as c:

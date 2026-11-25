@@ -15,6 +15,26 @@ import uuid
 ROOT = Path(__file__).resolve().parents[1]
 
 
+def link_node_modules():
+    """Expose ``frontend/node_modules`` at the repository root.
+
+    First-party package specs (``first_party/*/tests/*.spec.js``) resolve
+    ``@playwright/test`` by walking up from their own directory, so the shared
+    dependency tree must also be visible at the root. Build output is
+    gitignored; this only creates a symlink when ``npm ci`` has run.
+    """
+    modules = ROOT / 'node_modules'
+    if modules.exists():
+        return
+    target = ROOT / 'frontend' / 'node_modules'
+    if not target.is_dir():
+        return
+    try:
+        modules.symlink_to(target, target_is_directory=True)
+    except OSError:
+        pass
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('mode', choices=['bootstrap', 'quick', 'full', 'contracts'])
@@ -23,7 +43,7 @@ def main():
     report = ROOT / '.ci-reports' / (time.strftime('%Y%m%d-%H%M%S-') + uuid.uuid4().hex[:8])
     report.mkdir(parents=True)
     env = {k: v for k, v in os.environ.items() if k in ('PATH', 'HOME', 'TMPDIR', 'SYSTEMROOT', 'LANG')}
-    env.update(CI_REPORT=str(report), PLAYWRIGHT_BROWSERS_PATH=str(ROOT / '.ci-browsers'), PYTHONPATH=str(ROOT / 'src'))
+    env.update(CI_REPORT=str(report), PLAYWRIGHT_BROWSERS_PATH=str(ROOT / '.ci-browsers'), PYTHONPATH=os.pathsep.join([str(ROOT / 'src'), str(ROOT)]))
     result = dict(mode=args.mode, system=platform.platform(), architecture=platform.machine(), stages=[], tools={})
     child = None
     spawning = False
@@ -109,6 +129,10 @@ def main():
             if args.mode == 'full':
                 # The chat page gate lives in the browser suite; `full` must run
                 # it, not leave it to a hand-typed command (AIHO-20 C7).
+                # Package specs live outside `frontend/`, so Node module
+                # resolution needs the shared dependency tree reachable from the
+                # repository root (AIHO-33 D3 moved page specs into packages).
+                link_node_modules()
                 run('browser-ui',['npx','--no-install','playwright','test'],ROOT/'frontend')
                 run('browser-version',['npx','--no-install','playwright','--version'],ROOT/'frontend')
                 run('chromium-version',['node','--input-type=module','-e',

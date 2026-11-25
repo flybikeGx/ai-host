@@ -1,5 +1,5 @@
 .page-nav{display:flex;gap:5px;margin:0 5px 24px;padding:4px;background:#e6eaf1;border-radius:9px}
-.page-nav button{display:flex;align-items:center;justify-content:center;gap:8px;flex:1;border-radius:6px;padding:8px 5px;color:#8490a4;font-size:12px}
+.page-nav button,.page-nav a.page-nav-link{display:flex;align-items:center;justify-content:center;gap:8px;flex:1;border-radius:6px;padding:8px 5px;color:#8490a4;font-size:12px;text-decoration:none}
 .page-nav button.active{background:#fff;color:#4a60a8;box-shadow:0 1px 4px #24365b0a}
 .agent-create-hint{font-size:10px;color:#9ca6b7;margin:-3px 11px 8px}
 .agent-create-plus{color:#8e9fbe;margin-left:auto;flex-shrink:0}

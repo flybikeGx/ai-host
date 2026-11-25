@@ -1,4 +1,4 @@
-.venv/
+.venv
 .runtime/
 .agent-base/
 .agent-base-*/
@@ -32,11 +32,20 @@ dist/
 *.db-shm
 *.log
 frontend/node_modules/
+node_modules
 frontend/test-results/
 frontend/playwright-report/
 frontend/dist/
+!examples/mcp-packages/*/frontend/dist/
+!examples/mcp-packages/*/frontend/dist/**
 
 # 本地工单
 /tickets/
+
+
+# AOCI agent host integration (machine-bound; do not commit)
+.codex/config.toml
+.codex/config.toml.backup.*
 .ci-reports/
 .ci-browsers/
+/.dsh/

@@ -1,6 +1,6 @@
 import React,{useCallback,useEffect,useRef,useState} from 'react';
 import {ArrowRight,ArrowUpRight,Check,ChevronDown,Eye,EyeOff,KeyRound,LoaderCircle,LogOut,ShieldCheck,User} from 'lucide-react';
-import {api,currentDomain,selectDomain} from './api';
+import {api,currentDomain,selectDomain} from '../../first_party/_shared/frontend/api.js';
 import './auth.css';
 
 const destinations=['/dashboard','/chat','/cron','/knowledge','/services','/workbench','/admin'];

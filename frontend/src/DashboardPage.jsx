@@ -1,6 +1,6 @@
 import React,{useCallback,useEffect,useState} from 'react';
 import {Activity,ArrowUpRight,Bot,CheckCircle2,ChevronRight,Clock3,Cpu,Database,HardDrive,Info,LoaderCircle,Menu,Pause,Play,RefreshCw,Server,TriangleAlert} from 'lucide-react';
-import {api} from './api';
+import {api} from '../../first_party/_shared/frontend/api.js';
 import './dashboard.css';
 
 const statusText={healthy:'健康',unhealthy:'健康异常',down:'未运行',disabled:'已停用',checking:'待检查',installing:'安装中',failed:'失败',ready:'可用',unavailable:'不可用',unknown:'未知',starting:'启动中',delayed:'循环延迟',stopped:'已停止',error:'循环错误',timed_out:'超时',interrupted:'已中断',succeeded:'已完成'};
