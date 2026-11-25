@@ -36,6 +36,8 @@ node_modules
 frontend/test-results/
 frontend/playwright-report/
 frontend/dist/
+!examples/mcp-packages/*/frontend/dist/
+!examples/mcp-packages/*/frontend/dist/**
 
 # 本地工单
 /tickets/
