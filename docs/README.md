@@ -17,6 +17,8 @@
 | 了解第一方 MCP 目录化迁移 | [迁移计划](FIRST_PARTY_MCP_REFACTOR.md) |
 | 管理正式知识与审批投稿 | [知识库](../first_party/knowledge/docs/Knowledge.md) |
 | 共享文件空间、大文件传输与配额 | [文件中转站](../first_party/file_hub/docs/FileHub.md) |
+| 发布与只读浏览平铺 Markdown 信息 | [信息台](../first_party/info_board/docs/README.md) |
+| 第三方沙箱 MCP 包接入示例 | [Echo Panel 示例](../examples/mcp-packages/echo_panel/README.md) |
 | 理解指标与未知值 | [仪表盘](Dashboard.md) |
 | 迁入企业内网 | [CodeAgent 迁移](CODEAGENT_MIGRATION.md) |
 | 同步 Git 与离线交接 | [Git 指南](GIT_GUIDE.md) |

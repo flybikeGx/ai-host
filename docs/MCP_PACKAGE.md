@@ -301,21 +301,23 @@ D1 只定义接口与状态；进程管理在 D2（知识库试点）实现，D3
 
 **为什么不再用一份 v3 `mcp-service` 清单**：v3 描述“共享服务部署”，缺少前端、包级启停、包目录与导入边界；本清单在其上补包层，字段命名（`service`/`runtime`/`health`/`operations`/`installation.steps`）尽量与 v3 保持一致，便于 D3 把 `service` 段交给同一套进程/健康实现。转换规则在 D2 评审时以实际代码为准。
 
-## 10. 命令与加载器（D2 知识库、D3 文件枢纽与卸载）
+## 10. 命令与加载器（D4 统一共享层与脚手架）
 
-D1 提供只读入口；D2 把知识库包接上真实启停；D3 把文件枢纽接上同一生命周期，并补上删除安装记录的 `uninstall`（数据保留）：
+D4 合并 AIHO-32（信息台）并统一共享层：全仓库只保留一套包发现/安装状态（`mcp_packages.py`）、一套统一运行时（`mcp_runtime.py`）、一套 Web 挂载与沙箱能力票据层（`mcp_web.py`）和一套前端 registry 生成器（`scripts/frontend_registry.py` → `frontend/src/packages.js`）。
 
 ```sh
-agent-base mcp packages            # 列出包清单、安装/启用状态和数据目录
+agent-base mcp new <id>            # 从 first_party/_template 创建新包并校验（支持 --title/--route/--target）
+agent-base mcp packages            # 列出第一方与已安装外部包的清单、安装/启用状态和数据目录
 agent-base mcp validate [path]     # 校验单个包或 first_party 根目录，只读
-agent-base mcp install <id>        # 写安装记录并启用；幂等
+agent-base mcp install <id|path>   # 写安装记录、执行 installation.steps 并启用（--no-enable 暂不启用）；支持第三方包目录路径
 agent-base mcp enable <id>         # 拉起服务、恢复导航/页面
 agent-base mcp disable <id>        # 停止服务、撤下导航/页面，保留数据
 agent-base mcp uninstall <id>      # 停止服务并删除安装记录；数据根保留，重新 install 恢复
-agent-base mcp list                # 端点清单 + packages 摘要（D3 起）
+agent-base mcp status <id>         # 查看单个包的安装与运行状态
+agent-base mcp list                # 端点清单（servers）+ packages 摘要
 ```
 
-`mcp install/enable/disable/uninstall` 通过 `src/agent_base/mcp_runtime.py` 调用包适配器：D3 有 `knowledge`（`KnowledgeService`）与 `file-hub`（`FileHubService`）两个适配器，没有适配器的包仍会写安装状态，导航与路由按状态门控。`agent-base knowledge start/stop/restart` 保留为同一生命周期的兼容别名。
+`src/agent_base/mcp_runtime.py` 统一驱动所有包：`knowledge`（`KnowledgeService`）与 `file-hub`（`FileHubService`）保留兼容适配器；`info-board`、脚手架新建包与第三方包（如 `examples/mcp-packages/echo_panel`）均走清单驱动的 `PackageRuntime`。`serve`/`worker` 统一调用 `ensure_enabled_packages(config)`；所有执行入口（v3/v2 Run、cron、网页对话、Admin）经 `ServiceResolver.attach()` 统一注入。`agent-base knowledge ...` 与 `agent-base filehub ...` 保留为同一生命周期的兼容别名。
 
 解析器/加载器位于 `src/agent_base/mcp_packages.py`：
 

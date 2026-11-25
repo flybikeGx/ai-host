@@ -135,14 +135,14 @@ first_party/
 6. 测试：停用/启用、重复安装、升级、数据保留、审计连续性、单包启用时其他包不可见、旧数据自动识别；
 7. 全量回归（Python + Playwright）。
 
-### D4：模板、第三方示例与收口
+### D4：合入信息台、统一共享层、模板/第三方示例与收口（已交付）
 
-1. `agent-base mcp new <id>` 脚手架：复制 `_template`、替换 id/title/route、生成 `mcp.yaml` 和空测试；
-2. `examples/first-party/hello/`（或 `_example/`）最小第三方包：一个工具 + 一个 `static-iframe` 页面，走同一清单和安装流程；
-3. 验证：安装后可调用、导航可进入、停用后入口消失、数据保留、能力票据隔离；
-4. 更新 `docs/README.md`、`docs/ARCHITECTURE.md`、`docs/ManagedServices.md`、`docs/Specifications.md`；
-5. 干净 checkout 从安装到运行走一遍；`python3 scripts/ci.py full` exit 0（见 §7 环境说明）；
-6. 交付 `in_review`，不合并 main、不部署。
+1. 合入 `agent/ds/aiho-32`（`first_party/info_board/`），将信息台测试移入 `first_party/info_board/tests/`，信息台前端复用 `first_party/_shared/frontend/api.js`；
+2. 统一共享层：移除 AIHO-32 临时重复的 `scripts/build_mcp_registry.py`、`frontend/src/mcp-registry.generated.js` 与 `tests/test_mcp_registry.py`，全仓库只保留 `mcp_packages.py` + `mcp_runtime.py` + `mcp_web.py` + `scripts/frontend_registry.py`（生成 `frontend/src/packages.js`）；`ServiceResolver.attach()` 成为全部执行入口的唯一注入点，`serve`/`worker` 统一调用 `ensure_enabled_packages`；
+3. 实现 `agent-base mcp new <id>` 脚手架与 `first_party/_template/tests/test_package.py`，并支持 `agent-base mcp install <id|path>` 安装外部包目录；
+4. 新增最小第三方示例包 `examples/mcp-packages/echo_panel/`（`mount: static-iframe`、`session: capability-token`、SQLite 持久化、独立静态前端），在 `mcp_web.py` 落地 `/apps/<id>` 宿主页、`/_mcp-ui/<id>/*` 严 CSP 静态托管与 `/api/mcp/ui/<id>/*` 能力票据代理；
+5. 更新 `docs/README.md`、`docs/ARCHITECTURE.md`、`docs/ManagedServices.md`、`docs/Specifications.md`、`docs/MCP_PACKAGE.md`；
+6. 干净 checkout 复跑与 `python3 scripts/ci.py full` exit 0，交付 `in_review`（不合并 main、不部署）。
 
 ## 4. URL、数据与契约兼容
 

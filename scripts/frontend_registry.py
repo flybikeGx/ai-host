@@ -36,6 +36,7 @@ ICONS = {
     "inbox": "Inbox",
     "info": "Info",
     "message-square": "MessageSquare",
+    "newspaper": "Newspaper",
     "server": "Server",
 }
 

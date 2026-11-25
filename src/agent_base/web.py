@@ -95,10 +95,6 @@ def create_app(config, *, background=True):
     schedules = Schedules(scheduler)
     from .dashboard import Dashboard
     dashboard = Dashboard(config, scheduler)
-    from first_party.knowledge.backend.service import KnowledgeService
-    knowledge_service = KnowledgeService(config)
-    from first_party.file_hub.backend.service import FileHubService
-    filehub_service = FileHubService(config)
     token = os.environ.get("AGENT_BASE_WEB_TOKEN")
 
     @asynccontextmanager
@@ -106,18 +102,8 @@ def create_app(config, *, background=True):
         thread = threading.Thread(target=scheduler.run, name="agent-scheduler", daemon=True)
         dashboard.scheduler_thread = thread if background else None
         if background:
-            try:
-                if knowledge_service.package_enabled:
-                    await asyncio.to_thread(knowledge_service.ensure)
-            except ValueError:
-                import logging
-                logging.exception('Knowledge MCP unavailable; management UI remains accessible')
-            if filehub_service.enabled and filehub_service.package_enabled:
-                try:
-                    await asyncio.to_thread(filehub_service.ensure)
-                except ValueError:
-                    import logging
-                    logging.exception('File Hub MCP unavailable; management UI remains accessible')
+            from .mcp_runtime import ensure_enabled_packages
+            await asyncio.to_thread(ensure_enabled_packages, config)
             thread.start()
             dashboard.start()
         yield

@@ -99,18 +99,26 @@ def main():
     service_bind.add_argument("--repo-source", help="repo:<repo_id> 来源映射")
     service_bind.add_argument("--contract")
     service_commands.add_parser("bindings")
-    mcp = commands.add_parser("mcp", help="MCP 发现与第一方 MCP 包清单")
+    mcp = commands.add_parser("mcp", help="MCP 发现与第一方/扩展 MCP 包管理")
     mcp_commands = mcp.add_subparsers(dest="mcp_action", required=True)
     mcp_commands.add_parser("list")
     mcp_config = mcp_commands.add_parser("config")
     mcp_config.add_argument("--agent", default="opencode", choices=["dsh", "opencode", "claude-code"])
-    mcp_commands.add_parser("packages", help="列出 first_party 包清单、安装/启用状态与未加载占位目录")
-    for name, help_text in (("install", "安装并启用一个第一方 MCP 包"),
-                            ("enable", "启用已安装的包：拉起服务、恢复导航/页面"),
+    mcp_commands.add_parser("packages", help="列出 MCP 包清单、安装/启用状态与未加载占位目录")
+    mcp_install = mcp_commands.add_parser("install", help="安装并启用一个第一方或第三方 MCP 包（id 或包路径）")
+    mcp_install.add_argument("package_id", help="包 id（first_party 内）或包含 mcp.yaml 的目录路径")
+    mcp_install.add_argument("--no-enable", action="store_true", help="只写安装记录并执行安装步骤，暂不启用服务")
+    for name, help_text in (("enable", "启用已安装的包：拉起服务、恢复导航/页面"),
                             ("disable", "停用包：停止服务、撤下导航/页面，保留数据"),
-                            ("uninstall", "卸载包：停止服务并标记未安装，数据保留（可重新 install 恢复）")):
+                            ("uninstall", "卸载包：停止服务并标记未安装，数据保留（可重新 install 恢复）"),
+                            ("status", "查看包安装状态与服务运行状态")):
         lifecycle = mcp_commands.add_parser(name, help=help_text)
         lifecycle.add_argument("package_id")
+    mcp_new = mcp_commands.add_parser("new", help="基于 first_party/_template 创建新的 MCP 包骨架")
+    mcp_new.add_argument("package_id", help="新包 id（小写字母/数字/连字符）")
+    mcp_new.add_argument("--title", help="导航与 CLI 显示名")
+    mcp_new.add_argument("--route", help="前端页面路由（默认 /<id>）")
+    mcp_new.add_argument("--target", help="目标父目录（默认仓库 first_party）")
     mcp_validate = mcp_commands.add_parser("validate", help="校验一个包或 first_party 根目录的清单（只读）")
     mcp_validate.add_argument("path", nargs="?", help="包目录、mcp.yaml 或 first_party 根目录；缺省为仓库 first_party")
     register_external = service_commands.add_parser("register-external")
@@ -178,6 +186,20 @@ def main():
             return
         if args.action == "mcp" and args.mcp_action == "validate":
             validate_packages(args.path)
+            return
+        if args.action == "mcp" and args.mcp_action == "new":
+            from .mcp_packages import scaffold_package
+            created = scaffold_package(
+                args.package_id,
+                title=args.title,
+                route=args.route,
+                target=Path(args.target) if args.target else None,
+            )
+            emit({"ok": True, "id": created.id, "root": str(created.root),
+                  "manifest": str(created.manifest_path), "route": created.route,
+                  "next_steps": ["python3 scripts/frontend_registry.py",
+                                 f"agent-base mcp validate {created.root}",
+                                 f"agent-base mcp install {created.id}"]})
             return
         config = Config.load(args.config)
         if args.action == 'open':
@@ -300,20 +322,8 @@ def main():
             from .scheduler import Scheduler
             scheduler = Scheduler(config)
             if args.action == "worker":
-                from first_party.knowledge.backend.service import KnowledgeService
-                try:
-                    KnowledgeService(config).ensure()
-                except ValueError:
-                    import logging
-                    logging.exception('Knowledge MCP unavailable')
-                from first_party.file_hub.backend.service import FileHubService
-                filehub_service = FileHubService(config)
-                if filehub_service.enabled and filehub_service.package_enabled:
-                    try:
-                        filehub_service.ensure()
-                    except ValueError:
-                        import logging
-                        logging.exception('File Hub MCP unavailable')
+                from .mcp_runtime import ensure_enabled_packages
+                ensure_enabled_packages(config)
                 if args.once:
                     emit(scheduler.tick())
                 else:
@@ -441,22 +451,36 @@ def main():
             return
         if args.action == "mcp":
             if args.mcp_action == "packages":
-                from .mcp_packages import PackageRegistry
-                emit(PackageRegistry(PROJECT / "first_party", config.data / "mcp").summary())
+                from .mcp_packages import default_registry
+                emit(default_registry(config.data).summary())
                 return
-            if args.mcp_action in {"install", "enable", "disable", "uninstall"}:
-                from .mcp_packages import PackageError, default_registry
-                from .mcp_runtime import activate
+            if args.mcp_action in {"install", "enable", "disable", "uninstall", "status"}:
+                from .mcp_packages import PackageError, default_registry, load_package
+                from .mcp_runtime import activate, adapter, install_package
                 registry = default_registry(config.data)
                 package = registry.packages.get(args.package_id)
+                external_root = None
+                if package is None and args.mcp_action == "install":
+                    candidate = Path(args.package_id)
+                    if candidate.exists():
+                        try:
+                            package = load_package(candidate)
+                        except PackageError as error:
+                            emit({"ok": False, "error": str(error)})
+                            raise SystemExit(1) from None
+                        external_root = package.root
                 if package is None:
                     emit({"ok": False, "error": f"未知包：{args.package_id}",
                           "packages": sorted(registry.packages)})
                     return
                 try:
-                    if args.mcp_action == "install":
-                        registry.installations.install(package)
-                    if args.mcp_action == "uninstall":
+                    if args.mcp_action == "status":
+                        service = adapter(config, package).status()
+                    elif args.mcp_action == "install":
+                        service = install_package(config, package,
+                                                  enabled=not getattr(args, "no_enable", False),
+                                                  external_root=external_root)
+                    elif args.mcp_action == "uninstall":
                         # Stop the service and hide the page, then forget the
                         # installation record. Data roots stay untouched so a
                         # later ``mcp install`` restores the same spaces/files.
@@ -467,7 +491,9 @@ def main():
                 except PackageError as error:
                     emit({"ok": False, "error": str(error)})
                     return
-                emit({"ok": service.get("state") != "error", "package": registry.status(package),
+                refreshed = default_registry(config.data)
+                pkg_status = refreshed.status(refreshed.packages.get(package.id, package))
+                emit({"ok": service.get("state") != "error", "package": pkg_status,
                       "service": service})
                 return
             from .mcp_discovery import MCPDiscovery

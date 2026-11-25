@@ -19,4 +19,4 @@ first_party/
 - 每个包根目录一个 `mcp.yaml`；以下划线开头的目录不会被 `agent-base mcp packages` 发现。
 - 迁移使用 `git mv` 保留历史，遵循 [MCP_PACKAGE.md](../docs/MCP_PACKAGE.md) 的安装/停用/数据边界。
 
-D1 落地了骨架、模板和清单解析器；D2 把知识库迁入 `knowledge/`；D3 把文件中转站迁入 `file_hub/`，`mcp list/install/enable/disable` 与导航/页面门控对两个包生效。下一个包（信息台 `info_board/`）按同一规范由 AIHO-32 新增。
+D1 落地了骨架、模板和清单解析器；D2 把知识库迁入 `knowledge/`；D3 把文件中转站迁入 `file_hub/`；D4 合入了信息台 `info_board/`，统一共享运行时/前端 registry，提供 `agent-base mcp new <id>` 脚手架与第三方 `static-iframe` 示例包（`examples/mcp-packages/echo_panel/`）。

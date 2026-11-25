@@ -12,6 +12,7 @@ import hashlib
 import json
 import os
 import re
+import shutil
 import time
 from dataclasses import dataclass
 from pathlib import Path
@@ -132,6 +133,14 @@ class McpPackage:
         navigation = frontend["navigation"]
         return {"id": self.id, "route": frontend["route"], "label": navigation["label"],
                 "icon": navigation["icon"], "order": navigation["order"]}
+
+    def static_navigation(self) -> dict | None:
+        frontend = self.frontend
+        if not frontend or frontend["mount"] != "static-iframe":
+            return None
+        navigation = frontend["navigation"]
+        return {"id": self.id, "route": frontend["route"], "label": navigation["label"],
+                "icon": navigation["icon"], "order": navigation["order"], "mount": "static-iframe"}
 
 
 @dataclass(frozen=True)
@@ -540,16 +549,17 @@ class Installations:
         os.replace(temporary, self.file)
 
     def set(self, package: McpPackage, *, installed: bool | None = None, enabled: bool | None = None,
-            source: str = "manual") -> Installation:
+            source: str = "manual", package_root: Path | None = None) -> Installation:
         from .repositories import installation_lock
         with installation_lock(self.lock, 30):
             state = self.read()
+            existing = state["packages"].get(package.id) or {}
             current = self.effective(package)
             target_installed = current.installed if installed is None else installed
             target_enabled = current.enabled if enabled is None else enabled
             if target_enabled and not target_installed:
                 raise PackageError("未安装的包不能启用")
-            state["packages"][package.id] = {
+            entry = {
                 "installed": target_installed,
                 "enabled": target_enabled,
                 "version": package.version,
@@ -557,12 +567,18 @@ class Installations:
                 "source": source,
                 "updated_at": int(time.time()),
             }
+            resolved_root = str(Path(package_root).resolve()) if package_root is not None else existing.get("package_root")
+            if target_installed and resolved_root:
+                entry["package_root"] = resolved_root
+            state["packages"][package.id] = entry
             state["revision"] = int(state.get("revision", 0)) + 1
             self._write(state)
         return self.effective(package)
 
-    def install(self, package: McpPackage, source: str = "manual") -> Installation:
-        return self.set(package, installed=True, enabled=True, source=source)
+    def install(self, package: McpPackage, source: str = "manual", *,
+                enabled: bool = True, package_root: Path | None = None) -> Installation:
+        return self.set(package, installed=True, enabled=enabled, source=source,
+                        package_root=package_root)
 
     def enable(self, package: McpPackage) -> Installation:
         if not self.effective(package).installed:
@@ -585,6 +601,31 @@ class PackageRegistry:
         self.root = Path(root)
         self.packages = discover(self.root)
         self.installations = Installations(state_root) if state_root is not None else None
+        if self.installations is not None:
+            self._load_external_packages()
+
+    def _load_external_packages(self) -> None:
+        routes = {pkg.route: pkg.id for pkg in self.packages.values() if pkg.route}
+        for pkg_id, record in sorted(self.installations.read()["packages"].items()):
+            if not isinstance(record, dict) or not record.get("installed"):
+                continue
+            ext_root = record.get("package_root")
+            if not ext_root or pkg_id in self.packages:
+                continue
+            path = Path(ext_root)
+            if not (path / MANIFEST_NAME).is_file():
+                continue
+            try:
+                package = load_package(path)
+            except PackageError:
+                continue
+            if package.id != pkg_id or package.id in self.packages:
+                continue
+            if package.route and package.route in routes:
+                continue
+            if package.route:
+                routes[package.route] = package.id
+            self.packages[package.id] = package
 
     def installation(self, package: McpPackage) -> Installation:
         if self.installations is not None:
@@ -610,6 +651,11 @@ class PackageRegistry:
     def navigation(self) -> list[dict]:
         items = [item for package in self.enabled_packages()
                  if (item := package.navigation()) is not None]
+        return sorted(items, key=lambda item: (item["order"], item["id"]))
+
+    def static_navigation(self) -> list[dict]:
+        items = [item for package in self.enabled_packages()
+                 if (item := package.static_navigation()) is not None]
         return sorted(items, key=lambda item: (item["order"], item["id"]))
 
     def frontend_modules(self) -> list[dict]:
@@ -645,3 +691,58 @@ def default_registry(data_root: Path) -> PackageRegistry:
     """
     from .config import PROJECT
     return PackageRegistry(PROJECT / MANAGED_ROOT, Path(data_root) / "mcp")
+
+
+def scaffold_package(package_id: str, *, title: str | None = None, route: str | None = None,
+                     target: Path | None = None, template_root: Path | None = None) -> McpPackage:
+    """Create a new package directory from ``first_party/_template`` and validate it."""
+    from .config import PROJECT
+
+    _text(package_id, "id", PACKAGE_ID, maximum=64)
+    title = _text(title or package_id, "title", maximum=64)
+    route = _text(route or f"/{package_id}", "frontend.route", ROUTE, maximum=96)
+    first = "/" + route.strip("/").split("/", 1)[0]
+    if first in RESERVED_ROUTES or route.startswith(RESERVED_PREFIXES):
+        raise PackageError(f"frontend.route 占用了平台保留路由：{route}")
+
+    dir_name = package_id.replace("-", "_")
+    parent = Path(target) if target is not None else PROJECT / MANAGED_ROOT
+    destination = parent / dir_name
+    if destination.exists():
+        raise PackageError(f"目标包目录已存在：{destination}")
+
+    source = Path(template_root) if template_root is not None else PROJECT / MANAGED_ROOT / "_template"
+    if not (source / MANIFEST_NAME).is_file():
+        raise PackageError(f"缺少模板目录或清单：{source}")
+
+    scope_prefix = re.sub(r"[^a-z0-9]", "", package_id)
+    component = "".join(part.capitalize() for part in re.split(r"[-_]", package_id)) + "Page"
+    replacements = [
+        ("example-package", package_id),
+        ("example_package", dir_name),
+        ("/example", route),
+        ("example.read", f"{scope_prefix}.read"),
+        ("示例 MCP 包", title),
+        ("示例包", title),
+        ("ExamplePage", component),
+    ]
+
+    parent.mkdir(parents=True, exist_ok=True)
+    shutil.copytree(source, destination)
+    try:
+        for file in destination.rglob("*"):
+            if not file.is_file():
+                continue
+            try:
+                content = file.read_text(encoding="utf-8")
+            except UnicodeDecodeError:
+                continue
+            updated = content
+            for old, new in replacements:
+                updated = updated.replace(old, new)
+            if updated != content:
+                file.write_text(updated, encoding="utf-8")
+        return load_package(destination)
+    except Exception:
+        shutil.rmtree(destination, ignore_errors=True)
+        raise

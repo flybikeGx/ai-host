@@ -13,7 +13,7 @@ Agent Base 把 Git 仓库变为可安装、可对话、可调度的 Agent。Pyth
 | 网页对话 | 独立工作区与 session，每条消息一轮 |
 | Work / 计划 | 持久触发定义，经队列生成 Run |
 | 共享服务部署 | 独立于 Agent 版本，安装、发布和绑定分开 |
-| 第一方 MCP 包 | `first_party/<id>/` 内的后端、MCP、前端、测试和 `mcp.yaml`；安装、启用、授权分开 |
+| 第一方 / 扩展 MCP 包 | `first_party/<id>/`（知识库、文件中转站、信息台）与第三方包（如 `examples/mcp-packages/echo_panel`）统一经 `mcp.yaml`、`mcp_packages.py`、`mcp_runtime.py`、`mcp_web.py` 与 `frontend_registry.py` 管理；安装、启用、授权分开 |
 | 知识 namespace | 业务项目范围，独立于 Repo 与安装版本 |
 | 治理控制面 | 账号、域、RBAC、审计及独立服务注册/调用入口 |
 

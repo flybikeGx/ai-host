@@ -59,7 +59,7 @@ function App({session,onLogout,identity,notice,clearNotice,token,connect,autoCon
   const [targets,setTargets]=useState([]),[defaults,setDefaults]=useState({model:'',effort:'high'}),[chats,setChats]=useState([]);
   const [selected,setSelected]=useState(()=>location.pathname==='/chat'?location.hash.slice(1)||null:null),[targetId,setTargetId]=useState(null);
   const [view,setView]=useState(routeView),[agentFilter,setAgentFilter]=useState('all'),[connectionRevision,setConnectionRevision]=useState(0);
-  const [packageNav,setPackageNav]=useState([]);
+  const [packageNav,setPackageNav]=useState([]),[staticNav,setStaticNav]=useState([]);
   const [snapshot,setSnapshot]=useState(null),[loading,setLoading]=useState(false),[sending,setSending]=useState(false),[error,setError]=useState('');
   const [showToken,setShowToken]=useState(false),[tokenDraft,setTokenDraft]=useState('');
   const [showSettings,setShowSettings]=useState(false),[mobileNav,setMobileNav]=useState(false),[archived,setArchived]=useState(false),[search,setSearch]=useState('');
@@ -82,7 +82,7 @@ function App({session,onLogout,identity,notice,clearNotice,token,connect,autoCon
   const startCooldown=ms=>{setCooldownUntil(Date.now()+ms);setClock(Date.now());};
 
   // Enabled package manifests are the only source of sidebar entries and page modules.
-  useEffect(()=>{api('mcp/packages').then(data=>setPackageNav(data.navigation||[])).catch(()=>{});},[]);
+  useEffect(()=>{api('mcp/packages').then(data=>{setPackageNav(data.navigation||[]);setStaticNav(data.static_navigation||[]);}).catch(()=>{});},[]);
   const reload=useCallback(async()=>{
     const catalogRequest=canAgentRead?api('chat/targets',{token}):Promise.resolve({targets:[],defaults:{model:'',effort:'high'}});
     const listRequest=canRead?api('conversations?archived='+archived+scopeQuery,{token}):Promise.resolve([]);
@@ -175,7 +175,7 @@ function App({session,onLogout,identity,notice,clearNotice,token,connect,autoCon
   useEffect(()=>{const element=textarea.current;if(element){element.style.height='auto';element.style.height=Math.min(element.scrollHeight,190)+'px';}},[draft]);
   useEffect(()=>{if(autoScroll.current&&viewport.current)viewport.current.scrollTop=viewport.current.scrollHeight;},[snapshot,loading]);
   const choose=(id,target)=>{if(!canRead)return;if(!dispatchEvent(new Event('app:navigate',{cancelable:true})))return;if(target)setTargetId(target);setView('chat');setSelected(id);setError('');setMobileNav(false);setShowSettings(false);history.replaceState(null,'','/chat'+(id?'#'+id:''));};
-  const navigate=page=>{if(!dispatchEvent(new Event('app:navigate',{cancelable:true})))return;setView(page);setMobileNav(false);history.pushState(null,'',page==='chat'?'/chat'+(selected?'#'+selected:''):'/'+page);};
+  const navigate=(page,route)=>{if(!dispatchEvent(new Event('app:navigate',{cancelable:true})))return;setView(page);setMobileNav(false);const dest=route||(page==='chat'?'/chat'+(selected?'#'+selected:''):'/'+page);history.pushState(null,'',dest);};
   const startChat=agent=>{if(!canAgentRun)return;choose(null,agent.id);setSnapshot(null);setDraft(sessionStorage.getItem('agent-draft:new:'+agent.id)||'');setModel(defaults.model);setEffort(defaults.effort||'high');setError('');setTimeout(()=>textarea.current?.focus(),0);};
   const openAgents=()=>{if(!canAgentRun)return;if(innerWidth<=720)setMobileNav(true);else agentList.current?.querySelector('button')?.focus();};
   useEffect(()=>{const shortcut=e=>{if((e.metaKey||e.ctrlKey)&&e.key.toLowerCase()==='k'){e.preventDefault();openAgents();}};addEventListener('keydown',shortcut);return()=>removeEventListener('keydown',shortcut);},[]);
@@ -231,7 +231,7 @@ function App({session,onLogout,identity,notice,clearNotice,token,connect,autoCon
     {mobileNav&&<div className="nav-overlay" onClick={()=>setMobileNav(false)}/>}
     <aside className={'sidebar '+(mobileNav?'mobile-open':'')}>
       <div className="brand"><button className="brand-home" aria-label="返回主页" onClick={()=>navigate(canManage?'dashboard':'chat')}><div className="brand-mark"><span/></div><div>Agent Base<small>YOUR LOCAL AGENT WORKSPACE</small></div></button><button className="icon-button mobile-only" aria-label="关闭侧栏" onClick={()=>setMobileNav(false)}><X size={18}/></button></div>
-      <nav className="page-nav" aria-label="页面导航">{canManage&&<><button className={view==='dashboard'?'active':''} onClick={()=>navigate('dashboard')}><Gauge size={15}/>仪表盘</button><button className={view==='services'?'active':''} onClick={()=>navigate('services')}><Server size={15}/>共享服务</button></>}{packageNav.map(item=>{const Icon=icons[item.icon]||fallbackIcon;return <button key={item.id} className={view===item.id?'active':''} onClick={()=>navigate(item.id,item.route)}><Icon size={15}/>{item.label}</button>})}<button className={view==='chat'?'active':''} onClick={()=>navigate('chat')}><MessageSquare size={15}/>对话</button>{canManage&&<button className={view==='cron'?'active':''} onClick={()=>navigate('cron')}><Clock3 size={15}/>定时任务</button>}{canAdmin&&<button className={view==='admin'?'active':''} onClick={()=>navigate('admin')}><ShieldCheck size={15}/>权限治理</button>}</nav>
+      <nav className="page-nav" aria-label="页面导航">{canManage&&<><button className={view==='dashboard'?'active':''} onClick={()=>navigate('dashboard')}><Gauge size={15}/>仪表盘</button><button className={view==='services'?'active':''} onClick={()=>navigate('services')}><Server size={15}/>共享服务</button></>}{packageNav.map(item=>{const Icon=icons[item.icon]||fallbackIcon;return <button key={item.id} className={view===item.id?'active':''} onClick={()=>navigate(item.id,item.route)}><Icon size={15}/>{item.label}</button>})}{staticNav.map(item=>{const Icon=icons[item.icon]||fallbackIcon;return <a key={item.id} className="page-nav-link" href={item.route}><Icon size={15}/>{item.label}</a>})}<button className={view==='chat'?'active':''} onClick={()=>navigate('chat')}><MessageSquare size={15}/>对话</button>{canManage&&<button className={view==='cron'?'active':''} onClick={()=>navigate('cron')}><Clock3 size={15}/>定时任务</button>}{canAdmin&&<button className={view==='admin'?'active':''} onClick={()=>navigate('admin')}><ShieldCheck size={15}/>权限治理</button>}</nav>
       {canAgentRun&&<><div className="section-label">AGENTS <span>{targets.length}</span><button aria-label="刷新 Agent 列表" onClick={()=>reload().catch(reportError)}><RefreshCw size={12}/></button></div>
       <p className="agent-create-hint">选择 Agent，发起新对话</p>
       <nav ref={agentList} className="agent-list" aria-label="Agent 列表">{targets.map(agent=><button key={agent.id} aria-label={`与 ${agent.name} 新建对话`} title={`与 ${agent.name} 新建对话`} disabled={!agent.available} className={'agent-item '+(targetId===agent.id&&view==='chat'?'selected':'')} onClick={()=>startChat(agent)}><span className={'agent-avatar '+(agent.kind==='admin'?'admin':'')}>{agent.kind==='admin'?<ShieldCheck size={17}/>:<Bot size={17}/>}</span><span className="agent-item-text">{agent.name}<small>{agent.kind==='admin'?'管理与调度':agent.available?'仓库 Agent':'服务已停用'}</small></span><Plus className="agent-create-plus" size={14}/></button>)}</nav></>}

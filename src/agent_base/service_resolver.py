@@ -157,8 +157,16 @@ class ServiceResolver:
                          encoding="utf-8")
         if workspace is not None:
             self._write_catalog(workspace, catalog_rows, file_hub["catalog"])
-        return ("本次基座资源说明授权以下共享服务，通过服务别名调用；权限以这里列出的工具和数据范围为准。\n"
-                + "\n".join(notes) + "\n") if notes else ""
+        # Manifest-driven first-party/extension packages (e.g. info-board) mount
+        # through the same unified resolver so runs, cron, web chat and Admin
+        # share one path without per-entry side calls.
+        from .mcp_runtime import attach_packages
+        principal = actor or ("repo:" + installation["repo_id"] if installation else "agent")
+        package_note = attach_packages(self.config, patch=patch, env=env, actor=principal,
+                                       workspace=workspace, deadline=deadline)
+        shared_note = ("本次基座资源说明授权以下共享服务，通过服务别名调用；权限以这里列出的工具和数据范围为准。\n"
+                       + "\n".join(notes) + "\n") if notes else ""
+        return shared_note + package_note
 
     @staticmethod
     def _write_catalog(workspace, catalog_rows, file_hub_catalog):

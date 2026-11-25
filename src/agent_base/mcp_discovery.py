@@ -48,12 +48,13 @@ class MCPDiscovery:
 
     # -- inventory ------------------------------------------------------------
     def inventory(self) -> dict:
+        from .mcp_packages import default_registry
+        from .mcp_runtime import package_discovery_servers
         servers = [*self._repo_servers(), *self._deployment_servers(), *self._legacy_knowledge(),
-                   *self._file_hub()]
+                   *self._file_hub(), *package_discovery_servers(self.config)]
         # Package installation state is part of discovery output: a stopped or
         # not-installed package never appears in ``servers``, and this section
         # exposes why (``installed``/``enabled``) without a second command.
-        from .mcp_packages import default_registry
         packages = default_registry(self.config.data).summary()
         return {"servers": servers, "count": len(servers), "packages": packages,
                 "generated_at": time.time()}
