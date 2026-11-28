@@ -1,162 +1,88 @@
-"""治理层：企业内网账号（OSS 统一登录）验证后端（I-4）端到端验证。
+"""治理层：企业内网账号（OIDC 统一登录）身份映射与首次自动建号（I-4）验证。
 
-覆盖：OSS token → 工号回查 → 首次自动建号（低权 viewer）→ 签发 JWT → RBAC 按工号赋权；
-密码只在模拟 OSS 侧校验，平台不经手密码。
+覆盖：OIDC 身份（工号/部门/区域）→ 首次自动建号（低权 viewer）→ 二次登录复用
+同一工号 → 签发 JWT → 审计；密码只经 OIDC 授权服务端校验，平台不经手密码。
 """
 from __future__ import annotations
 
 import json
-import socket
 import sys
-import threading
-import time
 from pathlib import Path
 
-import httpx
 import pytest
-import uvicorn
-from fastapi.testclient import TestClient
 
 from agent_base.config import Config
-from agent_base.mocks.oss import create_app as oss_app
+from agent_base.governance.service import Governance
 
 FAKE = Path(__file__).parent / "fixtures" / "fake_dsh.py"
 
 
-def _serve(app):
-    """在自由端口起一个 uvicorn 线程，返回 (port, stop)。"""
-    sock = socket.socket()
-    sock.bind(("127.0.0.1", 0))
-    port = sock.getsockname()[1]
-    sock.close()
-    server = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=port, log_level="error"))
-    thread = threading.Thread(target=server.run, daemon=True)
-    thread.start()
-    for _ in range(200):
-        if server.started:
-            break
-        time.sleep(0.05)
-    assert server.started
-
-    def stop():
-        server.should_exit = True
-        thread.join(timeout=5)
-
-    return port, stop
-
-
-def _oss_config(tmp_path: Path, endpoint: str) -> Config:
+def _oss_config(tmp_path, fragment: str) -> Config:
     file = tmp_path / "config.toml"
     file.write_text('[storage]\nroot="data"\n[queue]\nmax_concurrent=2\n[runtime]\nengine="dsh"\ncommand='
                     + json.dumps([sys.executable, str(FAKE)])
-                    + '\nmodel="fixture-model"\neffort="high"\ntimeout_seconds=15\n'
-                    + f'[oss]\nendpoint={json.dumps(endpoint)}\n')
+                    + '\nmodel="fixture-model"\n[oss]\n' + fragment, encoding="utf-8")
     return Config.load(file)
 
 
-def _oss_token(port: int, account: str, password: str) -> str:
-    resp = httpx.post(f"http://127.0.0.1:{port}/auth/login",
-                      json={"account": account, "password": password}, timeout=5)
-    assert resp.status_code == 200, resp.text
-    return resp.json()["token"]
+def test_identity_first_time_auto_provision(config):
+    """首次 OIDC 身份自动建号：低权 viewer（域内），显示名取部门。"""
+    gov = Governance(config)
+    session = gov.login_with_identity({"w3account": "w000001",
+                                       "department": "平台部/基础设施", "region": "y"})
+    user = session["user"]
+    assert user["huawei_w3account"] == "w000001"
+    assert user["display_name"] == "平台部/基础设施"
+    assert user["home_domain_id"]
+    roles = gov.store.list_user_roles(user["id"])
+    assert any(role["role_name"] == "viewer" for role in roles)
+    # 域内只读：无用户/角色管理权限
+    assert "user.manage" not in gov.effective_permissions(user["id"], user["home_domain_id"])
+    assert "agent.read" in gov.effective_permissions(user["id"], user["home_domain_id"])
 
 
-def test_oss_login_first_time_auto_provision(tmp_path):
-    port, stop = _serve(oss_app())
-    try:
-        config = _oss_config(tmp_path, f"http://127.0.0.1:{port}")
-        from agent_base.web import create_app
-        with TestClient(create_app(config, background=False)) as client:
-            token = _oss_token(port, "w000001", "demo-pass-1")
-            resp = client.post("/api/v1/auth/oss", json={"token": token})
-            assert resp.status_code == 200, resp.text
-            session = resp.json()
-            assert session["user"]["huawei_w3account"] == "w000001"
-            jwt = session["token"]
-            home = session["user"]["home_domain_id"]
-
-            # 首次自动建号 = 低权 viewer（域内）：只读可用，管理接口被拒
-            me = client.get("/api/v1/me", headers={"Authorization": "Bearer " + jwt}).json()
-            assert any(r["role_name"] == "viewer" for r in me["roles"])
-            assert home in {d["domain_id"] for d in me["domains"]}
-
-            h = {"Authorization": "Bearer " + jwt, "x-domain-id": home}
-            assert client.get("/api/v1/registry/services", headers=h).status_code == 200
-            assert client.get("/api/v1/users", headers=h).status_code == 403
-
-            # 二次登录（新 token）复用同一工号，不重复建号
-            token2 = _oss_token(port, "w000001", "demo-pass-1")
-            again = client.post("/api/v1/auth/oss", json={"token": token2}).json()
-            assert again["user"]["id"] == session["user"]["id"]
-    finally:
-        stop()
+def test_identity_second_login_reuses_account(config):
+    """同一工号二次登录复用已有账号，不重复建号。"""
+    gov = Governance(config)
+    first = gov.login_with_identity({"w3account": "w000002",
+                                     "department": "研发部/Agent 平台", "region": "g"})
+    second = gov.login_with_identity({"w3account": "w000002",
+                                      "department": "研发部/Agent 平台", "region": "g"})
+    assert second["user"]["id"] == first["user"]["id"]
+    assert gov.store.get_user_by_w3account("w000002")["id"] == first["user"]["id"]
 
 
-def test_oss_login_invalid_token(tmp_path):
-    port, stop = _serve(oss_app())
-    try:
-        config = _oss_config(tmp_path, f"http://127.0.0.1:{port}")
-        from agent_base.web import create_app
-        with TestClient(create_app(config, background=False)) as client:
-            resp = client.post("/api/v1/auth/oss", json={"token": "bogus-token"})
-            assert resp.status_code == 401
-    finally:
-        stop()
+def test_identity_login_audits_oidc(config):
+    """OIDC 身份登录写入 auth.oidc_login 审计。"""
+    gov = Governance(config)
+    session = gov.login_with_identity({"w3account": "w000003",
+                                       "department": "安全部/合规", "region": "b"})
+    audit = [item for item in gov.store.list_audit(user_id=session["user"]["id"])
+             if item["action"] == "auth.oidc_login"]
+    assert audit and audit[0]["detail"]["w3account"] == "w000003"
 
 
-def test_oss_login_rejected_at_oss_side(tmp_path):
-    port, stop = _serve(oss_app())
-    try:
-        # 错误密码在 OSS 侧即被拒，拿不到 token
-        resp = httpx.post(f"http://127.0.0.1:{port}/auth/login",
-                          json={"account": "w000001", "password": "wrong"}, timeout=5)
-        assert resp.status_code == 401
-    finally:
-        stop()
+def test_config_parses_oss_oidc_fields(tmp_path):
+    """[oss] 现在只描述 OIDC 授权服务端（endpoint/client_id/client_secret/redirect_uri）。"""
+    config = _oss_config(tmp_path, 'endpoint="https://idaas.example.com/"\n'
+                                   'client_id="agent-base"\nclient_secret="secret"\n'
+                                   'redirect_uri="https://agentbase.example.com/api/auth/oss/browser/callback"\n')
+    assert config.oss == {"endpoint": "https://idaas.example.com",
+                          "client_id": "agent-base",
+                          "client_secret": "secret",
+                          "redirect_uri": "https://agentbase.example.com/api/auth/oss/browser/callback"}
 
 
-def test_oss_login_unconfigured(config):
-    """未配置 oss.endpoint 时，OSS 登录后端显式报「未配置」。"""
-    from agent_base.web import create_app
-    with TestClient(create_app(config, background=False)) as client:
-        resp = client.post("/api/v1/auth/oss", json={"token": "whatever"})
-        assert resp.status_code == 401
-        assert "未配置" in resp.json()["detail"]
+def test_config_oss_minimal_defaults(tmp_path):
+    config = _oss_config(tmp_path, 'endpoint="http://oss.example.com"\n')
+    assert config.oss == {"endpoint": "http://oss.example.com"}
 
 
-def test_oss_custom_get_user_detail_path():
-    """回查路径可配置：真实华为内网用 /codeAgentPro/auth/internal/getUserDetail。"""
-    from agent_base.governance.oss import OssAuth
-
-    seen = {}
-
-    def handler(request):
-        seen["url"] = str(request.url)
-        seen["token"] = request.headers.get("X-Auth-Token")
-        return httpx.Response(200, json={"data": {"w3account": "w000001",
-                                                  "departmentPath": "平台部/基础设施", "region": "y"}})
-
-    auth = OssAuth("http://oss.example.com",
-                   get_user_detail_path="/codeAgentPro/auth/internal/getUserDetail",
-                   http_transport=httpx.MockTransport(handler))
-    identity = auth.verify("tok-123")
-    assert identity["w3account"] == "w000001"
-    assert seen["url"] == "http://oss.example.com/codeAgentPro/auth/internal/getUserDetail"
-    assert seen["token"] == "tok-123"
-
-
-def test_config_parses_oss_path_and_web_hosts(tmp_path):
-    file = tmp_path / "config.toml"
-    file.write_text('[storage]\nroot="data"\n[queue]\nmax_concurrent=2\n[runtime]\nengine="dsh"\ncommand='
-                    + json.dumps([sys.executable, str(FAKE)])
-                    + '\nmodel="fixture-model"\neffort="high"\ntimeout_seconds=15\n'
-                    + '[oss]\nendpoint="http://oss.example.com"\n'
-                    + 'get_user_detail_path="/codeAgentPro/auth/internal/getUserDetail"\n'
-                    + '[web]\nallowed_hosts=["agentbase.internal.example.com"]\nhost="0.0.0.0"\n'
-                    + 'forwarded_allow_ips="10.0.0.10"\n')
-    config = Config.load(file)
-    assert config.oss == {"endpoint": "http://oss.example.com",
-                          "get_user_detail_path": "/codeAgentPro/auth/internal/getUserDetail"}
-    assert config.web["allowed_hosts"] == ["agentbase.internal.example.com"]
-    assert config.web["host"] == "0.0.0.0"
-    assert config.web["forwarded_allow_ips"] == "10.0.0.10"
+@pytest.mark.parametrize("field", [
+    'get_user_detail_path="/codeAgentPro/auth/internal/getUserDetail"',
+    'oidc_endpoint="https://idaas.example.com"',
+])
+def test_config_oss_rejects_removed_codeagent_fields(tmp_path, field):
+    """CodeAgent CLI 回查字段已删除，配置直接报错而不是静默忽略。"""
+    with pytest.raises(ValueError, match="不支持的字段"):
+        _oss_config(tmp_path, 'endpoint="http://oss.example.com"\n' + field + "\n")

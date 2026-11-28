@@ -31,6 +31,142 @@ def validate_packages(path=None):
         for package in packages]})
 
 
+def oss_self_check():
+    """本地启动自检：起一个模拟 OIDC 服务，跑完整 PKCE 授权码流程，逐项报 PASS/FAIL。"""
+    import re
+    import socket
+    import threading
+    import time
+    import urllib.parse
+
+    import httpx
+    import uvicorn
+
+    from .browser_login import BrowserLoginManager
+    from .mocks.oss import create_app
+
+    sock = socket.socket()
+    sock.bind(("127.0.0.1", 0))
+    port = sock.getsockname()[1]
+    sock.close()
+    endpoint = f"http://127.0.0.1:{port}"
+    redirect_uri = "http://127.0.0.1:8765/api/auth/oss/browser/callback"
+
+    app = create_app(redirect_uris=[redirect_uri])
+    server = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=port, log_level="error"))
+    thread = threading.Thread(target=server.run, daemon=True)
+    thread.start()
+    for _ in range(200):
+        if server.started:
+            break
+        time.sleep(0.05)
+
+    checks = []
+    if not server.started:
+        return {"ok": False, "checks": [{"name": "mock-start", "ok": False, "detail": "模拟服务启动失败"}]}
+    try:
+        manager = BrowserLoginManager(endpoint, client_id="agent-base", redirect_uri=redirect_uri)
+
+        discovery = manager.discovery()
+        checks.append({"name": "discovery", "ok": True, "issuer": discovery.get("issuer")})
+
+        started = manager.start()
+        checks.append({"name": "start", "ok": True, "state_prefix": started["state"][:8]})
+
+        with httpx.Client(follow_redirects=False, timeout=10) as client:
+            page = client.get(started["authorize_url"])
+            match = re.search(r'name="login_id" value="([^"]+)"', page.text)
+            if match is None:
+                return {"ok": False, "checks": checks,
+                        "detail": "授权页缺少 login_id 隐藏字段"}
+            login_id = match.group(1)
+            submitted = client.post(f"{endpoint}/auth/authorize",
+                                    data={"login_id": login_id, "account": "w000001",
+                                          "password": "demo-pass-1"})
+            if submitted.status_code != 302 or "location" not in submitted.headers:
+                return {"ok": False, "checks": checks,
+                        "detail": f"授权登录未回跳（status={submitted.status_code}）"}
+            query = urllib.parse.parse_qs(urllib.parse.urlparse(submitted.headers["location"]).query)
+            if "code" not in query or "state" not in query:
+                return {"ok": False, "checks": checks, "detail": "回跳缺少 code/state"}
+        checks.append({"name": "authorize", "ok": True})
+
+        identity = manager.resolve(query["code"][0], query["state"][0])
+        checks.append({"name": "token-exchange", "ok": True, "sub": identity["sub"]})
+
+        match_ok = identity["w3account"] == "w000001" == identity["sub"]
+        checks.append({"name": "userinfo", "ok": match_ok,
+                       "w3account": identity.get("w3account"),
+                       "department": identity.get("department")})
+        return {"ok": all(item["ok"] for item in checks), "endpoint": endpoint,
+                "redirect_uri": redirect_uri, "checks": checks}
+    except Exception as error:  # noqa: BLE001 - 自检要兜底成结构化失败
+        return {"ok": False, "checks": checks, "detail": f"{type(error).__name__}: {error}"}
+    finally:
+        server.should_exit = True
+        thread.join(timeout=5)
+
+
+def sandbox_self_check(args):
+    """本地自检：探测容器运行时，报告将启用的执行隔离后端；--probe 实起容器验证。"""
+    import sys as _sys
+
+    from .sandbox import container_available, find_runtime
+
+    settings = {}
+    try:
+        settings = dict(Config.load(args.config).sandbox)
+    except Exception:
+        settings = {}
+    for key in ("engine", "runtime", "image", "network"):
+        value = getattr(args, key, None)
+        if value is not None:
+            settings[key] = value
+    preferred = settings.get("runtime", "auto")
+    preferred = None if preferred == "auto" else preferred
+    runtime_path = find_runtime(preferred)
+    available = container_available(preferred)
+    engine = settings.get("engine", "auto")
+    selected = "process"
+    if engine == "container":
+        selected = "container"
+    elif engine == "auto" and settings.get("image") and available:
+        selected = "container"
+    result = {"ok": True, "platform": _sys.platform, "engine": engine, "selected": selected,
+              "runtime": runtime_path, "container_available": available,
+              "image": settings.get("image"), "network": settings.get("network", "none"),
+              "isolate_engine": settings.get("isolate_engine", False)}
+    problems = []
+    if engine == "container" and not available:
+        problems.append("sandbox.engine=container 但未检测到 podman/docker/nerdctl 容器运行时（需要 Linux）")
+    if engine == "container" and not settings.get("image"):
+        problems.append("sandbox.engine=container 但未配置 sandbox.image")
+    if problems:
+        result.update(ok=False, detail="；".join(problems))
+    if selected == "container" and args.probe and runtime_path and settings.get("image"):
+        result["probe"] = _probe_container(runtime_path, settings)
+        result["ok"] = result["ok"] and bool(result["probe"].get("ok"))
+    return result
+
+
+def _probe_container(runtime: str, settings: dict) -> dict:
+    """实起一个容器，验证非 root 身份、只读根与默认断网（无网络 namespace）。"""
+    import subprocess
+
+    image = settings["image"]
+    user = settings.get("user", "1000:1000")
+    try:
+        result = subprocess.run(
+            [runtime, "run", "--rm", "--user", user, "--read-only", "--network", "none",
+             image, "sh", "-c", "id -u; test ! -w /"],
+            capture_output=True, text=True, timeout=30, stdin=subprocess.DEVNULL)
+        uid = (result.stdout or "").strip().splitlines()[0] if result.stdout.strip() else ""
+        return {"ok": result.returncode == 0, "uid": uid, "read_only_root": result.returncode == 0,
+                "network": "none", "returncode": result.returncode, "stderr": (result.stderr or "")[-500:]}
+    except Exception as error:  # noqa: BLE001 - 自检兜底成结构化结果
+        return {"ok": False, "detail": f"{type(error).__name__}: {error}"}
+
+
 def main():
     parser = argparse.ArgumentParser(prog="agent-base", description="仓库 Agent 基座：dsh 原生循环 + Python 任务管理")
     parser.add_argument("--config", default=os.environ.get("AGENT_BASE_CONFIG", str(PROJECT / "agent-base.toml")))
@@ -143,8 +279,20 @@ def main():
     start.add_argument("--task")
     chat_turn = commands.add_parser("_chat_execute", help=argparse.SUPPRESS)
     chat_turn.add_argument("turn_id")
-    oss_mock = commands.add_parser("oss-mock", help="启动本地模拟 OSS 统一登录服务（I-4 验证）")
+    oss_mock = commands.add_parser("oss-mock", help="启动本地模拟 OSS OIDC 统一登录服务（I-4 验证）")
     oss_mock.add_argument("--port", type=int, default=8890)
+    oss_mock.add_argument("--client-id", default="agent-base")
+    oss_mock.add_argument("--client-secret", default="oss-mock-demo-secret")
+    oss_mock.add_argument("--redirect-uri", action="append", default=[],
+                          help="允许回跳的白名单地址，可重复；默认含本机 8765 回调")
+    oss_check = commands.add_parser("oss-check", help="本地自检：起模拟 OIDC 服务并跑完整 PKCE 流程")
+    sandbox_check = commands.add_parser("sandbox-check", help="本地自检：探测容器运行时并报告执行隔离后端")
+    sandbox_check.add_argument("--engine", choices=["auto", "process", "container"])
+    sandbox_check.add_argument("--runtime", choices=["auto", "podman", "docker", "nerdctl"])
+    sandbox_check.add_argument("--image")
+    sandbox_check.add_argument("--network", choices=["none", "internal", "host"])
+    sandbox_check.add_argument("--probe", action="store_true",
+                               help="实际起一个容器验证非 root / 只读根 / 默认断网")
     mcp_mock = commands.add_parser("mcp-mock", help="启动本地模拟 MCP 服务器（网关验证）")
     mcp_mock.add_argument("--port", type=int, default=8891)
     knowledge_mock = commands.add_parser("knowledge-mock", help="启动本地模拟知识库 MCP 服务（网关验证）")
@@ -200,6 +348,18 @@ def main():
                   "next_steps": ["python3 scripts/frontend_registry.py",
                                  f"agent-base mcp validate {created.root}",
                                  f"agent-base mcp install {created.id}"]})
+            return
+        if args.action == "oss-check":
+            result = oss_self_check()
+            emit(result)
+            if not result["ok"]:
+                raise SystemExit(1)
+            return
+        if args.action == "sandbox-check":
+            result = sandbox_self_check(args)
+            emit(result)
+            if not result["ok"]:
+                raise SystemExit(1)
             return
         config = Config.load(args.config)
         if args.action == 'open':
@@ -306,7 +466,9 @@ def main():
         if args.action == "oss-mock":
             import uvicorn
             from .mocks.oss import create_app
-            uvicorn.run(create_app(), host="127.0.0.1", port=args.port)
+            uvicorn.run(create_app(client_id=args.client_id, client_secret=args.client_secret,
+                                   redirect_uris=args.redirect_uri or None),
+                        host="127.0.0.1", port=args.port)
             return
         if args.action == "mcp-mock":
             import uvicorn

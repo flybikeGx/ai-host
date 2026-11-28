@@ -126,7 +126,7 @@ def create_app(config, *, background=True):
     from .chat_migration import migrate_chat
     migrate_chat(repositories.store, app.state.governance.store)
     from .web_auth import register as register_browser_auth
-    register_browser_auth(app)
+    register_browser_auth(app, config)
     # The human file API reads governance identities, so it registers after the
     # browser session and governance surfaces it depends on.
     from first_party.file_hub.backend.web import register as register_filehub

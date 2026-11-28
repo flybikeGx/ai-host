@@ -124,6 +124,7 @@ class Config:
     per_user_max_turns: int = 8
     per_user_max_streams: int = 4
     file_hub: dict = field(default_factory=lambda: {"enabled": True})
+    sandbox: dict = field(default_factory=dict)
 
     def web_auth_mode(self) -> str:
         mode = os.environ.get("AGENT_BASE_WEB_AUTH", self.web.get("auth", "hybrid"))
@@ -175,7 +176,8 @@ class Config:
             raise ValueError("web.forwarded_allow_ips 必须是非空字符串")
         web["forwarded_allow_ips"] = forwarded_allow_ips
         file_hub = _parse_file_hub(raw.get("file_hub", {}))
-        result = cls(path, data, runtime, cap, guardian, oss=oss, web=web, file_hub=file_hub)
+        sandbox = _parse_sandbox(raw.get("sandbox", {}))
+        result = cls(path, data, runtime, cap, guardian, oss=oss, web=web, file_hub=file_hub, sandbox=sandbox)
         result.web_auth_mode()
         result.per_user_max_turns = _web_limit(
             os.environ.get("AGENT_BASE_WEB_PER_USER_TURNS", web.get("per_user_max_turns", 8)),
@@ -248,7 +250,7 @@ def _parse_guardian(raw) -> dict:
 def _parse_oss(raw) -> dict:
     if not isinstance(raw, dict):
         raise ValueError("oss 必须是表")
-    unknown = set(raw) - {"endpoint", "get_user_detail_path"}
+    unknown = set(raw) - {"endpoint", "client_id", "client_secret", "redirect_uri"}
     if unknown:
         raise ValueError(f"oss 包含不支持的字段：{sorted(unknown)}")
     endpoint = os.environ.get("AGENT_BASE_OSS_ENDPOINT") or raw.get("endpoint")
@@ -259,10 +261,92 @@ def _parse_oss(raw) -> dict:
     parsed = urlparse(endpoint)
     if parsed.username or parsed.password or parsed.query or parsed.fragment or not parsed.netloc:
         raise ValueError("oss.endpoint 不得包含凭据、查询或片段")
-    path = raw.get("get_user_detail_path", "/auth/getUserDetail")
-    if not isinstance(path, str) or not path.startswith("/"):
-        raise ValueError("oss.get_user_detail_path 必须以 / 开头")
-    return {"endpoint": endpoint.rstrip("/"), "get_user_detail_path": path}
+    result = {"endpoint": endpoint.rstrip("/")}
+    client_id = raw.get("client_id")
+    if client_id is not None:
+        if not isinstance(client_id, str) or not client_id or any(ch.isspace() for ch in client_id):
+            raise ValueError("oss.client_id 必须是非空且不含空白的字符串")
+        result["client_id"] = client_id
+    client_secret = raw.get("client_secret")
+    if client_secret is not None:
+        if not isinstance(client_secret, str) or not client_secret:
+            raise ValueError("oss.client_secret 必须是非空字符串")
+        result["client_secret"] = client_secret
+    redirect_uri = raw.get("redirect_uri")
+    if redirect_uri is not None:
+        if not isinstance(redirect_uri, str) or not redirect_uri.startswith(("http://", "https://")):
+            raise ValueError("oss.redirect_uri 必须是 HTTP(S) 端点")
+        parsed_redirect = urlparse(redirect_uri)
+        if (parsed_redirect.username or parsed_redirect.password or parsed_redirect.fragment
+                or not parsed_redirect.netloc):
+            raise ValueError("oss.redirect_uri 不得包含凭据或片段")
+        result["redirect_uri"] = redirect_uri
+    return result
+
+
+def _parse_sandbox(raw) -> dict:
+    if not isinstance(raw, dict):
+        raise ValueError("sandbox 必须是表")
+    if not raw:
+        return {}
+    unknown = set(raw) - {"engine", "runtime", "image", "user", "network", "internal_network",
+                          "memory", "cpus", "pids_limit", "tmpfs_size", "isolate_engine"}
+    if unknown:
+        raise ValueError(f"sandbox 包含不支持的字段：{sorted(unknown)}")
+    engine = raw.get("engine", "auto")
+    if engine not in {"auto", "process", "container"}:
+        raise ValueError("sandbox.engine 必须是 auto / process / container")
+    runtime = raw.get("runtime", "auto")
+    if runtime not in {"auto", "podman", "docker", "nerdctl"}:
+        raise ValueError("sandbox.runtime 必须是 auto / podman / docker / nerdctl")
+    result = {"engine": engine, "runtime": runtime}
+    image = raw.get("image")
+    if image is not None:
+        if not isinstance(image, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._:/@-]{0,255}", image):
+            raise ValueError("sandbox.image 必须是有效镜像名（不含空白或运行参数）")
+        result["image"] = image
+    user = raw.get("user", "1000:1000")
+    if not isinstance(user, str) or not re.fullmatch(
+            r"^(?:[0-9]+|[a-zA-Z_][a-zA-Z0-9_-]*)(?::(?:[0-9]+|[a-zA-Z_][a-zA-Z0-9_-]*))?$", user):
+        raise ValueError("sandbox.user 必须形如 uid 或 uid:gid")
+    if user in {"0", "0:0", "root", "root:root", "root:0", "0:root"}:
+        raise ValueError("sandbox.user 必须是非 root 用户")
+    result["user"] = user
+    network = raw.get("network", "none")
+    if network not in {"none", "internal", "host"}:
+        raise ValueError("sandbox.network 必须是 none / internal / host")
+    result["network"] = network
+    internal = raw.get("internal_network")
+    if internal is not None:
+        if not isinstance(internal, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}", internal):
+            raise ValueError("sandbox.internal_network 必须是有效的网络名")
+        result["internal_network"] = internal
+    if network == "internal" and not internal:
+        raise ValueError("sandbox.network=internal 需要配置 sandbox.internal_network")
+    for key, default in (("memory", "512m"), ("tmpfs_size", "64m")):
+        value = raw.get(key, default)
+        if not isinstance(value, str) or not re.fullmatch(r"^[0-9]+(?:[bkmg]i?b?)?$", value, re.IGNORECASE):
+            raise ValueError(f"sandbox.{key} 必须是容量字符串（如 512m）")
+        result[key] = value
+    cpus = raw.get("cpus", "1.0")
+    if isinstance(cpus, bool):
+        raise ValueError("sandbox.cpus 必须是数字或字符串")
+    try:
+        cpus_float = float(cpus)
+    except (TypeError, ValueError):
+        raise ValueError("sandbox.cpus 必须是数字或字符串") from None
+    if not 0 < cpus_float <= 64:
+        raise ValueError("sandbox.cpus 必须在 (0,64] 之间")
+    result["cpus"] = str(cpus)
+    pids = raw.get("pids_limit", 256)
+    if not isinstance(pids, int) or isinstance(pids, bool) or not 1 <= pids <= 4096:
+        raise ValueError("sandbox.pids_limit 必须是 1–4096 的整数")
+    result["pids_limit"] = pids
+    isolate = raw.get("isolate_engine", False)
+    if not isinstance(isolate, bool):
+        raise ValueError("sandbox.isolate_engine 必须是布尔值")
+    result["isolate_engine"] = isolate
+    return result
 
 
 def validate_selection(runtime: dict):
@@ -330,14 +414,30 @@ def initialize(path: Path, *, engine: str = "dsh", command: str | None = None) -
         '# config_dir = "C:/Users/me/.cac"\n'
         '# max_concurrent 建议先改为 1，验证共享账号并发后再增加。\n'
         '\n'
-        '# 企业内网（OSS）统一登录回查（可选）：\n'
+        '# 企业内网（OSS）统一登录（可选）：OIDC 授权码 + PKCE 浏览器流程。\n'
         '# [oss]\n'
-        '# endpoint = "https://codeagentcli.rnd.huawei.com"\n'
-        '# get_user_detail_path = "/codeAgentPro/auth/internal/getUserDetail"  # 默认 /auth/getUserDetail\n'
+        '# endpoint = "https://idaas.rnd.huawei.com"  # OIDC 授权服务端（.well-known 发现 + authorize/token/userinfo）\n'
+        '# client_id = "agent-base"\n'
+        '# client_secret = "..."  # 可选；本地 mock / 自检留空\n'
+        '# redirect_uri = "https://agentbase.internal.example.com/api/auth/oss/browser/callback"  # 必须与 OSS 侧登记白名单一致\n'
         '\n'
         '# Web 服务（可选）：\n'
         '# [web]\n'
         '# allowed_hosts = ["localhost", "127.0.0.1", "[::1]", "testserver", "agentbase.internal.example.com"]\n'
         '# host = "127.0.0.1"  # 或 serve --host 0.0.0.0\n'
-        '# forwarded_allow_ips = "127.0.0.1"  # 信任哪些反代 IP 的 X-Forwarded-*（HTTPS 反代时改这里）\n', encoding="utf-8")
+        '# forwarded_allow_ips = "127.0.0.1"  # 信任哪些反代 IP 的 X-Forwarded-*（HTTPS 反代时改这里）\n'
+        '\n'
+        '# 执行隔离（默认关闭，回退到进程组隔离）：\n'
+        '# [sandbox]\n'
+        '# engine = "auto"      # auto | process | container；auto 在配置 image 且检测到容器运行时后启用容器\n'
+        '# runtime = "auto"     # auto | podman | docker | nerdctl\n'
+        '# image = "agent-base-sandbox:latest"  # 镜像需含 git/uv/python 与任务所需运行环境\n'
+        '# user = "1000:1000"   # 容器内非 root 身份\n'
+        '# network = "none"     # none（默认断网）| internal（内网，需 internal_network）| host\n'
+        '# internal_network = "agent-base-intranet"\n'
+        '# memory = "512m"\n'
+        '# cpus = "1.0"\n'
+        '# pids_limit = 256\n'
+        '# tmpfs_size = "64m"\n'
+        '# isolate_engine = false  # true 时把整个引擎也放进容器（完整 job 隔离，需镜像含 agent 运行时）\n', encoding="utf-8")
     return path

@@ -1,14 +1,17 @@
 """MU-14 executable characterization, not a production policy decision.
 
-A token minted on worker A is rejected on worker B and after restarting A.
-Only synthetic credentials exist; tokens never leave process memory.
+An access_token minted on worker A (via the OIDC authorization-code + PKCE flow)
+is rejected on worker B and after restarting A. Only synthetic credentials exist;
+tokens never leave process memory.
 """
-import os, socket, subprocess, sys, time
+import os, socket, subprocess, sys, time, re, urllib.parse
 import httpx
 import signal
 def _cancel(signum, frame):
     raise KeyboardInterrupt
 signal.signal(signal.SIGTERM, _cancel)
+
+CALLBACK = 'http://127.0.0.1:8765/api/auth/oss/browser/callback'
 
 def start():
     with socket.socket() as sock:
@@ -30,18 +33,37 @@ def stop(child):
     try: child.wait(timeout=5)
     except subprocess.TimeoutExpired: child.kill(); child.wait()
 
+def access_token(url):
+    """完整 OIDC 授权码 + PKCE 流程，返回该 worker 签发的 access_token。"""
+    from agent_base.oidc import pkce_verifier, pkce_challenge
+    verifier = pkce_verifier()
+    params = {'client_id':'agent-base','redirect_uri':CALLBACK,'response_type':'code',
+              'scope':'openid profile','state':'state-abcdefgh','nonce':'nonce-xyz',
+              'code_challenge':pkce_challenge(verifier),'code_challenge_method':'S256'}
+    with httpx.Client(follow_redirects=False, timeout=5) as client:
+        page = client.get(url+'/auth/authorize', params=params)
+        login_id = re.search(r'name="login_id" value="([^"]+)"', page.text).group(1)
+        submitted = client.post(url+'/auth/authorize',
+                                data={'login_id':login_id,'account':'w000001','password':'demo-pass-1'})
+        query = urllib.parse.parse_qs(urllib.parse.urlparse(submitted.headers['location']).query)
+        tokens = client.post(url+'/auth/token',
+                             data={'client_id':'agent-base','grant_type':'authorization_code',
+                                   'code':query['code'][0],'redirect_uri':CALLBACK,
+                                   'code_verifier':verifier})
+        assert tokens.status_code == 200, tokens.text
+        return tokens.json()['access_token']
+
 children=[]
 try:
     a,url_a=start(); children.append(a)
     b,url_b=start(); children.append(b)
-    response=httpx.post(url_a+'/auth/login',json={'account':'w000001','password':'demo-pass-1'})
-    assert response.status_code==200
-    headers={'X-Auth-Token':response.json()['token']}
-    assert httpx.post(url_a+'/auth/getUserDetail',headers=headers).status_code==200
-    assert httpx.post(url_b+'/auth/getUserDetail',headers=headers).status_code==401
+    token=access_token(url_a)
+    headers={'Authorization':'Bearer '+token}
+    assert httpx.get(url_a+'/auth/userinfo',headers=headers).status_code==200
+    assert httpx.get(url_b+'/auth/userinfo',headers=headers).status_code==401
     stop(a); children.remove(a)
     restarted,url=start(); children.append(restarted)
-    assert httpx.post(url+'/auth/getUserDetail',headers=headers).status_code==401
+    assert httpx.get(url+'/auth/userinfo',headers=headers).status_code==401
     print('MU-14 characterization PASS: other worker=401, restart=401; policy unresolved')
 finally:
     for child in children: stop(child)

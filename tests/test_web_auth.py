@@ -135,34 +135,61 @@ def test_login_csrf_and_sso_capabilities(signed_app):
 
 
 def test_oss_browser_login_auto_provisions_viewer(signed_app, monkeypatch):
-    """企业内网账号走 AIHub 方式：token → getUserDetail 回查 → 浏览器 HttpOnly 会话。
-
-    首次登录自动建号为低权 viewer，密码/token 不落盘（user 里没有 password_hash/api_key_hash）。
+    """企业内网账号走 OIDC 授权码 + PKCE 浏览器流程：start → 授权回跳 callback →
+    code 交换 + userinfo 取身份 → status 轮询落 HttpOnly 会话；首次建号为低权 viewer。
     """
     client, app = signed_app
-    gov = app.state.governance
 
-    class FakeOss:
-        def verify(self, token):
-            if token != "good-token":
-                raise ValueError("OSS token 无效或已过期")
-            return {"w3account": "w000001", "department": "平台部/基础设施", "region": "y"}
+    class FakeLoginManager:
+        def __init__(self):
+            self.user_id = None
+            self.error = None
 
-    monkeypatch.setattr(gov, "oss", FakeOss())
+        def start(self):
+            return {"state": "fixture-state",
+                    "authorize_url": "http://op.example/authorize?client_id=agent-base",
+                    "redirect_uri": "http://127.0.0.1:8765/api/auth/oss/browser/callback"}
 
-    # OSS 能力在会话状态里可见（前端据此显示 token 登录入口）
-    assert client.get("/api/auth/session").json()["sso"]["identity_verification_configured"] is True
+        def resolve(self, code, state):
+            if code != "good-code":
+                raise ValueError("code 交换失败：授权码无效")
+            return {"sub": "w000001", "w3account": "w000001",
+                    "department": "平台部/基础设施", "region": "y"}
 
-    # 无效 token -> 401，不建立会话
-    assert client.post("/api/auth/oss", json={"token": "bad"}).status_code == 401
+        def status(self, state):
+            if self.user_id:
+                return {"status": "authenticated", "user_id": self.user_id}
+            if self.error:
+                return {"status": "error", "detail": self.error}
+            return {"status": "pending"}
+
+        def succeed(self, state, user_id):
+            self.user_id = user_id
+
+        def fail(self, state, detail):
+            self.error = detail
+
+    monkeypatch.setattr(app.state.browser_auth, "login_manager", FakeLoginManager())
+
+    # OSS 能力在会话状态里可见（前端据此显示浏览器登录入口）
+    sso = client.get("/api/auth/session").json()["sso"]
+    assert sso["identity_verification_configured"] is True
+    assert sso["browser_login_available"] is True
+
+    started = client.post("/api/auth/oss/browser/start").json()
+    assert started["state"] == "fixture-state" and started["authorize_url"].startswith("http://")
+
+    # 无效 code -> 回调页展示失败，status 保持 pending，不建立会话
+    assert "code 交换失败" in client.get("/api/auth/oss/browser/callback?code=bad&state=fixture-state").text
+    assert client.get("/api/auth/oss/browser/status?state=fixture-state").json()["status"] == "pending"
     assert not client.get("/api/auth/session").json()["authenticated"]
 
-    # 有效 token -> 浏览器 HttpOnly 会话，首次建号为低权 viewer
-    resp = client.post("/api/auth/oss", json={"token": "good-token"})
-    assert resp.status_code == 200
+    # 有效 code -> 回调完成建号；status 轮询落 HttpOnly 会话
+    assert "登录成功" in client.get("/api/auth/oss/browser/callback?code=good-code&state=fixture-state").text
+    resp = client.get("/api/auth/oss/browser/status?state=fixture-state")
+    assert resp.status_code == 200 and resp.json() == {"authenticated": True}
     cookie = resp.headers["set-cookie"]
     assert "HttpOnly" in cookie and "SameSite=lax" in cookie and "Max-Age=1200" in cookie
-    assert resp.json() == {"authenticated": True}
 
     state = client.get("/api/auth/session").json()
     assert state["authenticated"] and not state["can_manage_workspace"]
@@ -170,10 +197,6 @@ def test_oss_browser_login_auto_provisions_viewer(signed_app, monkeypatch):
     assert state["user"]["display_name"] == "平台部/基础设施"
     assert any(role["role_name"] == "viewer" for role in state["user"]["roles"])
     assert not {"password_hash", "api_key_hash"} & state["user"].keys()
-
-    # 二次登录复用同一工号，不重复建号
-    assert client.post("/api/auth/oss", json={"token": "good-token"}).status_code == 200
-    assert client.get("/api/auth/session").json()["user"]["id"] == state["user"]["id"]
 
 
 def test_successful_login_after_lock_expiry_creates_valid_session(signed_app):

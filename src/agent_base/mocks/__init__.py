@@ -3,7 +3,7 @@
 与生产代码（``governance`` / ``registry`` / ``gateway`` / ``cli``）解耦：这些是可独立运行的
 假服务，仅用于本地验证 I-4 企业账号验证与网关/注册中心框架，**不承载真实凭据或正式知识**。
 
-- ``oss``：模拟企业 OSS 统一登录 REST（``/auth/login`` + ``/auth/getUserDetail``）。
+- ``oss``：模拟企业 OSS 统一登录 OIDC 服务（authorize/token/userinfo + PKCE）。
 - ``mcp``：模拟通用 MCP 服务器（``echo`` / ``add``）。
 - ``knowledge``：模拟知识库 MCP 服务（``knowledge_catalog`` / ``knowledge_search`` /
   ``knowledge_read`` / ``knowledge_submit``）。

@@ -19,6 +19,7 @@ from .engines import (codeagent_command, dsh_command, dsh_patch, parse_dsh_outpu
 from .package import build_prompt, expand, freeze, instruction_hashes, within, load_package, resolve_task
 from .reports import parse_agent_report, write_run_report
 from .processes import Cancelled, DeadlineExceeded, alive, identity, kill_tree, run_process, spawn_options
+from .sandbox import build_sandbox
 from .store import ACTIVE, TERMINAL, Store
 
 
@@ -194,6 +195,17 @@ class Service:
                 workspace = (temporary or root) / "repo"
             self.store.update(run_id, workspace=str(workspace))
 
+            # Repo-authored commands run inside the per-job sandbox. Mount only
+            # what the job may read/write: its run root, its temporary workspace
+            # (when separate) and the shared uv cache; the container root stays
+            # read-only and everything else is unreachable.
+            uv_cache = self.config.data / "uv-cache"
+            uv_cache.mkdir(parents=True, exist_ok=True)
+            sandbox_mounts = [root, uv_cache]
+            if temporary is not None:
+                sandbox_mounts.append(temporary)
+            sandbox = build_sandbox(self.config, run_id=run_id, mounts=sandbox_mounts)
+
             last_heartbeat = 0
             def heartbeat():
                 nonlocal last_heartbeat
@@ -204,7 +216,7 @@ class Service:
             def command(args, label, *, cwd=workspace, timeout=None, command_env=None):
                 until = min(deadline, time.time() + timeout) if timeout else deadline
                 self.store.event(run_id, "process.started", {"label": label})
-                code = run_process(args, cwd=cwd, env=command_env or process_env, output=root / f"{label}.stdout.log", error=root / f"{label}.stderr.log",
+                code = sandbox.run(args, cwd=cwd, env=command_env or process_env, output=root / f"{label}.stdout.log", error=root / f"{label}.stderr.log",
                                    deadline=until, cancelled=cancel, on_started=lambda pid, birth: self.store.update(run_id, process_pid=pid, process_birth=birth), on_poll=heartbeat)
                 self.store.update(run_id, process_pid=None, process_birth=None)
                 self.store.event(run_id, "process.finished", {"label": label, "exit_code": code})
@@ -355,8 +367,12 @@ class Service:
                             self.store.update(run_id, session_id=event["sessionId"], session_status="running")
                             self.store.event(run_id, "session.opened", {"session_id": event["sessionId"]})
                             break
-            code = run_process(args, cwd=workspace, env=env, output=output, error=root / "runtime.stderr.log", input_file=prompt,
-                               deadline=deadline, cancelled=cancel, on_started=runtime_started, on_poll=runtime_poll)
+            # Full job-in-a-container isolation moves the engine into the same
+            # sandbox (requires an image containing the agent runtime and an
+            # internal network to reach the LLM gateway). Off by default.
+            engine_runner = sandbox if self.config.sandbox.get("isolate_engine") else run_process
+            code = engine_runner(args, cwd=workspace, env=env, output=output, error=root / "runtime.stderr.log", input_file=prompt,
+                                 deadline=deadline, cancelled=cancel, on_started=runtime_started, on_poll=runtime_poll)
             runtime_poll()
             self.store.update(run_id, process_pid=None, process_birth=None)
             if code:
