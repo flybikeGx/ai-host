@@ -530,6 +530,49 @@ class ControlStore:
                                  " VALUES(?,?,?)", (role_id, group_id, prow[0]))
         return self.get_role(role_id)
 
+    # ---- SSO 部门映射 ----
+    def list_idp_group_mappings(self) -> list[dict]:
+        with self.connection() as conn:
+            rows = conn.execute(
+                "SELECT m.*, r.name AS role_name FROM idp_group_mappings m"
+                " LEFT JOIN roles r ON r.id=m.role_id ORDER BY m.claim, m.match").fetchall()
+        return [dict(row) for row in rows]
+
+    def create_idp_group_mapping(self, claim: str, match: str, role_id: str) -> dict:
+        self.get_role(role_id)
+        match = match.strip()
+        if not claim.strip() or not match:
+            raise ValueError("claim 与部门名不能为空")
+        mapping_id = uuid.uuid4().hex
+        with self.connection() as conn:
+            existing = conn.execute(
+                "SELECT id FROM idp_group_mappings WHERE claim=? AND match=? AND role_id=?",
+                (claim, match, role_id)).fetchone()
+            if existing:
+                raise ValueError("该部门到角色的映射已存在")
+            conn.execute("INSERT INTO idp_group_mappings(id,claim,match,role_id,enabled,created)"
+                         " VALUES(?,?,?,?,1,?)", (mapping_id, claim, match, role_id, time.time()))
+        return next(item for item in self.list_idp_group_mappings() if item["id"] == mapping_id)
+
+    def delete_idp_group_mapping(self, mapping_id: str) -> None:
+        with self.connection() as conn:
+            row = conn.execute("SELECT id FROM idp_group_mappings WHERE id=?", (mapping_id,)).fetchone()
+            if row is None:
+                raise ValueError("映射不存在")
+            conn.execute("DELETE FROM idp_group_mappings WHERE id=?", (mapping_id,))
+
+    def unmatched_departments(self, limit: int = 500) -> list[dict]:
+        """最近首次登录里没有命中映射的部门，按出现次数聚合。"""
+        counts: dict[str, int] = {}
+        for row in self.list_audit(limit=limit):
+            if row["action"] != "auth.oidc_provision":
+                continue
+            department = (row.get("detail") or {}).get("unmatched_department")
+            if department:
+                counts[department] = counts.get(department, 0) + 1
+        return [{"department": name, "count": count}
+                for name, count in sorted(counts.items(), key=lambda item: (-item[1], item[0]))]
+
     def role_usage(self, role_id: str) -> dict:
         """角色的引用计数：活跃用户授权与 SSO 映射。删除前必须为 0。"""
         with self.connection() as conn:
@@ -786,15 +829,17 @@ class ControlStore:
         return [dict(r) for r in rows]
 
     def grant_role(self, user_id: str, role_id: str, *, domain_id: str | None = None, group_id: str | None = None,
-                   granted_by: str | None = None, expires_at: float | None = None) -> dict:
+                   granted_by: str | None = None, expires_at: float | None = None,
+                   source: str = "manual", source_ref: str | None = None) -> dict:
         self.get_user(user_id)
         self.get_role(role_id)
         grant_id = uuid.uuid4().hex
         with self.connection() as conn:
             conn.execute(
-                "INSERT INTO user_roles(id,user_id,role_id,domain_id,group_id,granted_by,granted_at,expires_at,is_active)"
-                " VALUES(?,?,?,?,?,?,?,?,1)",
-                (grant_id, user_id, role_id, domain_id, group_id, granted_by, time.time(), expires_at))
+                "INSERT INTO user_roles(id,user_id,role_id,domain_id,group_id,granted_by,granted_at,"
+                "expires_at,is_active,source,source_ref) VALUES(?,?,?,?,?,?,?,?,1,?,?)",
+                (grant_id, user_id, role_id, domain_id, group_id, granted_by, time.time(),
+                 expires_at, source, source_ref))
         with self.connection() as conn:
             return _row(conn, "user_roles", grant_id)
 

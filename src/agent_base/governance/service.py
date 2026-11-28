@@ -16,6 +16,11 @@ from .rbac import check, effective_permissions
 from .store import ControlStore, SERVICE_GROUP_PERMISSIONS
 
 
+ADMIN_PERMISSIONS = {"system.manage", "domain.manage", "user.manage",
+                     "role.manage", "quota.manage"}
+DEFAULT_IDP_ROLE = "viewer"
+
+
 class InheritedGrantError(ValueError):
     """直授命中角色已覆盖的服务；调用方应返回 409。"""
 
@@ -94,37 +99,104 @@ class Governance:
         user = self.store.get_user_by_w3account(w3account)
         first_login = False
         if user is None:
-            user = self._auto_provision(w3account)
+            user = self._auto_provision(w3account, identity)
             first_login = True
         if user["status"] == "disabled":
             raise ValueError("账号已停用")
         if user["status"] == "locked" and user["locked_until"] > time.time():
             raise ValueError("账号已锁定，请稍后再试")
-        # 显示名统一为登录ID（工号），兼容此前以部门作为显示名的存量账号
-        if user.get("display_name") != w3account:
-            user = self.store.update_user(user["id"], display_name=w3account)
+        # 显示名用姓名；只在占位值（空 / 工号 / 旧部门名）时同步，避免覆盖管理员手工改过的名字。
+        name = (identity.get("name") or "").strip()
+        placeholder = {None, "", user.get("username"), w3account,
+                       user.get("huawei_w3account"), identity.get("department", "")}
+        if user.get("display_name") in placeholder:
+            target = name or w3account          # 没有姓名时回落工号，不再用部门当显示名
+            if user.get("display_name") != target:
+                user = self.store.update_user(user["id"], display_name=target)
         self.store.audit(domain_id=user["home_domain_id"], user_id=user["id"], trace_id=None,
                          level="gateway", action="auth.oidc_login",
                          detail={"w3account": w3account, "first_login": first_login,
                                  "department": identity.get("department", ""),
+                                 "name": identity.get("name", ""),
                                  "region": identity.get("region", "")})
         return self._issue_session(user)
 
-    def _auto_provision(self, w3account: str) -> dict:
-        """首次工号自动建号：person + 默认域 viewer（最低权），显示名取登录ID（工号）。"""
+    @staticmethod
+    def _match_department(department: str, pattern: str) -> bool:
+        if not department:
+            return False
+        pattern = pattern.strip()
+        if pattern.endswith("/*"):
+            return department.startswith(pattern[:-1])
+        return department == pattern
+
+    @staticmethod
+    def _mappable_role(role: dict) -> bool:
+        """管理员级角色不允许由 IdP 映射，必须由平台管理员手工授予。"""
+        return not (set(role["permissions"]) & ADMIN_PERMISSIONS)
+
+    def _resolve_idp_roles(self, department: str) -> list[dict]:
+        if not department:
+            return []
+        matched: list[dict] = []
+        for mapping in self.store.list_idp_group_mappings():
+            if not mapping.get("enabled") or mapping["claim"] != "department":
+                continue
+            if not self._match_department(department, mapping["match"]):
+                continue
+            try:
+                role = self.store.get_role(mapping["role_id"])
+            except ValueError:
+                continue
+            if self._mappable_role(role) and role["id"] not in {item["id"] for item in matched}:
+                matched.append(role)
+        return matched
+
+    def _auto_provision(self, w3account: str, identity: dict | None = None) -> dict:
+        """首次工号自动建号：按部门映射授予业务角色；未命中回落默认低权角色。"""
+        profile = identity or {}
         domains = self.store.list_domains()
         if not domains:
             raise ValueError("未初始化默认域")
         domain_id = domains[0]["id"]
+        department = (profile.get("department") or "").strip()
+        available = profile.get("attributes_available", True)
+        name = (profile.get("name") or "").strip()
         username = w3account
         if self.store.get_user_by_username(username) is not None:
             username = f"{w3account}@oss"
         user = self.store.create_user(username, user_type="person", huawei_w3account=w3account,
-                                      display_name=w3account,
+                                      display_name=name or w3account,
                                       home_domain_id=domain_id)
-        role = self.store.get_role_by_name("viewer")
-        self.store.grant_role(user["id"], role["id"], domain_id=domain_id, granted_by="system")
+        mapped_roles = self._resolve_idp_roles(department) if available else []
+        mapped = bool(mapped_roles)
+        roles = mapped_roles
+        if mapped:
+            for role in roles:
+                self.store.grant_role(user["id"], role["id"], granted_by="system",
+                                      source="idp", source_ref=department)
+        else:
+            default = self.store.get_role_by_name(DEFAULT_IDP_ROLE)
+            roles = [default]
+            self.store.grant_role(user["id"], default["id"], granted_by="system",
+                                  source="system")
         self.store.add_membership(user["id"], domain_id)
+        # 角色覆盖到的域自动补成员关系，否则授了也进不去。
+        for role in roles:
+            for group_id in role.get("group_ids", []):
+                try:
+                    group = self.store.get_group(group_id)
+                except ValueError:
+                    continue
+                if group.get("domain_id"):
+                    self.store.add_membership(user["id"], group["domain_id"])
+        self.store.audit(domain_id=domain_id, user_id=user["id"], trace_id=None,
+                         level="gateway", action="auth.oidc_provision",
+                         detail={"w3account": w3account, "department": department,
+                                 "attributes_available": available,
+                                 "roles": [role["name"] for role in roles],
+                                 "source": "idp" if mapped else "default",
+                                 "unmatched_department": department if department and not mapped else None})
         return user
 
     def _issue_session(self, user: dict, *, ttl: int | None = None) -> dict:

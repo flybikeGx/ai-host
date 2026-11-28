@@ -125,7 +125,7 @@ class BrowserLoginManager:
 
         返回 ``{sub, w3account, department, region}``：``sub`` 来自 id_token，
         ``w3account`` 优先取 userinfo 的 ``w3account``（缺省回落 ``sub``），
-        ``department``/``region`` 取 userinfo 的 ``departmentPath``/``region``。
+        ``department``/``region``/``name`` 取 userinfo 的同名字段（``departmentPath`` 兼容旧环境）。
         协议失败会记录到该 state 并抛 ``ValueError``；成功则由上层映射/建号并
         调用 ``succeed()``。
         """
@@ -156,27 +156,34 @@ class BrowserLoginManager:
             return self._fail(pending, str(error))
         userinfo = self._userinfo(tokens["access_token"])
         sub = claims["sub"]
+        attributes = {**claims, **(userinfo or {})}
         return {"sub": sub,
-                "w3account": userinfo.get("w3account") or sub,
-                "department": userinfo.get("departmentPath", ""),
-                "region": userinfo.get("region", "")}
+                "w3account": attributes.get("w3account") or sub,
+                # 真实内网返回 department；departmentPath 作为旧环境兼容回落。
+                "department": attributes.get("department") or attributes.get("departmentPath") or "",
+                "region": attributes.get("region", ""),
+                "name": attributes.get("name", ""),
+                "attributes": attributes,
+                # 区分「userinfo 取失败」与「取到了但没有部门」。
+                "attributes_available": userinfo is not None}
 
-    def _userinfo(self, access_token: str) -> dict:
-        """凭 access_token 从 OIDC userinfo 端点取回工号/部门/区域；失败时降级为空。"""
+    def _userinfo(self, access_token: str) -> dict | None:
+        """凭 access_token 取回 OIDC userinfo；失败返回 ``None``（区别于空响应）。"""
         uri = self.discovery().get("userinfo_endpoint")
         if not uri:
-            return {}
+            return None
         try:
             with self._client() as client:
                 response = client.get(uri, headers={"Authorization": f"Bearer {access_token}"})
         except httpx.HTTPError:
-            return {}
+            return None
         if response.status_code != 200:
-            return {}
+            return None
         try:
-            return response.json() or {}
+            payload = response.json()
         except ValueError:
-            return {}
+            return None
+        return payload if isinstance(payload, dict) else None
 
     def _verify_id_token(self, id_token: str, pending: PendingLogin, issuer: str) -> dict:
         header = split_jwt(id_token)[0]

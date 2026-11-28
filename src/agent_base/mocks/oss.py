@@ -27,9 +27,9 @@ from ..oidc import jwk_oct, pkce_challenge, sign_hs256
 
 # 演示目录：工号 -> 密码/部门/区域（仅验证用，非真实账号）。
 DIRECTORY = {
-    "w000001": {"password": "demo-pass-1", "departmentPath": "平台部/基础设施", "region": "y"},
-    "w000002": {"password": "demo-pass-2", "departmentPath": "研发部/Agent 平台", "region": "g"},
-    "w000003": {"password": "demo-pass-3", "departmentPath": "安全部/合规", "region": "b"},
+    "w000001": {"password": "demo-pass-1", "department": "平台部", "name": "王伟", "region": "y"},
+    "w000002": {"password": "demo-pass-2", "department": "研发部", "name": "李娜", "region": "g"},
+    "w000003": {"password": "demo-pass-3", "department": "安全部", "name": "赵强", "region": "b"},
 }
 
 DEFAULT_CLIENT_ID = "agent-base"
@@ -209,7 +209,7 @@ def create_app(*, client_id: str = DEFAULT_CLIENT_ID, client_secret: str = DEFAU
             raise HTTPException(401, "access_token 无效或已过期")
         entry = oidc.directory[session["w3account"]]
         return {"sub": session["w3account"], "w3account": session["w3account"],
-                "departmentPath": entry["departmentPath"], "region": entry["region"]}
+                "department": entry["department"], "name": entry["name"], "region": entry["region"]}
 
     @app.get("/health")
     def health():

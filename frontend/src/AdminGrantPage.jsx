@@ -1,5 +1,5 @@
 import React,{useEffect,useState} from 'react';
-import {Lock,RefreshCw,ShieldCheck,Trash2} from 'lucide-react';
+import {Lock,Plus,RefreshCw,ShieldCheck,Trash2} from 'lucide-react';
 import {api} from '../../first_party/_shared/frontend/api.js';
 
 const ADMIN_PERMISSIONS=new Set(['system.manage','domain.manage','user.manage','role.manage','quota.manage']);
@@ -19,15 +19,25 @@ export default function AdminGrantPage({notice}){
   const [selected,setSelected]=useState('');
   const [roleId,setRoleId]=useState('');
   const [grants,setGrants]=useState(null);
+  const [mappings,setMappings]=useState([]);
+  const [unmatched,setUnmatched]=useState([]);
+  const [mappableRoles,setMappableRoles]=useState([]);
+  const [mappingDept,setMappingDept]=useState('');
+  const [mappingRole,setMappingRole]=useState('');
   const [error,setError]=useState('');
   const [busy,setBusy]=useState(false);
 
   const load=async()=>{
     setError('');
     try{
-      const [userPage,roleList]=await Promise.all([api('v1/users'),api('v1/roles')]);
+      const [userPage,roleList,mappingData]=await Promise.all([
+        api('v1/users'),api('v1/roles'),api('v1/idp-mappings'),
+      ]);
       setUsers(userPage.items||userPage);
       setRoles(roleList.filter(role=>role.permissions.some(name=>ADMIN_PERMISSIONS.has(name))));
+      setMappings(mappingData.items||[]);
+      setUnmatched(mappingData.unmatched_departments||[]);
+      setMappableRoles(mappingData.mappable_roles||[]);
     }catch(e){setError(e.message||'加载失败');}
   };
   useEffect(()=>{load();},[]);
@@ -56,6 +66,24 @@ export default function AdminGrantPage({notice}){
       notice?.('管理员角色已撤销');await loadGrants(selected);
     }catch(e){setError(e.message||'撤销失败');}
     finally{setBusy(false);}
+  };
+
+  const addMapping=async()=>{
+    if(!mappingDept.trim()||!mappingRole)return;
+    setError('');
+    try{
+      await api('v1/idp-mappings',{method:'POST',body:{claim:'department',
+        match:mappingDept.trim(),role_id:mappingRole}});
+      notice?.('SSO 部门映射已添加');setMappingDept('');setMappingRole('');await load();
+    }catch(e){setError(e.message||'添加失败');}
+  };
+
+  const removeMapping=async id=>{
+    setError('');
+    try{
+      await api(`v1/idp-mappings/${id}`,{method:'DELETE'});
+      notice?.('SSO 部门映射已删除');await load();
+    }catch(e){setError(e.message||'删除失败');}
   };
 
   const adminRoleNames=new Set(roles.map(role=>role.name));
@@ -103,6 +131,38 @@ export default function AdminGrantPage({notice}){
         </button>
         <p className="admin-hint">授予后该用户立即获得对应管理能力；撤销同理。管理员级角色不能再转授。</p>
       </div>
+    </div>
+    <div className="admin-card">
+      <h3>SSO 部门映射 <span>{mappings.length}</span></h3>
+      <p className="admin-hint">首次自动建号时按部门名精确匹配（支持 <code>前缀/*</code>），命中则授予对应业务角色；
+        未命中回落默认 viewer。管理员级角色不能映射。只影响之后的新账号。</p>
+      <table className="admin-table">
+        <thead><tr><th>IdP 部门</th><th>授予角色</th><th>来源字段</th><th></th></tr></thead>
+        <tbody>
+          {mappings.map(mapping=><tr key={mapping.id}>
+            <td>{mapping.match}</td>
+            <td><code>{mapping.role_name}</code></td>
+            <td>{mapping.claim}</td>
+            <td><button className="admin-link danger" onClick={()=>removeMapping(mapping.id)}>
+              <Trash2 size={12}/>删除</button></td>
+          </tr>)}
+          {!mappings.length&&<tr><td colSpan={4} className="muted">还没有部门映射</td></tr>}
+        </tbody>
+      </table>
+      <div className="member-create">
+        <input value={mappingDept} onChange={event=>setMappingDept(event.target.value)}
+          placeholder="IdP 部门名（如 平台部）" aria-label="IdP 部门名"/>
+        <select value={mappingRole} onChange={event=>setMappingRole(event.target.value)} aria-label="映射角色">
+          <option value="">选择业务角色</option>
+          {mappableRoles.map(role=><option key={role.id} value={role.id}>{role.name}</option>)}
+        </select>
+        <button className="admin-btn" onClick={addMapping} disabled={!mappingDept.trim()||!mappingRole}>
+          <Plus size={13}/>添加映射
+        </button>
+      </div>
+      {unmatched.length>0&&<div className="admin-hint">
+        最近首次登录未命中映射的部门：{unmatched.map(item=>`${item.department}（${item.count} 人）`).join('、')}
+      </div>}
     </div>
   </section>;
 }

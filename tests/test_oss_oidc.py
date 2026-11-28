@@ -67,7 +67,8 @@ def test_discovery_and_full_pkce_exchange():
 
     detail = client.get("/auth/userinfo", headers={"Authorization": "Bearer " + tokens["access_token"]})
     assert detail.json()["w3account"] == "w000001"
-    assert detail.json()["departmentPath"] == "平台部/基础设施"
+    assert detail.json()["department"] == "平台部"
+    assert detail.json()["name"] == "王伟"
 
 
 def test_authorize_rejects_missing_pkce_challenge():
@@ -150,7 +151,8 @@ def test_manager_full_flow_against_live_mock():
         identity = manager.resolve(query["code"][0], query["state"][0])
         assert identity["sub"] == "w000001"
         assert identity["w3account"] == "w000001"
-        assert identity["department"] == "平台部/基础设施"
+        assert identity["department"] == "平台部"
+        assert identity["name"] == "王伟"
         assert identity["region"] == "y"
         assert manager.status(started["state"])["status"] == "pending"  # resolve 不标记完成
     finally:

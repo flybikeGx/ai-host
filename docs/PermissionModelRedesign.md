@@ -541,7 +541,7 @@ frontend/src/admin/ConfirmDialog.jsx # 复用 .modal-overlay 样式
 | P2 ✅ | 页面 2 服务与分组 + 改组 | 已落地（2026-11-28） | 服务换组后可见性立即变化 |
 | P3 ✅ | `GET /users` 分页 + `PUT /users/{id}/roles` + `PUT /users/{id}/domains` + 页面 3 | 已落地（2026-11-28） | 分页、搜索、多角色并集正确；409 生效 |
 | P4 ✅ | `GET /service-access` + `PUT /users/{id}/service-permissions` + 页面 4 | 已落地（2026-11-28） | 继承格服务端拒绝 |
-| P5 | SSO 组映射：表 + 首次建号解析 + 成员授权页区块（§13） | 是 | 新账号按组拿到角色；未命中回落默认角色 |
+| P5 ✅ | SSO 部门映射：表 + 首次建号解析 + 管理员赋权页区块（§13） | 已落地（2026-11-28） | 新账号按部门拿到角色；未命中回落默认角色 |
 | P6 | 删旧 grant UI、文档、存量清理 | 是 | 全量回归 |
 
 **P0 是关键路径**：求值语义变了，但没有新表数据时结果与今天一致，可以安全先合。
@@ -718,7 +718,7 @@ if name and placeholder:          # 只补占位值，不覆盖管理员手工�
 
 ### 13.5 管理界面
 
-「成员授权」页顶部区块：
+「管理员赋权」页的 SSO 部门映射区块（仅平台管理员可见）：
 
 ```
 SSO 部门映射                                       [新增映射]
@@ -858,3 +858,23 @@ SSO 部门映射                                       [新增映射]
 - 直授只保存 `service.read + tool.execute`；服务写/管理仍只属于管理员角色。
 - 矩阵一次加载 20 个用户的服务状态（每个用户 3 次查询），用户量大时可加批量聚合接口。
 - 直授页同样不能改平台管理员用户。
+
+
+### 14.7 P5 实现记录（as-built，2026-11-28）
+
+| 层 | 变更 |
+|---|---|
+| OIDC | `browser_login._userinfo` 失败返回 `None`；`resolve` 输出 `department`（`departmentPath` 兼容回落）、`name`、`region`、`attributes`、`attributes_available` |
+| Mock | 演示目录改为真实契约 `department` + `name`，不再返回 `departmentPath` |
+| 建号 | `_auto_provision` 按部门精确匹配（支持 `前缀/*`）授予业务角色，`source='idp'` + `source_ref=部门`；未命中/取不到字段回落 `viewer`（`source='system'`）；角色覆盖的域自动补成员关系 |
+| 显示名 | 优先 `name`；没有姓名回落工号；只改占位值，不覆盖管理员手工改名 |
+| API | `GET/POST/DELETE /api/v1/idp-mappings`，仅平台管理员；拒绝管理员级角色；返回 `mappable_roles` 与 `unmatched_departments` |
+| 前端 | 「管理员赋权」页新增 SSO 部门映射区块：映射列表、添加/删除、未匹配部门提示 |
+| 审计 | `auth.oidc_provision` 记录部门、映射来源、最终角色、`unmatched_department` |
+| 测试 | `tests/test_governance_idp_mapping.py`（5 例）、`test_governance_oss.py`/`test_oss_oidc.py` 更新、admin UI 用例 5 |
+
+已知取舍：
+
+- 只做首次建号映射；换岗/离组不会自动掉权，离职靠停用账号收口。
+- 部门是扁平名，没有稳定 ID；部门改名会失配，靠「未匹配部门」清单兜底。
+- `name` 缺失时显示名回落工号（不再用部门）。

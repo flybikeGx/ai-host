@@ -157,3 +157,28 @@ test('direct grant page adds a service exception after confirmation',async({page
 
   expect(errors).toEqual([]);
 });
+
+test('admin grant page manages SSO department mappings',async({page})=>{
+  const errors=[];
+  page.on('pageerror',error=>errors.push(error.message));
+
+  await page.goto('/chat');
+  await page.getByRole('button',{name:'权限治理',exact:true}).click();
+  await page.getByRole('button',{name:'管理员赋权',exact:true}).click();
+  await expect(page.getByRole('heading',{name:'管理员赋权',exact:true})).toBeVisible();
+
+  const department='平台部-'+Date.now();
+  await page.getByLabel('IdP 部门名').fill(department);
+  await page.getByLabel('映射角色').selectOption({label:'viewer'});
+  await page.getByRole('button',{name:'添加映射',exact:true}).click();
+  await expect(page.locator('.notice-banner')).toContainText('SSO 部门映射已添加');
+
+  const row=page.locator('.admin-table tbody tr').filter({hasText:department});
+  await expect(row).toBeVisible();
+  await expect(row).toContainText('viewer');
+  await row.getByRole('button',{name:'删除',exact:true}).click();
+  await expect(page.locator('.notice-banner')).toContainText('SSO 部门映射已删除');
+  await expect(page.locator('.admin-table tbody tr').filter({hasText:department})).toHaveCount(0);
+
+  expect(errors).toEqual([]);
+});

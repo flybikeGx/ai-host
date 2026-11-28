@@ -66,6 +66,13 @@ class UserDomainsInput(BaseModel):
     expected: list[str] | None = None
 
 
+class IdpMappingInput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    claim: str = "department"
+    match: str
+    role_id: str
+
+
 class UserServicePermissionsInput(BaseModel):
     model_config = ConfigDict(extra="forbid")
     service_ids: list[str]
@@ -551,6 +558,10 @@ def register(app: FastAPI, config):
     ADMIN_PERMISSIONS = {"system.manage", "domain.manage", "user.manage",
                          "role.manage", "quota.manage"}
 
+    def require_platform_admin(identity: Identity):
+        if not (identity.platform_admin or identity.is_bootstrap):
+            raise IdentityError(403, "admin_grant_forbidden", "只有平台管理员可以管理 SSO 映射")
+
     def require_admin_role_authority(identity: Identity, role_id: str):
         """管理员级角色（含任一 *.manage）只能由平台管理员授予/撤销/修改。
 
@@ -610,6 +621,39 @@ def register(app: FastAPI, config):
         gov.store.get_user(user_id)
         return {"roles": gov.list_user_roles(user_id), "permissions": gov.list_user_permissions(user_id),
                 "protected": is_platform_admin(gov, user_id)}
+
+    @app.get("/api/v1/idp-mappings")
+    def list_idp_mappings(identity: Identity = Depends(get_identity)):
+        require_platform_admin(identity)
+        mappings = gov.store.list_idp_group_mappings()
+        mappable = [role for role in gov.store.list_roles()
+                    if not (set(role["permissions"]) & ADMIN_PERMISSIONS)]
+        return {"items": mappings, "unmatched_departments": gov.store.unmatched_departments(),
+                "mappable_roles": [{"id": role["id"], "name": role["name"],
+                                    "is_builtin": role["is_builtin"]} for role in mappable]}
+
+    @app.post("/api/v1/idp-mappings", status_code=201)
+    def create_idp_mapping(body: IdpMappingInput, identity: Identity = Depends(get_identity)):
+        require_platform_admin(identity)
+        try:
+            role = gov.store.get_role(body.role_id)
+        except ValueError:
+            raise HTTPException(404, "角色不存在")
+        if set(role["permissions"]) & ADMIN_PERMISSIONS:
+            raise IdentityError(403, "admin_grant_forbidden", "管理员级角色不能由 SSO 映射授予")
+        try:
+            return gov.store.create_idp_group_mapping(body.claim, body.match, body.role_id)
+        except ValueError as error:
+            raise HTTPException(400, str(error))
+
+    @app.delete("/api/v1/idp-mappings/{mapping_id}")
+    def delete_idp_mapping(mapping_id: str, identity: Identity = Depends(get_identity)):
+        require_platform_admin(identity)
+        try:
+            gov.store.delete_idp_group_mapping(mapping_id)
+        except ValueError as error:
+            raise HTTPException(404, str(error))
+        return {"ok": True}
 
     @app.get("/api/v1/audit")
     def list_audit(domain_id: str | None = None, user_id: str | None = None, trace_id: str | None = None,
