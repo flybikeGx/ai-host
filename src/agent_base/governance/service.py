@@ -96,6 +96,9 @@ class Governance:
             raise ValueError("账号已停用")
         if user["status"] == "locked" and user["locked_until"] > time.time():
             raise ValueError("账号已锁定，请稍后再试")
+        # 显示名统一为登录ID（工号），兼容此前以部门作为显示名的存量账号
+        if user.get("display_name") != w3account:
+            user = self.store.update_user(user["id"], display_name=w3account)
         self.store.audit(domain_id=user["home_domain_id"], user_id=user["id"], trace_id=None,
                          level="gateway", action="auth.oidc_login",
                          detail={"w3account": w3account, "first_login": first_login,

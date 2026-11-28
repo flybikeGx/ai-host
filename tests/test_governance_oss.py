@@ -52,6 +52,20 @@ def test_identity_second_login_reuses_account(config):
     assert gov.store.get_user_by_w3account("w000002")["id"] == first["user"]["id"]
 
 
+def test_identity_login_syncs_display_name_to_w3account(config):
+    """存量账号（旧逻辑曾用部门作显示名）登录时，显示名纠正为登录ID（工号）。"""
+    gov = Governance(config)
+    first = gov.login_with_identity({"w3account": "w000004",
+                                     "department": "研发部/Agent 平台", "region": "g"})
+    user_id = first["user"]["id"]
+    # 模拟旧逻辑遗留：显示名曾被写成部门
+    gov.store.update_user(user_id, display_name="研发部/Agent 平台")
+    assert gov.store.get_user(user_id)["display_name"] == "研发部/Agent 平台"
+    second = gov.login_with_identity({"w3account": "w000004",
+                                      "department": "研发部/Agent 平台", "region": "g"})
+    assert second["user"]["display_name"] == "w000004"
+
+
 def test_identity_login_audits_oidc(config):
     """OIDC 身份登录写入 auth.oidc_login 审计。"""
     gov = Governance(config)
