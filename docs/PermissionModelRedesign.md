@@ -542,7 +542,7 @@ frontend/src/admin/ConfirmDialog.jsx # 复用 .modal-overlay 样式
 | P3 ✅ | `GET /users` 分页 + `PUT /users/{id}/roles` + `PUT /users/{id}/domains` + 页面 3 | 已落地（2026-11-28） | 分页、搜索、多角色并集正确；409 生效 |
 | P4 ✅ | `GET /service-access` + `PUT /users/{id}/service-permissions` + 页面 4 | 已落地（2026-11-28） | 继承格服务端拒绝 |
 | P5 ✅ | SSO 部门映射：表 + 首次建号解析 + 管理员赋权页区块（§13） | 已落地（2026-11-28） | 新账号按部门拿到角色；未命中回落默认角色 |
-| P6 | 删旧 grant UI、文档、存量清理 | 是 | 全量回归 |
+| P6 ✅ | 删旧 grant UI、文档、存量清理 | 已落地（2026-11-28） | 全量回归 |
 
 **P0 是关键路径**：求值语义变了，但没有新表数据时结果与今天一致，可以安全先合。
 
@@ -878,3 +878,17 @@ SSO 部门映射                                       [新增映射]
 - 只做首次建号映射；换岗/离组不会自动掉权，离职靠停用账号收口。
 - 部门是扁平名，没有稳定 ID；部门改名会失配，靠「未匹配部门」清单兜底。
 - `name` 缺失时显示名回落工号（不再用部门）。
+
+
+### 14.8 P6 收尾记录（as-built，2026-11-28）
+
+| 项 | 变更 |
+|---|---|
+| 旧授权入口 | 删除「服务 / Gateway」里的「设置权限（按权限域 + 群组授权）」整块；`AdminPage` 不再加载 users；授权统一走角色矩阵 / 成员授权 / 直授例外 |
+| deny 存量 | 新增 `scripts/cleanup_legacy_grants.py`：默认 dry-run 导出 `effect='deny'` 行，`--apply` 才删除；`ControlStore.legacy_deny_grants` 提供数据 |
+| 文档 | `GOVERNANCE_DESIGN.md` §4 与 `ServiceGatewayPermissions.md` 顶部标注「已被取代」，指向本文 |
+
+尚未决定（保持现状）：
+
+- `task.* / resource.* / file.*` 仍按全局权限管理，未引入通用资源分组。
+- 授予域内角色时**不自动补域成员**，需要在成员授权抽屉里手动勾选。

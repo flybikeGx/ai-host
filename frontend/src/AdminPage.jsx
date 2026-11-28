@@ -1,5 +1,5 @@
 import React,{useCallback,useEffect,useState} from 'react';
-import {BookOpen,ChevronRight,LoaderCircle,Menu,Plus,RefreshCw,Server,ShieldCheck,Trash2,Users,X} from 'lucide-react';
+import {BookOpen,ChevronRight,LoaderCircle,Menu,Plus,RefreshCw,Server,ShieldCheck,Trash2} from 'lucide-react';
 import {api} from '../../first_party/_shared/frontend/api.js';
 import RoleMatrixPage from './RoleMatrixPage';
 import ServiceGroupPage from './ServiceGroupPage';
@@ -10,13 +10,12 @@ import './admin.css';
 
 
 function useAdminData(){
-  const [data,setData]=useState({users:[],roles:[],domains:[],groups:[],audit:[],agents:[],services:[]});
+  const [data,setData]=useState({roles:[],domains:[],groups:[],audit:[],agents:[],services:[]});
   const [busy,setBusy]=useState(true),[error,setError]=useState(''),[revision,setRevision]=useState(0);
   const reload=useCallback(async()=>{
     setError('');
     try{
-      const [users,roles,domains,groups,audit,agents,services]=await Promise.all([
-        api('v1/users').then(page=>page.items||page).catch(()=>[]),
+      const [roles,domains,groups,audit,agents,services]=await Promise.all([
         api('v1/roles').catch(()=>[]),
         api('v1/domains').catch(()=>[]),
         api('v1/groups').catch(()=>[]),
@@ -24,7 +23,7 @@ function useAdminData(){
         api('v1/agents').catch(()=>[]),
         api('v1/registry/services').catch(()=>[]),
       ]);
-      setData({users,roles,domains,groups,audit,agents,services});
+      setData({roles,domains,groups,audit,agents,services});
     }catch(e){setError(e.message||'加载失败');}
     finally{setBusy(false);}
   },[revision]);
@@ -32,16 +31,13 @@ function useAdminData(){
   return {data,busy,error,refresh:()=>setRevision(r=>r+1)};
 }
 
-function ServicesPanel({data,canWrite,canEdit,canGrant,notice}){
+function ServicesPanel({data,canWrite,canEdit,notice}){
   const [selected,setSelected]=useState(null);
   const [name,setName]=useState(''),[domain,setDomain]=useState(''),[group,setGroup]=useState('');
   const [transport,setTransport]=useState('remote'),[endpoint,setEndpoint]=useState('');
   const [cred,setCred]=useState(''),[desc,setDesc]=useState('');
   const [editGroup,setEditGroup]=useState('');
   const [checkResult,setCheckResult]=useState(null),[serverJson,setServerJson]=useState(null);
-  const [grantUser,setGrantUser]=useState(''),[grantRole,setGrantRole]=useState('');
-  const [grantPerm,setGrantPerm]=useState(''),[grantDomain,setGrantDomain]=useState(''),[grantGroup,setGrantGroup]=useState('');
-  const [userGrants,setUserGrants]=useState(null);
   const domainName=id=>id?data.domains.find(d=>d.id===id)?.name||id:'—';
   const groupName=id=>id?data.groups.find(g=>g.id===id)?.name||id:'—';
   const serviceGroups=data.groups.filter(g=>g.kind==='service');
@@ -50,12 +46,6 @@ function ServicesPanel({data,canWrite,canEdit,canGrant,notice}){
   const check=async s=>{const r=await api(`v1/registry/services/${s.id}/check`,{method:'POST',body:{}});setCheckResult(r);notice(r.ok?'健康检查通过':'健康检查失败');};
   const showJson=async s=>{setServerJson(await api(`v1/registry/services/${s.id}/server-json`));};
   const assignGroup=async()=>{await api(`v1/registry/services/${selected.id}`,{method:'PATCH',body:{group_id:editGroup||null}});setEditGroup('');notice('群组已更新');};
-  const grantRoleFn=async()=>{await api('v1/grants/roles',{method:'POST',body:{user_id:grantUser,role_id:grantRole,domain_id:grantDomain||null,group_id:grantGroup||null}});notice('角色已授予');setUserGrants(null);};
-  const grantPermFn=async()=>{await api('v1/grants/permissions',{method:'POST',body:{user_id:grantUser,permission:grantPerm,domain_id:grantDomain||null,group_id:grantGroup||null,effect:'allow'}});notice('权限已授予');setUserGrants(null);};
-  const loadGrants=async()=>{if(!grantUser)return;setUserGrants(await api(`v1/users/${grantUser}/grants`));};
-  const revokeRole=async id=>{await api(`v1/grants/roles/${id}`,{method:'DELETE'});notice('角色授权已撤销');setUserGrants(await api(`v1/users/${grantUser}/grants`));};
-  const revokePerm=async id=>{await api(`v1/grants/permissions/${id}`,{method:'DELETE'});notice('权限授权已撤销');setUserGrants(await api(`v1/users/${grantUser}/grants`));};
-  const scopeLabel=(domainId,groupId)=>`域:${domainId?domainName(domainId):'全局'} · 组:${groupId?groupName(groupId):'—'}`;
   return <section className="admin-panel">
     <h2><Server size={16}/>服务 / Gateway</h2>
     <div className="admin-grid">
@@ -90,29 +80,7 @@ function ServicesPanel({data,canWrite,canEdit,canGrant,notice}){
           <label>说明<input value={desc} onChange={e=>setDesc(e.target.value)}/></label>
           <button className="admin-btn" onClick={create} disabled={!name||!domain||!endpoint}><Plus size={13}/>注册</button>
         </>}
-        <h3>设置权限（按权限域 + 群组授权）</h3>
-        <label>用户<select value={grantUser} onChange={e=>{setGrantUser(e.target.value);setUserGrants(null);}}><option value="">选择用户</option>{data.users.map(u=><option key={u.id} value={u.id}>{u.username}</option>)}</select></label>
-        <label>角色<select value={grantRole} onChange={e=>setGrantRole(e.target.value)}><option value="">不授予角色</option>{data.roles.map(r=><option key={r.id} value={r.id}>{r.name}</option>)}</select></label>
-        <label>直授权限<select value={grantPerm} onChange={e=>setGrantPerm(e.target.value)}><option value="">不直授</option>{['service.read','service.write','service.manage','tool.execute'].map(p=><option key={p} value={p}>{p}</option>)}</select></label>
-        <label>权限域<select value={grantDomain} onChange={e=>setGrantDomain(e.target.value)}><option value="">全局 / 跨域</option>{data.domains.map(d=><option key={d.id} value={d.id}>{d.name}</option>)}</select></label>
-        <label>群组<select value={grantGroup} onChange={e=>setGrantGroup(e.target.value)}><option value="">不按组</option>{serviceGroups.map(g=><option key={g.id} value={g.id}>{g.name}</option>)}</select></label>
-        {canGrant&&<>
-          <div className="admin-btn-row">
-            <button className="admin-btn" onClick={grantRoleFn} disabled={!grantUser||!grantRole||!!userGrants?.protected}><ShieldCheck size={13}/>授予角色</button>
-            <button className="admin-btn" onClick={grantPermFn} disabled={!grantUser||!grantPerm||!!userGrants?.protected}>授予权限</button>
-            <button className="admin-btn" onClick={loadGrants} disabled={!grantUser}><RefreshCw size={13}/>现有授权</button>
-          </div>
-          {userGrants&&<div className="admin-grants">
-            <h4>现有授权 · 撤销后重新授予即「更改」</h4>
-            {userGrants.protected&&<p className="admin-protected"><ShieldCheck size={12}/>平台管理员：权限不可修改 / 撤销</p>}
-            {!userGrants.roles?.length&&!userGrants.permissions?.length&&<p className="muted">该用户暂无角色 / 权限授权。</p>}
-            <ul className="admin-member-list">
-              {userGrants.roles?.map(g=><li key={`r-${g.id}`}><span><code>{g.role_name}</code><small>{scopeLabel(g.domain_id,g.group_id)}</small></span>{!userGrants.protected&&<button onClick={()=>revokeRole(g.id)} title="撤销角色授权"><X size={12}/></button>}</li>)}
-              {userGrants.permissions?.map(g=><li key={`p-${g.id}`}><span><code>{g.permission}</code><small>{scopeLabel(g.domain_id,g.group_id)}{g.effect==='deny'?' · 拒绝':''}</small></span>{!userGrants.protected&&<button onClick={()=>revokePerm(g.id)} title="撤销权限授权"><X size={12}/></button>}</li>)}
-            </ul>
-          </div>}
-        </>}
-        <p className="admin-hint">收窄规则：服务设了群组后，仅被授予该群组的用户可见；未设群组则按权限域可见。跨域群组仅平台管理员可建 / 赋。授权不可原地修改，撤销后按新域 / 群组重新授予即可。</p>
+        <p className="admin-hint">授权请用「角色权限」「成员授权」「直授例外」；分组请用「服务与分组」。</p>
       </div>
     </div>
   </section>;
@@ -137,7 +105,6 @@ export default function AdminPage({identity,onOpenNav}){
   const canRoles=platformAdmin||can('role.manage');
   const canWrite=platformAdmin||can('service.manage');
   const canServicesWrite=platformAdmin||can('service.manage')||can('service.write');
-  const canGrant=platformAdmin||can('role.manage');
   const isAdmin=canUsers||canGroups||canServices||canAudit;
   useEffect(()=>{if(!isAdmin)return;if(!canUsers&&tab==='users')setTab(canGroups?'groups':(canServices?'services':'audit'));},[isAdmin,canUsers,canGroups,canServices,tab]);
   const flag=msg=>{setNotice(msg);setTimeout(()=>setNotice(''),3000);refresh();};
@@ -154,7 +121,7 @@ export default function AdminPage({identity,onOpenNav}){
     {tab==='direct'&&<DirectGrantPage notice={flag}/>}
     {tab==='admingrant'&&<AdminGrantPage notice={flag}/>}
     {tab==='groups'&&<ServiceGroupPage identity={identity} notice={flag}/>}
-    {tab==='services'&&<ServicesPanel data={data} canWrite={canWrite} canEdit={canServicesWrite} canGrant={canGrant} notice={flag}/>}
+    {tab==='services'&&<ServicesPanel data={data} canWrite={canWrite} canEdit={canServicesWrite} notice={flag}/>}
     {tab==='audit'&&<AuditPanel data={data}/>}
   </main>;
 }

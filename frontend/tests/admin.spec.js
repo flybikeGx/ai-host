@@ -4,7 +4,9 @@ test.beforeEach(async ({page})=>{
   // Admin console needs a real session once accounts exist; bootstrapping is idempotent.
   await page.request.post('/fixture/auth/setup');
   await page.goto('/login');
-  if(await page.locator('#login-username').count()){
+  // React 渲染有延迟：显式等待登录表单或已登录跳转，避免 count() 抢跑。
+  await page.locator('#login-username').waitFor({state:'visible',timeout:5000}).catch(()=>{});
+  if(await page.locator('#login-username').isVisible()){
     await page.locator('#login-username').fill('admin');
     await page.locator('#login-password').fill('fixture-browser-password');
     await page.getByRole('button',{name:/登录工作空间/}).click();

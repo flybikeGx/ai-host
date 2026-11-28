@@ -573,6 +573,18 @@ class ControlStore:
         return [{"department": name, "count": count}
                 for name, count in sorted(counts.items(), key=lambda item: (-item[1], item[0]))]
 
+    def legacy_deny_grants(self) -> list[dict]:
+        """v1 之前写入的 ``effect='deny'`` 直授；现在不再参与求值，供清理脚本导出。"""
+        with self.connection() as conn:
+            rows = conn.execute(
+                "SELECT up.id, u.username, p.name AS permission, up.domain_id, up.group_id,"
+                " up.granted_at FROM user_permissions up"
+                " JOIN users u ON u.id=up.user_id"
+                " JOIN permissions p ON p.id=up.permission_id"
+                " WHERE up.is_active=1 AND up.effect='deny'"
+                " ORDER BY u.username, p.name").fetchall()
+        return [dict(row) for row in rows]
+
     def role_usage(self, role_id: str) -> dict:
         """角色的引用计数：活跃用户授权与 SSO 映射。删除前必须为 0。"""
         with self.connection() as conn:

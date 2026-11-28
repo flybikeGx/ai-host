@@ -163,6 +163,10 @@ flowchart TB
 
 ---
 
+> **已被取代（2026-11-28）**：权限模型以 [`docs/PermissionModelRedesign.md`](docs/PermissionModelRedesign.md) 为准。
+> 下文 §4.1 保留为历史设计；其中「按域/组授权 + deny 优先」的语义已不再生效，现行模型是
+> 全局角色 + 服务组开关 + 只加不减的个人直授。
+
 ## 4. 身份与域映射（workspace_id ↔ domain_id）
 
 **融合裁决**：把 agent-base 的 `workspace_id` 映射为治理层的 `domain_id`（首版 1:1），agent-base 实例 = 「一个 domain 的执行实例」。

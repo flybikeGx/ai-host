@@ -385,3 +385,15 @@ def test_refresh_and_per_request_account_revalidation(config, monkeypatch):
 def test_malformed_tokens_are_value_errors(token):
     with pytest.raises(ValueError):
         auth.decode_token(token, 'fixture-secret')
+
+
+def test_legacy_deny_grants_listed_for_cleanup(config):
+    """v1 之后 deny 不再参与求值，但可被清理脚本导出。"""
+    gov = Governance(config)
+    gov.bootstrap(admin_password="pw")
+    domain = gov.list_domains()[0]
+    user = gov.create_user("legacy", password="pw", home_domain_id=domain["id"])
+    gov.grant_permission(user["id"], "agent.run", effect="deny", domain_id=domain["id"])
+    rows = gov.store.legacy_deny_grants()
+    assert [row["permission"] for row in rows] == ["agent.run"]
+    assert rows[0]["username"] == "legacy"
