@@ -137,6 +137,7 @@ class ServiceInput(BaseModel):
     transport: str = "remote"
     endpoint: str | dict | None = None
     group_id: str | None = None
+    group_ids: list[str] = Field(default_factory=list)
     credential_ref: str | None = None
     description: str = ""
 
@@ -437,8 +438,8 @@ def register(app: FastAPI, config):
         groups = gov.list_groups(domain_id)
         counts: dict[str, int] = {}
         for service in gov.store.list_services():
-            if service.get("group_id"):
-                counts[service["group_id"]] = counts.get(service["group_id"], 0) + 1
+            for group_id in service.get("group_ids") or ([service["group_id"]] if service.get("group_id") else []):
+                counts[group_id] = counts.get(group_id, 0) + 1
         if request is not None:
             for agent in request.app.state.repositories.list():
                 if agent.get("group_id"):
@@ -505,7 +506,7 @@ def register(app: FastAPI, config):
         if group["kind"] == "service":
             service = gov.store.get_service(member_id)
             require_group_scope(identity, service["domain_id"])
-            return gov.set_service_group(member_id, group_id, actor=who, trace_id=payload.get("jti"))
+            return gov.add_service_group(member_id, group_id, actor=who, trace_id=payload.get("jti"))
         member = request.app.state.repositories.get(member_id)
         require_group_scope(identity, member.get("domain_id"))
         request.app.state.repositories.update(member_id, group_id=group_id)
@@ -521,9 +522,9 @@ def register(app: FastAPI, config):
         group = scoped_group(group_id, identity)
         if group["kind"] == "service":
             service = gov.store.get_service(member_id)
-            if service["group_id"] != group_id:
+            if group_id not in (service.get("group_ids") or []):
                 raise HTTPException(404, "成员不在该分组")
-            return gov.set_service_group(member_id, None, actor=who, trace_id=payload.get("jti"))
+            return gov.remove_service_group(member_id, group_id, actor=who, trace_id=payload.get("jti"))
         member = request.app.state.repositories.get(member_id)
         if member.get("group_id") != group_id:
             raise HTTPException(404, "成员不在该分组")
@@ -671,8 +672,11 @@ def register(app: FastAPI, config):
     def registry_register(body: ServiceInput, payload: dict = Depends(permission("service.write")),
                           who: str = Depends(actor), identity: Identity = Depends(get_identity)):
         require_domain_scope(identity, body.domain_id)
+        for group_id in body.group_ids:
+            require_group_scope(identity, scoped_group(group_id, identity)["domain_id"])
         return registry.register(body.domain_id, body.name, body.transport, body.endpoint or "",
-                                 group_id=body.group_id, credential_ref=body.credential_ref,
+                                 group_id=body.group_id, group_ids=body.group_ids,
+                                 credential_ref=body.credential_ref,
                                  description=body.description, actor=who, trace_id=payload.get("jti"))
 
     @app.get("/api/v1/registry/services/{service_id}")
@@ -684,11 +688,15 @@ def register(app: FastAPI, config):
     def registry_update(service_id: str, body: dict, payload: dict = Depends(current_user),
                         who: str = Depends(actor), identity: Identity = Depends(get_identity)):
         service = scoped_service(service_id, identity, permission="service.write", write=True)
-        allowed = {"name", "transport", "endpoint", "credential_ref", "group_id", "status", "description"}
+        allowed = {"name", "transport", "endpoint", "credential_ref", "group_id", "group_ids",
+                   "status", "description"}
         fields = {k: body[k] for k in allowed if k in body}
-        if "group_id" in fields and fields["group_id"] is not None:
+        group_ids = fields.get("group_ids")
+        if group_ids is None and "group_id" in fields:
+            group_ids = [fields["group_id"]] if fields["group_id"] else []
+        for group_id in group_ids or []:
             try:
-                group = gov.store.get_group(fields["group_id"])
+                group = gov.store.get_group(group_id)
             except ValueError:
                 raise HTTPException(404, "分组不存在")
             require_group_scope(identity, group["domain_id"])

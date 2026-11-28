@@ -55,3 +55,72 @@ def test_groups_report_members_and_enforce_domain(config, monkeypatch):
         # 清空分组。
         assert client.patch(f"/api/v1/registry/services/{service['id']}", headers=admin,
                             json={"group_id": None}).status_code == 200
+
+
+def test_service_can_belong_to_multiple_groups(config, monkeypatch):
+    with _client(config, monkeypatch) as client:
+        gov = client.app.state.governance
+        admin = _admin_headers(client)
+        domain = next(d for d in client.get("/api/v1/domains", headers=admin).json()
+                      if d["code"] == "default")
+        g1 = client.post("/api/v1/groups", headers=admin,
+                         json={"domain_id": domain["id"], "kind": "service", "name": "G1"}).json()
+        g2 = client.post("/api/v1/groups", headers=admin,
+                         json={"domain_id": domain["id"], "kind": "service", "name": "G2"}).json()
+
+        created = client.post("/api/v1/registry/services", headers=admin,
+                              json={"domain_id": domain["id"], "name": "multi",
+                                    "group_ids": [g1["id"], g2["id"]],
+                                    "endpoint": "https://example.invalid/m"}).json()
+        assert sorted(created["group_ids"]) == sorted([g1["id"], g2["id"]])
+
+        listed = client.get("/api/v1/registry/services", headers=admin).json()
+        service = next(item for item in listed if item["id"] == created["id"])
+        assert sorted(service["group_ids"]) == sorted([g1["id"], g2["id"]])
+
+        groups = {group["name"]: group for group in client.get("/api/v1/groups", headers=admin).json()}
+        assert groups["G1"]["member_count"] == 1 and groups["G2"]["member_count"] == 1
+
+        # 从单个组移除只影响该组，服务仍保留在另一个组。
+        assert client.delete(f"/api/v1/groups/{g2['id']}/members/{created['id']}",
+                             headers=admin).status_code == 200
+        service = gov.store.get_service(created["id"])
+        assert service["group_ids"] == [g1["id"]]
+
+        # 全量替换为单组，兼容旧调用。
+        patched = client.patch(f"/api/v1/registry/services/{created['id']}", headers=admin,
+                               json={"group_id": g2["id"]})
+        assert patched.status_code == 200
+        assert patched.json()["group_ids"] == [g2["id"]]
+
+        # 删除所在分组后，服务回到未分组而不是被删。
+        assert client.delete(f"/api/v1/groups/{g2['id']}", headers=admin).status_code == 200
+        assert gov.store.get_service(created["id"])["group_ids"] == []
+
+
+def test_multi_group_service_is_visible_through_either_group(config):
+    from agent_base.governance.registry import ServiceRegistry
+    from agent_base.governance.service import Governance
+    from agent_base.identity import Identity
+
+    gov = Governance(config)
+    gov.bootstrap(admin_password="pw")
+    domain = gov.list_domains()[0]
+    registry = ServiceRegistry(gov.store)
+    g1 = gov.create_group(domain["id"], "service", "G1")
+    g2 = gov.create_group(domain["id"], "service", "G2")
+    service = registry.register(domain["id"], "multi", group_ids=[g1["id"], g2["id"]],
+                                endpoint="https://example.invalid/m")
+
+    def person(name, group_ids):
+        role = gov.create_role(f"{name}-role", group_ids=group_ids)
+        user = gov.create_user(name, password="pw")
+        gov.add_membership(user["id"], domain["id"])
+        gov.grant_role(user["id"], role["id"])
+        return Identity(user["id"], name, "person", False, domain["id"],
+                        frozenset({domain["id"]}), domain["id"],
+                        frozenset(gov.effective_permissions(user["id"], domain["id"])), "jwt")
+
+    assert {item["id"] for item in registry.visible(person("via-g1", [g1["id"]]))} == {service["id"]}
+    assert {item["id"] for item in registry.visible(person("via-g2", [g2["id"]]))} == {service["id"]}
+    assert registry.visible(person("via-none", [])) == []

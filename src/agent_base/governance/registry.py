@@ -153,10 +153,12 @@ class ServiceRegistry:
 
     # ---- 注册 / 目录 ----
     def register(self, domain_id: str, name: str, transport: str = "remote", endpoint="", *,
-                 group_id: str | None = None, credential_ref: str | None = None, description: str = "",
+                 group_id: str | None = None, group_ids: list[str] | None = None,
+                 credential_ref: str | None = None, description: str = "",
                  actor: str | None = None, trace_id: str | None = None) -> dict:
         endpoint = self._normalize_endpoint(transport, endpoint)
         service = self.store.create_service(domain_id, name, transport, endpoint, group_id=group_id,
+                                            group_ids=group_ids,
                                             credential_ref=credential_ref, description=description)
         self._audit(domain_id, actor, trace_id, "service.register",
                     {"service_id": service["id"], "name": name, "transport": transport})

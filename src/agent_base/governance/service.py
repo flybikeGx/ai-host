@@ -432,13 +432,18 @@ class Governance:
                                                         "kind": group["kind"]})
         return {"ok": True}
 
-    def set_service_group(self, service_id: str, group_id: str | None, *, actor: str | None = None,
+    def add_service_group(self, service_id: str, group_id: str, *, actor: str | None = None,
                           trace_id: str | None = None) -> dict:
-        """把注册服务移入/移出某个 service 分组，并记录成员审计。"""
-        service = self.store.update_service(service_id, group_id=group_id)
-        action = "group.member_add" if group_id else "group.member_remove"
+        service = self.store.add_service_group(service_id, group_id)
         self.store.audit(domain_id=service["domain_id"], user_id=actor, trace_id=trace_id, level="gateway",
-                         action=action, detail={"group_id": group_id, "service_id": service_id})
+                         action="group.member_add", detail={"group_id": group_id, "service_id": service_id})
+        return service
+
+    def remove_service_group(self, service_id: str, group_id: str, *, actor: str | None = None,
+                             trace_id: str | None = None) -> dict:
+        service = self.store.remove_service_group(service_id, group_id)
+        self.store.audit(domain_id=service["domain_id"], user_id=actor, trace_id=trace_id, level="gateway",
+                         action="group.member_remove", detail={"group_id": group_id, "service_id": service_id})
         return service
 
     # ---- 成员 / 授权 ----

@@ -23,6 +23,7 @@ export default function ServiceGroupPage({identity,notice}){
   const [cross,setCross]=useState(false);
   const [groupDomain,setGroupDomain]=useState('');
   const [pendingDelete,setPendingDelete]=useState(null);
+  const [editing,setEditing]=useState(null);
   const [busy,setBusy]=useState(true);
   const [error,setError]=useState('');
   const [savingId,setSavingId]=useState('');
@@ -51,11 +52,27 @@ export default function ServiceGroupPage({identity,notice}){
   const groupsFor=row=>groups.filter(group=>group.kind===kind
     &&(group.domain_id===null||group.domain_id===row.domain_id));
 
+  const openEditor=row=>setEditing({row,selected:new Set(row.group_ids||[])});
+
+  const toggleEditing=groupId=>setEditing(current=>{
+    const selected=new Set(current.selected);
+    selected.has(groupId)?selected.delete(groupId):selected.add(groupId);
+    return {...current,selected};
+  });
+
+  const saveEditing=async()=>{
+    if(!editing)return;
+    try{
+      await api(`v1/registry/services/${editing.row.id}`,{method:'PATCH',body:{group_ids:[...editing.selected]}});
+      notice?.(`已更新「${editing.row.name}」的分组`);setEditing(null);load();
+    }catch(e){setError(e.message||'保存分组失败');}
+  };
+
   const changeGroup=async(row,value)=>{
     setSavingId(row.id);setError('');
     try{
       if(kind==='service'){
-        await api(`v1/registry/services/${row.id}`,{method:'PATCH',body:{group_id:value||null}});
+        await api(`v1/registry/services/${row.id}`,{method:'PATCH',body:{group_ids:value?[value]:[]}});
       }else if(value){
         await api(`v1/groups/${value}/members/${row.id}`,{method:'PUT'});
       }else if(row.group_id){
@@ -90,7 +107,7 @@ export default function ServiceGroupPage({identity,notice}){
 
   return <section className="admin-panel">
     <h2><Server size={16}/>服务与分组</h2>
-    <p className="admin-hint">每个服务/Agent 最多属于一个组。组开关在「角色权限」里授予使用权限。</p>
+    <p className="admin-hint">服务可以同时属于多个组；Agent 目前只能属于一个组。组开关在「角色权限」里授予使用权限。</p>
     {error&&<div className="error-banner page-level" role="alert"><span>{error}</span></div>}
     <nav className="admin-tabs">{['service','agent'].map(value=><button key={value}
       className={kind===value?'active':''} onClick={()=>setKind(value)}>{kindText[value]}</button>)}</nav>
@@ -103,13 +120,20 @@ export default function ServiceGroupPage({identity,notice}){
             {rows.map(row=><tr key={row.id}>
               <td>{kind==='service'?row.name:agentName(row)}</td>
               <td>
-                <select value={row.group_id||''} disabled={savingId===row.id}
-                  onChange={event=>changeGroup(row,event.target.value)} aria-label={`${kind==='service'?row.name:agentName(row)} 的所属组`}>
-                  <option value="">未分组</option>
-                  {groupsFor(row).map(group=><option key={group.id} value={group.id}>
-                    {group.name}{group.domain_id===null?'（跨域）':''}
-                  </option>)}
-                </select>
+                {kind==='service'
+                  ? <div className="service-group-cell">
+                      {(row.group_ids||[]).map(groupId=><span key={groupId} className="role-chip">
+                        {groups.find(group=>group.id===groupId)?.name||groupId}</span>)}
+                      {!(row.group_ids||[]).length&&<span className="muted">未分组</span>}
+                      <button className="admin-link" onClick={()=>openEditor(row)}>编辑</button>
+                    </div>
+                  : <select value={row.group_id||''} disabled={savingId===row.id}
+                      onChange={event=>changeGroup(row,event.target.value)} aria-label={`${agentName(row)} 的所属组`}>
+                      <option value="">未分组</option>
+                      {groupsFor(row).map(group=><option key={group.id} value={group.id}>
+                        {group.name}{group.domain_id===null?'（跨域）':''}
+                      </option>)}
+                    </select>}
               </td>
               {showDomains&&<td>{domainName(row.domain_id)}</td>}
               {kind==='service'&&<td>{row.transport}</td>}
@@ -147,6 +171,16 @@ export default function ServiceGroupPage({identity,notice}){
         </div>
       </div>
     </div>
+    {editing&&<ConfirmDialog title={`编辑「${editing.row.name}」的分组`}
+      body={<div className="member-options">
+        {groupsFor(editing.row).map(group=><label key={group.id} className="member-option">
+          <input type="checkbox" checked={editing.selected.has(group.id)}
+            onChange={()=>toggleEditing(group.id)}/>
+          <span>{group.name}{group.domain_id===null?'（跨域）':''}</span>
+        </label>)}
+        {!groupsFor(editing.row).length&&<span className="muted">暂无可用分组</span>}
+      </div>}
+      confirmLabel="保存" onCancel={()=>setEditing(null)} onConfirm={saveEditing}/>}
     {pendingDelete&&<ConfirmDialog title={`删除${kindText[kind]}「${pendingDelete.name}」`}
       body={<p>组内资源会回到未分组；靠该组获得的角色权限将立即失效。此操作不可撤销。</p>}
       confirmLabel="删除" danger onCancel={()=>setPendingDelete(null)} onConfirm={removeGroup}/>}

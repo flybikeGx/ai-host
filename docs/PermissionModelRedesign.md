@@ -30,7 +30,7 @@
 | 什么 | `role_permissions(role_id, permission_id)`，22 个 `resource.action` | `governance/store.py:87` |
 | 哪里 | 当前域（`X-Domain-Id`）+ 资源群组收窄 | `identity.py:172`、`rbac.py:11` |
 | 例外 | `user_permissions(effect=allow/deny)` | `governance/store.py:107` |
-| 资源 | `groups(kind=service\|agent)`、`services.group_id` | `governance/store.py:112/121` |
+| 资源 | `groups(kind=service\|agent)`、`services.group_id`、新增 `service_groups` 多对多 | `governance/store.py` |
 
 求值链（v1）：`effective_permissions = 角色权限并集 ∪ 直授 allow`，没有 deny。
 
@@ -56,7 +56,7 @@
 | 概念 | 定义 | 管理页面 |
 |---|---|---|
 | 角色 | 全局权限模板。组件 = 全局权限集合 + (组, 权限) 集合 | 页面 1 |
-| 服务组 | 一组服务的集合，带归属域（`NULL` = 跨域）。服务只属于一个组 | 页面 2 |
+| 服务组 | 一组服务的集合，带归属域（`NULL` = 跨域）。一个服务可以同时属于多个组 | 页面 2 |
 | 授权 | 用户 ↔ 角色（多对多）；用户 ↔ 服务直授（稀疏例外） | 页面 3 / 4 |
 
 域的作用：
@@ -152,7 +152,7 @@ users ──< user_roles >── roles ──< role_permissions >── permissi
 users ──< user_service_permissions >── services
 users ──< user_domains >── domains
 groups ── domain_id ──> domains
-services ── group_id ──> groups
+services >──< service_groups >──< groups   (一个服务可属多组)
 ```
 
 ---
@@ -432,7 +432,7 @@ frontend/src/admin/ConfirmDialog.jsx # 复用 .modal-overlay 样式
 
 - 主表：`服务 | 所属组 | 域 | 传输 | 状态 | 操作`。所属组是单值下拉，改完即存（`PATCH /registry/services/{id}`）。
 - 侧栏：分组列表（名称、kind、域/跨域、成员数），支持新建/删除；跨域分组仅平台管理员可建（沿用 `require_group_scope`）。
-- 明确提示：**一个服务只能属于一个组**；要共享给多个组目前不支持（如需，另立方案）。
+- 服务可以同时属于多个组：行内展示分组 chips，「编辑」打开勾选弹窗，保存时全量提交 `group_ids`。
 
 ### 6.4 页面 3 · 成员授权
 
@@ -543,6 +543,7 @@ frontend/src/admin/ConfirmDialog.jsx # 复用 .modal-overlay 样式
 | P4 ✅ | `GET /service-access` + `PUT /users/{id}/service-permissions` + 页面 4 | 已落地（2026-11-28） | 继承格服务端拒绝 |
 | P5 ✅ | SSO 部门映射：表 + 首次建号解析 + 管理员赋权页区块（§13） | 已落地（2026-11-28） | 新账号按部门拿到角色；未命中回落默认角色 |
 | P6 ✅ | 删旧 grant UI、文档、存量清理 | 已落地（2026-11-28） | 全量回归 |
+| P7 ✅ | 服务 ↔ 组改为多对多（`service_groups`） | 已落地（2026-11-28） | 服务可属多组；任一组授权即生效 |
 
 **P0 是关键路径**：求值语义变了，但没有新表数据时结果与今天一致，可以安全先合。
 
@@ -585,7 +586,7 @@ frontend/src/admin/ConfirmDialog.jsx # 复用 .modal-overlay 样式
 3. **直授格子**是「完全不可改」还是「不可降、可升」？（当前按完全锁死设计）
 4. **内置角色**是否保持只读？（现有约束是只读，管理员需自建角色）
 5. **角色删除**：有引用时禁止（建议）还是级联撤销？
-6. **一个服务多组**是否需要？（当前单组，若需要要改 `services.group_id`）
+6. ~~一个服务多组是否需要？~~ 已确认需要，P7 改为 `service_groups` 多对多。
 7. **IdP 来源字段**：已确认为 `department`（单值扁平部门名），无 groups 数组；显示名用 `name`、工号作 ID，见 §13.3.4 与 §6.7。
 
 ---
@@ -911,3 +912,22 @@ SSO 部门映射                                       [新增映射]
 后端能力全部保留（`domains`、`user_domains`、跨域组、多域 API 均未删除），只是 UI 在 `domains.length == 1` 时收起。创建第二个域后，相关控件会自动出现。
 
 注意：`_bind_default_domain` 只在“单域 + 未指定归属域”时自动补成员；一旦存在多个域就恢复显式管理，避免静默把人加进默认域。
+
+
+### 14.10 服务多组（2026-11-28）
+
+需求确认：一个服务可能同时属于多个组。落地为多对多：
+
+| 层 | 变更 |
+|---|---|
+| 数据 | 新增 `service_groups(service_id, group_id)`；`_migrate` 把旧 `services.group_id` 幂等回填；`services.group_id` 保留为「第一个组」的兼容镜像 |
+| 存储 | `create_service(group_ids=...)`、`update_service(group_ids=...)`、`add_service_group` / `remove_service_group`、`services_in_group` 走关联表；删除分组会重算镜像列 |
+| 求值 | `ResourceAccess` 支持 `group_ids`：任一组的权限命中即通过；旧单值 `group_id` 仍兼容（Agent 仍是单组） |
+| API | `POST/PATCH /registry/services` 接受 `group_ids`；`PATCH` 仍兼容 `group_id`（等价于单元素全量替换）；组成员 PUT/DELETE 改为增删单个组 |
+| 前端 | 「服务与分组」行内显示分组 chips，「编辑」弹窗勾选多个组；服务详情只展示分组，编辑统一到该页 |
+
+语义：
+
+- 角色只要覆盖其中任意一个组，就能使用该服务（权限取并集）。
+- 从一个组移除不影响其他组；删除某个组只移除该组成员关系。
+- Agent 仍是单组（`repositories.group_id`），本次不改。

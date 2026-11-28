@@ -143,6 +143,10 @@ CREATE TABLE IF NOT EXISTS services (
     status TEXT NOT NULL DEFAULT 'active', description TEXT NOT NULL DEFAULT '',
     created REAL NOT NULL, updated REAL NOT NULL
 );
+CREATE TABLE IF NOT EXISTS service_groups (
+    service_id TEXT NOT NULL, group_id TEXT NOT NULL,
+    PRIMARY KEY(service_id, group_id)
+);
 CREATE TABLE IF NOT EXISTS service_tools (
     id TEXT PRIMARY KEY, service_id TEXT NOT NULL, name TEXT NOT NULL,
     description TEXT NOT NULL DEFAULT '', input_schema TEXT NOT NULL DEFAULT '{}',
@@ -161,6 +165,7 @@ CREATE INDEX IF NOT EXISTS idp_map_claim ON idp_group_mappings(claim);
 CREATE INDEX IF NOT EXISTS audit_at ON audit_log(at);
 CREATE INDEX IF NOT EXISTS services_domain ON services(domain_id);
 CREATE INDEX IF NOT EXISTS service_tools_service ON service_tools(service_id);
+CREATE INDEX IF NOT EXISTS service_groups_group ON service_groups(group_id);
 CREATE INDEX IF NOT EXISTS service_checks_service ON service_checks(service_id);
 """
 
@@ -194,6 +199,9 @@ class ControlStore:
         if "huawei_w3account" not in cols:
             conn.execute("ALTER TABLE users ADD COLUMN huawei_w3account TEXT")
         conn.execute("CREATE UNIQUE INDEX IF NOT EXISTS users_w3account ON users(huawei_w3account)")
+        # 服务 ↔ 组多对多：把旧的 services.group_id 回填到关联表（幂等）。
+        conn.execute("INSERT OR IGNORE INTO service_groups(service_id, group_id)"
+                     " SELECT id, group_id FROM services WHERE group_id IS NOT NULL")
         # 角色化授权：授权来源标记（manual | idp | system），只作审计标签，不参与对账。
         ur_cols = {row["name"] for row in conn.execute("PRAGMA table_info(user_roles)").fetchall()}
         if "source" not in ur_cols:
@@ -810,7 +818,13 @@ class ControlStore:
         授权记录一律失效（收窄不能因分组删除而意外放大成全域）。"""
         self.get_group(group_id)
         with self.connection() as conn:
-            conn.execute("UPDATE services SET group_id=NULL WHERE group_id=?", (group_id,))
+            affected = [row[0] for row in conn.execute(
+                "SELECT DISTINCT service_id FROM service_groups WHERE group_id=?", (group_id,))]
+            conn.execute("DELETE FROM service_groups WHERE group_id=?", (group_id,))
+            for service_id in affected:
+                remaining = self._service_group_ids(conn, service_id)
+                conn.execute("UPDATE services SET group_id=? WHERE id=?",
+                             (remaining[0] if remaining else None, service_id))
             conn.execute("UPDATE user_roles SET is_active=0 WHERE group_id=?", (group_id,))
             conn.execute("UPDATE user_permissions SET is_active=0 WHERE group_id=?", (group_id,))
             conn.execute("DELETE FROM groups WHERE id=?", (group_id,))
@@ -818,7 +832,9 @@ class ControlStore:
     def services_in_group(self, group_id: str) -> list[dict]:
         self.get_group(group_id)
         with self.connection() as conn:
-            rows = conn.execute("SELECT * FROM services WHERE group_id=? ORDER BY created", (group_id,)).fetchall()
+            rows = conn.execute(
+                "SELECT s.* FROM services s JOIN service_groups sg ON sg.service_id=s.id"
+                " WHERE sg.group_id=? ORDER BY s.created", (group_id,)).fetchall()
         return [dict(r) for r in rows]
 
     # ---- 成员与授权 ----
@@ -931,26 +947,72 @@ class ControlStore:
         return result
 
     # ---- 服务注册 ----
-    def create_service(self, domain_id: str, name: str, transport: str = "remote", endpoint: str = "",
-                       *, group_id: str | None = None, credential_ref: str | None = None,
-                       description: str = "") -> dict:
-        if transport not in {"remote", "embedded"}:
-            raise ValueError("transport 只支持 remote / embedded")
-        self.get_domain(domain_id)
-        if group_id is not None:
+    def _service_group_ids(self, conn, service_id: str) -> list[str]:
+        rows = conn.execute("SELECT group_id FROM service_groups WHERE service_id=? ORDER BY group_id",
+                            (service_id,)).fetchall()
+        return [row[0] for row in rows]
+
+    def _normalize_service_groups(self, conn, service_id: str, group_ids: list[str]) -> list[str]:
+        self.get_service(service_id)
+        return list(dict.fromkeys(group_ids))
+
+    def _validate_service_groups(self, domain_id: str, group_ids: list[str]) -> None:
+        for group_id in group_ids:
             group = self.get_group(group_id)
             if group["kind"] != "service":
                 raise ValueError("分组类型不是 service")
             if group["domain_id"] is not None and group["domain_id"] != domain_id:
                 raise ValueError("分组不属于该域")
+
+    def _set_service_groups(self, service_id: str, domain_id: str, group_ids: list[str]) -> None:
+        self._validate_service_groups(domain_id, group_ids)
+        with self.connection() as conn:
+            conn.execute("DELETE FROM service_groups WHERE service_id=?", (service_id,))
+            for group_id in group_ids:
+                conn.execute("INSERT OR IGNORE INTO service_groups(service_id, group_id) VALUES(?,?)",
+                             (service_id, group_id))
+            # 兼容列：保留第一个组，供旧调用方/查询使用。
+            conn.execute("UPDATE services SET group_id=? WHERE id=?",
+                         (group_ids[0] if group_ids else None, service_id))
+
+    def add_service_group(self, service_id: str, group_id: str) -> dict:
+        service = self.get_service(service_id)
+        self._validate_service_groups(service["domain_id"], [group_id])
+        with self.connection() as conn:
+            conn.execute("INSERT OR IGNORE INTO service_groups(service_id, group_id) VALUES(?,?)",
+                         (service_id, group_id))
+            if service.get("group_id") is None:
+                conn.execute("UPDATE services SET group_id=? WHERE id=?", (group_id, service_id))
+        return self.get_service(service_id)
+
+    def remove_service_group(self, service_id: str, group_id: str) -> dict:
+        with self.connection() as conn:
+            conn.execute("DELETE FROM service_groups WHERE service_id=? AND group_id=?",
+                         (service_id, group_id))
+            remaining = self._service_group_ids(conn, service_id)
+            conn.execute("UPDATE services SET group_id=? WHERE id=?",
+                         (remaining[0] if remaining else None, service_id))
+        return self.get_service(service_id)
+
+    def create_service(self, domain_id: str, name: str, transport: str = "remote", endpoint: str = "",
+                       *, group_id: str | None = None, group_ids: list[str] | None = None,
+                       credential_ref: str | None = None, description: str = "") -> dict:
+        if transport not in {"remote", "embedded"}:
+            raise ValueError("transport 只支持 remote / embedded")
+        self.get_domain(domain_id)
+        groups = list(dict.fromkeys(([group_id] if group_id else []) + list(group_ids or [])))
+        self._validate_service_groups(domain_id, groups)
         now = time.time()
         service_id = uuid.uuid4().hex
         with self.connection() as conn:
             conn.execute(
                 "INSERT INTO services(id,domain_id,group_id,name,transport,endpoint,credential_ref,status,"
                 "description,created,updated) VALUES(?,?,?,?,?,?,?,?,?,?,?)",
-                (service_id, domain_id, group_id, name, transport, endpoint, credential_ref, "active",
-                 description, now, now))
+                (service_id, domain_id, groups[0] if groups else None, name, transport, endpoint,
+                 credential_ref, "active", description, now, now))
+            for value in groups:
+                conn.execute("INSERT OR IGNORE INTO service_groups(service_id, group_id) VALUES(?,?)",
+                             (service_id, value))
         return self.get_service(service_id)
 
     def list_services(self, domain_id: str | None = None) -> list[dict]:
@@ -959,11 +1021,19 @@ class ControlStore:
                 rows = conn.execute("SELECT * FROM services WHERE domain_id=? ORDER BY created", (domain_id,)).fetchall()
             else:
                 rows = conn.execute("SELECT * FROM services ORDER BY created").fetchall()
-        return [dict(r) for r in rows]
+            services = [dict(row) for row in rows]
+            grouped: dict[str, list[str]] = {}
+            for row in conn.execute("SELECT service_id, group_id FROM service_groups ORDER BY group_id"):
+                grouped.setdefault(row[0], []).append(row[1])
+        for service in services:
+            service["group_ids"] = grouped.get(service["id"], [])
+        return services
 
     def get_service(self, service_id: str) -> dict:
         with self.connection() as conn:
-            return _row(conn, "services", service_id)
+            service = _row(conn, "services", service_id)
+            service["group_ids"] = self._service_group_ids(conn, service_id)
+            return service
 
     def get_service_by_name(self, domain_id: str, name: str) -> dict | None:
         with self.connection() as conn:
@@ -971,27 +1041,40 @@ class ControlStore:
         return dict(row) if row else None
 
     def update_service(self, service_id: str, **fields) -> dict:
-        allowed = {"name", "transport", "endpoint", "credential_ref", "group_id", "status", "description"}
+        allowed = {"name", "transport", "endpoint", "credential_ref", "group_id", "group_ids",
+                   "status", "description"}
         if not fields or set(fields) - allowed:
             raise ValueError("无效服务字段")
         if "transport" in fields and fields["transport"] not in {"remote", "embedded"}:
             raise ValueError("transport 只支持 remote / embedded")
-        if "group_id" in fields and fields["group_id"] is not None:
-            group = self.get_group(fields["group_id"])
-            if group["kind"] != "service":
-                raise ValueError("分组类型不是 service")
-            if group["domain_id"] is not None and group["domain_id"] != self.get_service(service_id)["domain_id"]:
-                raise ValueError("分组不属于该域")
+        service = self.get_service(service_id)
+        groups = None
+        if "group_ids" in fields:
+            groups = list(dict.fromkeys(fields.pop("group_ids") or []))
+        elif "group_id" in fields:
+            value = fields.pop("group_id")
+            groups = [value] if value else []
+        if groups is not None:
+            self._validate_service_groups(service["domain_id"], groups)
         fields["updated"] = time.time()
         with self.connection() as conn:
-            conn.execute(f"UPDATE services SET {','.join(k + '=?' for k in fields)} WHERE id=?",
-                         (*fields.values(), service_id))
-            return _row(conn, "services", service_id)
+            if fields:
+                conn.execute(f"UPDATE services SET {','.join(k + '=?' for k in fields)} WHERE id=?",
+                             (*fields.values(), service_id))
+            if groups is not None:
+                conn.execute("DELETE FROM service_groups WHERE service_id=?", (service_id,))
+                for group_id in groups:
+                    conn.execute("INSERT OR IGNORE INTO service_groups(service_id, group_id) VALUES(?,?)",
+                                 (service_id, group_id))
+                conn.execute("UPDATE services SET group_id=? WHERE id=?",
+                             (groups[0] if groups else None, service_id))
+        return self.get_service(service_id)
 
     def delete_service(self, service_id: str):
         with self.connection() as conn:
             conn.execute("DELETE FROM service_tools WHERE service_id=?", (service_id,))
             conn.execute("DELETE FROM service_checks WHERE service_id=?", (service_id,))
+            conn.execute("DELETE FROM service_groups WHERE service_id=?", (service_id,))
             conn.execute("DELETE FROM services WHERE id=?", (service_id,))
 
     def set_tools(self, service_id: str, tools: list[dict]):

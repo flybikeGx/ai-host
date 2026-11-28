@@ -64,8 +64,13 @@ class ResourceAccess:
             self.coverage = frozenset(coverage.get(kind, frozenset()))
 
     def can(self, permission: str, resource: dict) -> bool:
-        group_id = resource.get("group_id")
-        if group_id and permission in self.group_permissions.get(group_id, frozenset()):
+        group_ids = resource.get("group_ids")
+        if group_ids is None:
+            single = resource.get("group_id")
+            group_ids = [single] if single else []
+        group_ids = [group_id for group_id in group_ids if group_id]
+        if any(permission in self.group_permissions.get(group_id, frozenset())
+               for group_id in group_ids):
             return True
         if permission in self.service_permissions.get(resource.get("id"), frozenset()):
             return True
@@ -73,5 +78,5 @@ class ResourceAccess:
             return False
         # 旧语义：有组覆盖时全局权限按组收窄，否则回落到成员域内全集。
         if self.coverage:
-            return bool(group_id) and group_id in self.coverage
+            return any(group_id in self.coverage for group_id in group_ids)
         return resource.get("domain_id") in self.identity.domains

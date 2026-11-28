@@ -56,7 +56,7 @@ test('role matrix edits a custom role and saves after confirmation',async({page}
   expect(errors).toEqual([]);
 });
 
-test('service group page moves a service between groups',async({page})=>{
+test('service group page adds a service to multiple groups',async({page})=>{
   const errors=[];
   page.on('pageerror',error=>errors.push(error.message));
 
@@ -74,8 +74,14 @@ test('service group page moves a service between groups',async({page})=>{
   await page.getByRole('button',{name:'创建',exact:true}).click();
   await expect(page.locator('.notice-banner')).toContainText(groupName);
 
-  await row.getByLabel('ui-echo 的所属组').selectOption({label:groupName});
+  await row.getByRole('button',{name:'编辑',exact:true}).click();
+  const dialog=page.getByRole('dialog',{name:/编辑「ui-echo」的分组/});
+  await expect(dialog).toContainText('UI 服务组');      // 原有分组保留
+  await dialog.getByRole('checkbox',{name:groupName}).check();
+  await dialog.getByRole('button',{name:'保存',exact:true}).click();
   await expect(page.locator('.notice-banner')).toContainText('已更新');
+  // 一个服务可以同时属于多个组。
+  await expect(page.locator('.admin-table tbody tr').filter({hasText:'ui-echo'})).toContainText('UI 服务组');
   await expect(page.locator('.admin-table tbody tr').filter({hasText:'ui-echo'})).toContainText(groupName);
 
   expect(errors).toEqual([]);

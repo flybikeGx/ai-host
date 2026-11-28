@@ -38,7 +38,7 @@
 1. **集中可见性解析**：新增/收敛一个解析函数（类似 AIHO-25 的 `targets()`，例如 `visible_services(identity)` / `service_domains(service_id)`）；服务列表、`gateway.call`、`gateway.relay`、健康检查与审计**只经它**判断“谁可见 / 属于哪些域”，调用点不直接写 `WHERE domain_id=?`。未来切多域只改这一处。
 2. **`services.domain_id` 语义固定为「归属域」**：只用于归属 / 审计 / 默认回退；可见性一律走解析层，不把“单域”假设散落到路由。
 3. **接口契约保持加性**：当前 `POST /api/v1/registry/services` 的 `domain_id` 保持单值；未来 A 通过新增 `service_domains` 关联表与 `POST/DELETE /api/v1/registry/services/{id}/domains` 之类接口扩展，不破坏现有契约。
-4. **群组模型不动**：`services.group_id` 维持单组，跨域群组已覆盖多域可见；A 只增加“服务 ↔ 域”关联，不碰群组。
+4. **群组模型**：现已改为 `service_groups` 多对多（见 `PermissionModelRedesign.md` §14.10），单个服务可属多组；跨域群组仍用于多域共享。
 5. **迁移不堵死**：不在本任务引入“单域专属”的冗余列或唯一约束；命名与索引规划为未来 `service_domains(service_id, domain_id)` 留位（不必现在建空表）。
 
 ## 缺口

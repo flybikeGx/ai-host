@@ -36,17 +36,15 @@ function ServicesPanel({data,canWrite,canEdit,notice}){
   const [name,setName]=useState(''),[domain,setDomain]=useState(''),[group,setGroup]=useState('');
   const [transport,setTransport]=useState('remote'),[endpoint,setEndpoint]=useState('');
   const [cred,setCred]=useState(''),[desc,setDesc]=useState('');
-  const [editGroup,setEditGroup]=useState('');
   const [checkResult,setCheckResult]=useState(null),[serverJson,setServerJson]=useState(null);
   const showDomains=data.domains.length>1;
   const domainName=id=>id?data.domains.find(d=>d.id===id)?.name||id:'—';
   const groupName=id=>id?data.groups.find(g=>g.id===id)?.name||id:'—';
   const serviceGroups=data.groups.filter(g=>g.kind==='service');
-  const create=async()=>{const targetDomain=showDomains?domain:(data.domains[0]?.id||'');await api('v1/registry/services',{method:'POST',body:{name,domain_id:targetDomain,group_id:group||null,transport,endpoint,credential_ref:cred||null,description:desc}});setName('');setEndpoint('');setCred('');setDesc('');notice('服务已注册');};
+  const create=async()=>{const targetDomain=showDomains?domain:(data.domains[0]?.id||'');await api('v1/registry/services',{method:'POST',body:{name,domain_id:targetDomain,group_ids:group?[group]:[],transport,endpoint,credential_ref:cred||null,description:desc}});setName('');setEndpoint('');setCred('');setDesc('');notice('服务已注册');};
   const remove=async s=>{await api(`v1/registry/services/${s.id}`,{method:'DELETE'});setSelected(null);notice('服务已删除');};
   const check=async s=>{const r=await api(`v1/registry/services/${s.id}/check`,{method:'POST',body:{}});setCheckResult(r);notice(r.ok?'健康检查通过':'健康检查失败');};
   const showJson=async s=>{setServerJson(await api(`v1/registry/services/${s.id}/server-json`));};
-  const assignGroup=async()=>{await api(`v1/registry/services/${selected.id}`,{method:'PATCH',body:{group_id:editGroup||null}});setEditGroup('');notice('群组已更新');};
   return <section className="admin-panel">
     <h2><Server size={16}/>服务 / Gateway</h2>
     <div className="admin-grid">
@@ -54,15 +52,14 @@ function ServicesPanel({data,canWrite,canEdit,notice}){
         <h3>已注册服务 <span>{data.services.length}</span></h3>
         <table className="admin-table"><thead><tr><th>名称</th>{showDomains&&<th>权限域</th>}<th>群组</th><th>传输</th><th>状态</th><th></th></tr></thead><tbody>
           {data.services.map(s=><tr key={s.id} className={selected?.id===s.id?'selected':''} onClick={()=>setSelected(s)}>
-            <td>{s.name}</td>{showDomains&&<td>{domainName(s.domain_id)}</td>}<td>{groupName(s.group_id)}</td><td>{s.transport}</td><td>{s.status}</td>
+            <td>{s.name}</td>{showDomains&&<td>{domainName(s.domain_id)}</td>}<td>{(s.group_ids||[]).map(groupName).join('、')||'—'}</td><td>{s.transport}</td><td>{s.status}</td>
             <td>{canWrite&&<button className="admin-link danger" onClick={e=>{e.stopPropagation();remove(s)}}><Trash2 size={12}/></button>}</td></tr>)}
           {!data.services.length&&<tr><td colSpan={showDomains?6:5} className="muted">暂无已注册服务</td></tr>}
         </tbody></table>
         {selected&&<div className="admin-actions">
           <h3>详情 · {selected.name}</h3>
           <p className="admin-hint">{selected.endpoint||'（无 endpoint）'}{selected.description?` · ${selected.description}`:''}</p>
-          {canEdit&&<label>改群组<select value={editGroup} onChange={e=>setEditGroup(e.target.value)}><option value="">未分组</option>{serviceGroups.map(g=><option key={g.id} value={g.id}>{g.name}{showDomains?`（${g.domain_id?'本域':'跨域'}）`:''}</option>)}</select></label>}
-          {canEdit&&<button className="admin-btn" onClick={assignGroup}>保存群组</button>}
+          <p className="admin-hint">所属分组：{(selected.group_ids||[]).map(groupName).join('、')||'未分组'} · 在「服务与分组」页维护。</p>
           <button className="admin-btn" onClick={()=>check(selected)}>健康检查</button>
           <button className="admin-btn" onClick={()=>showJson(selected)}>server.json</button>
           {checkResult&&<pre className="mono">{JSON.stringify(checkResult,null,2)}</pre>}
