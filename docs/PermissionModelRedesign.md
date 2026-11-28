@@ -339,19 +339,33 @@ WHERE ur.user_id IN (...) AND ur.is_active=1;
 ### 5.3 个人直授
 
 ```
-GET /api/v1/users/{user_id}/service-permissions
-PUT /api/v1/users/{user_id}/service-permissions
+GET /api/v1/service-access?limit=20&offset=0&q=      # 矩阵数据：用户 × 服务状态
+PUT /api/v1/users/{user_id}/service-permissions      # 整集合写入
 ```
 
+`GET /service-access` 一次返回一页用户及其每个服务的状态：
+
 ```jsonc
-{ "grants": [{"service_id": "s1"}],
-  "expected": [{"service_id": "s1"}] }
+{ "items": [{"user": {...}, "states": [
+    {"service_id": "s1", "name": "S1", "group_id": "g1",
+     "locked": true, "allowed": true, "direct": []}
+  ]}],
+  "services": [{"id": "s1", "name": "S1"}], "total": 42 }
+```
+
+`PUT` 体：
+
+```jsonc
+{ "service_ids": ["s2", "s3"],       // 期望拥有直授的服务
+  "expected": ["s2"] }               // 当前直授集合，乐观锁
 ```
 
 服务端规则：
 
-- 单元格状态 `locked = can_global(perm) ∨ perm ∈ role_group_perms(service.group_id)`；锁定的格子收到写入 → `409 inherited_grant`，返回冲突的服务与权限。
-- 只接受 `allow`；没有 `deny` 入口。
+- `locked = "service.read" ∈ (全局权限 ∪ 角色组内权限)`；锁定的服务收到写入 → `409 inherited_grant`，列出冲突服务。
+- 非锁定服务勾选 = 授予 `service.read + tool.execute`（v1 二元）。
+- 只接受加法；没有 `deny` 入口。
+- 不能修改自己的直授；平台管理员用户的直授受保护。
 
 ### 5.4 错误码
 
@@ -526,7 +540,7 @@ frontend/src/admin/ConfirmDialog.jsx # 复用 .modal-overlay 样式
 | P1 ✅ | `PATCH/DELETE /roles` + 页面 1 角色矩阵 + 管理员赋权页 | 已落地（2026-11-28） | 改一个角色权限，持有者下一次请求生效 |
 | P2 ✅ | 页面 2 服务与分组 + 改组 | 已落地（2026-11-28） | 服务换组后可见性立即变化 |
 | P3 ✅ | `GET /users` 分页 + `PUT /users/{id}/roles` + `PUT /users/{id}/domains` + 页面 3 | 已落地（2026-11-28） | 分页、搜索、多角色并集正确；409 生效 |
-| P4 | `PUT /users/{id}/service-permissions` + 页面 4 | 是 | 继承格服务端拒绝 |
+| P4 ✅ | `GET /service-access` + `PUT /users/{id}/service-permissions` + 页面 4 | 已落地（2026-11-28） | 继承格服务端拒绝 |
 | P5 | SSO 组映射：表 + 首次建号解析 + 成员授权页区块（§13） | 是 | 新账号按组拿到角色；未命中回落默认角色 |
 | P6 | 删旧 grant UI、文档、存量清理 | 是 | 全量回归 |
 
@@ -828,3 +842,19 @@ SSO 部门映射                                       [新增映射]
 - 域成员以「能进入哪个域」为准；授予域内角色时不会自动补成员关系，界面提示需要手动勾选。
 - 有效期（`expires_at`）暂未在 UI 暴露，接口保留扩展位。
 - 旧的「服务 / Gateway」标签页里仍有逐条授权区块，属于历史入口，P4/P5 清理。
+
+
+### 14.6 P4 实现记录（as-built，2026-11-28）
+
+| 层 | 变更 |
+|---|---|
+| 后端 | `GET /api/v1/service-access`（分页用户 + 每个服务的 `allowed/locked/direct`）；`PUT /users/{id}/service-permissions` 整集合写入 + `expected` |
+| 服务层 | `service_access_states` / `set_user_service_access`；继承格抛 `InheritedGrantError` → 409 `inherited_grant` |
+| 前端 | 新增 `DirectGrantPage.jsx`：行=用户、列=服务、勾选式矩阵；继承格显示锁并禁用；单行保存 + 确认框 |
+| 测试 | `tests/test_admin_direct.py`、`frontend/tests/admin.spec.js` 用例 4 |
+
+已知取舍：
+
+- 直授只保存 `service.read + tool.execute`；服务写/管理仍只属于管理员角色。
+- 矩阵一次加载 20 个用户的服务状态（每个用户 3 次查询），用户量大时可加批量聚合接口。
+- 直授页同样不能改平台管理员用户。

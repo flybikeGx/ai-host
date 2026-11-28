@@ -4,6 +4,7 @@ import {api} from '../../first_party/_shared/frontend/api.js';
 import RoleMatrixPage from './RoleMatrixPage';
 import ServiceGroupPage from './ServiceGroupPage';
 import MemberGrantPage from './MemberGrantPage';
+import DirectGrantPage from './DirectGrantPage';
 import AdminGrantPage from './AdminGrantPage';
 import './admin.css';
 
@@ -142,7 +143,7 @@ export default function AdminPage({identity,onOpenNav}){
   const flag=msg=>{setNotice(msg);setTimeout(()=>setNotice(''),3000);refresh();};
   if(busy)return <main className="main-panel admin-page"><div className="loading-state"><LoaderCircle size={22} className="spin"/>正在加载管理面…</div></main>;
   if(!isAdmin)return <main className="main-panel admin-page"><div className="loading-state"><ShieldCheck size={22}/><h3>没有管理权限</h3><p>仅平台管理员 / 域管理员 / 审计员可访问此页面。</p></div></main>;
-  const tabs=[...(canUsers?[['users','成员授权']]:[]),...(canRoles?[['roles','角色权限']]:[]),...(canGroups?[['groups','服务与分组']]:[]),...(canServices?[['services','服务 / Gateway']]:[]),...(platformAdmin?[['admingrant','管理员赋权']]:[]),...(canAudit?[['audit','审计']]:[])];
+  const tabs=[...(canUsers?[['users','成员授权']]:[]),...(canRoles?[['roles','角色权限']]:[]),...(canRoles?[['direct','直授例外']]:[]),...(canGroups?[['groups','服务与分组']]:[]),...(canServices?[['services','服务 / Gateway']]:[]),...(platformAdmin?[['admingrant','管理员赋权']]:[]),...(canAudit?[['audit','审计']]:[])];
   return <main className="main-panel admin-page">
     <header className="topbar"><button className="icon-button mobile-only" aria-label="打开侧栏" onClick={onOpenNav}><Menu size={20}/></button><div className="conversation-heading"><div className="breadcrumb">Admin<ChevronRight size={12}/><span>权限治理</span></div><h1>管理员权限治理面</h1></div><button className="icon-button" aria-label="刷新" onClick={refresh}><RefreshCw size={17}/></button></header>
     {notice&&<div className="notice-banner" role="status"><span>{notice}</span></div>}
@@ -150,6 +151,7 @@ export default function AdminPage({identity,onOpenNav}){
     <nav className="admin-tabs main">{tabs.map(([key,label])=><button key={key} className={tab===key?'active':''} onClick={()=>setTab(key)}>{label}</button>)}</nav>
     {tab==='users'&&<MemberGrantPage identity={identity} notice={flag}/>}
     {tab==='roles'&&<RoleMatrixPage identity={identity} notice={flag}/>}
+    {tab==='direct'&&<DirectGrantPage notice={flag}/>}
     {tab==='admingrant'&&<AdminGrantPage notice={flag}/>}
     {tab==='groups'&&<ServiceGroupPage identity={identity} notice={flag}/>}
     {tab==='services'&&<ServicesPanel data={data} canWrite={canWrite} canEdit={canServicesWrite} canGrant={canGrant} notice={flag}/>}

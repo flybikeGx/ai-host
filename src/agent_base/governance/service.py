@@ -13,7 +13,11 @@ from pathlib import Path
 
 from . import auth
 from .rbac import check, effective_permissions
-from .store import ControlStore
+from .store import ControlStore, SERVICE_GROUP_PERMISSIONS
+
+
+class InheritedGrantError(ValueError):
+    """直授命中角色已覆盖的服务；调用方应返回 409。"""
 
 
 def _load_secret(root: Path) -> str:
@@ -204,6 +208,44 @@ class Governance:
                              action="user.roles_set",
                              detail={"target": user_id, "before": before, "after": after})
         return {"role_ids": after}
+
+    def service_access_states(self, user_id: str) -> list[dict]:
+        """每个服务的直授状态：``locked`` = 权限来自角色/全局，不能再单独授予。"""
+        global_permissions = set(effective_permissions(self.store, user_id, None))
+        group_permissions = self.store.role_group_permission_names(user_id)
+        direct = self.store.service_permission_names(user_id)
+        states = []
+        for service in self.store.list_services():
+            inherited = global_permissions | group_permissions.get(service.get("group_id"), set())
+            direct_permissions = direct.get(service["id"], set())
+            locked = "service.read" in inherited
+            states.append({
+                "service_id": service["id"], "name": service["name"],
+                "group_id": service.get("group_id"), "domain_id": service["domain_id"],
+                "direct": sorted(direct_permissions),
+                "locked": locked,
+                "allowed": locked or "service.read" in direct_permissions,
+            })
+        return states
+
+    def set_user_service_access(self, user_id: str, service_ids: list[str], *,
+                                actor: str | None = None, trace_id: str | None = None) -> dict:
+        """整集合写入个人直授：只保存 v1 的使用权限（service.read + tool.execute）。"""
+        self.store.get_user(user_id)
+        states = self.service_access_states(user_id)
+        locked = {state["service_id"]: state["name"] for state in states if state["locked"]}
+        conflicts = sorted(locked[service_id] for service_id in set(service_ids) if service_id in locked)
+        if conflicts:
+            raise InheritedGrantError("以下服务的权限来自角色，不能再单独授予：" + "、".join(conflicts))
+        before = sorted(state["service_id"] for state in states if state["direct"])
+        entries = {service_id: sorted(SERVICE_GROUP_PERMISSIONS) for service_id in service_ids}
+        self.store.set_user_service_permissions(user_id, entries, granted_by=actor)
+        after = sorted(set(service_ids))
+        if before != after:
+            self.store.audit(domain_id=None, user_id=actor, trace_id=trace_id, level="gateway",
+                             action="user.service_permissions_set",
+                             detail={"target": user_id, "before": before, "after": after})
+        return {"service_ids": after}
 
     def set_user_domains(self, user_id: str, domain_ids: list[str], *,
                          actor: str | None = None, trace_id: str | None = None) -> dict:

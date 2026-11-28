@@ -1,5 +1,17 @@
 import {test,expect} from '@playwright/test';
 
+test.beforeEach(async ({page})=>{
+  // Admin console needs a real session once accounts exist; bootstrapping is idempotent.
+  await page.request.post('/fixture/auth/setup');
+  await page.goto('/login');
+  if(await page.locator('#login-username').count()){
+    await page.locator('#login-username').fill('admin');
+    await page.locator('#login-password').fill('fixture-browser-password');
+    await page.getByRole('button',{name:/登录工作空间/}).click();
+    await expect(page).toHaveURL(/\/dashboard$/);
+  }
+});
+
 test('role matrix edits a custom role and saves after confirmation',async({page})=>{
   const errors=[];
   page.on('pageerror',error=>errors.push(error.message));
@@ -104,6 +116,44 @@ test('member page assigns roles and domains through the drawer',async({page})=>{
   await expect(reopened.getByRole('checkbox',{name:/^viewer/})).toBeChecked();
   await expect(reopened.getByRole('checkbox',{name:/默认域/})).toBeChecked();
   await reopened.getByRole('button',{name:'关闭',exact:true}).click();
+
+  expect(errors).toEqual([]);
+});
+
+test('direct grant page adds a service exception after confirmation',async({page})=>{
+  const errors=[];
+  page.on('pageerror',error=>errors.push(error.message));
+
+  await page.goto('/chat');
+  await page.getByRole('button',{name:'权限治理',exact:true}).click();
+  await page.getByRole('button',{name:'成员授权',exact:true}).click();
+  const username='ui-direct-'+Date.now();
+  await page.getByLabel('新用户账号').fill(username);
+  await page.getByLabel('新用户初始密码').fill('member-pw');
+  await page.getByRole('button',{name:'创建',exact:true}).click();
+  await expect(page.locator('.notice-banner')).toContainText(username);
+
+  await page.getByRole('button',{name:'直授例外',exact:true}).click();
+  await expect(page.getByRole('heading',{name:'直授例外',exact:true})).toBeVisible();
+  await page.getByLabel('搜索直授用户').fill(username);
+  await page.getByRole('button',{name:'搜索',exact:true}).click();
+
+  const row=page.locator('.matrix-table tbody tr').filter({hasText:username});
+  await expect(row).toBeVisible();
+  const cell=row.getByRole('checkbox',{name:new RegExp('ui-echo')});
+  await expect(cell).toHaveAttribute('aria-checked','false');
+  await cell.click();
+  await expect(cell).toHaveAttribute('aria-checked','true');
+
+  await row.getByRole('button',{name:'保存',exact:true}).click();
+  const dialog=page.getByRole('dialog',{name:new RegExp(username)});
+  await expect(dialog).toContainText('新增 1 个服务');
+  await dialog.getByRole('button',{name:'保存',exact:true}).click();
+  await expect(page.locator('.notice-banner')).toContainText('直授例外');
+
+  await page.locator('.member-toolbar').getByRole('button',{name:'刷新',exact:true}).click();
+  await expect(page.locator('.matrix-table tbody tr').filter({hasText:username})
+    .getByRole('checkbox',{name:new RegExp('ui-echo')})).toHaveAttribute('aria-checked','true');
 
   expect(errors).toEqual([]);
 });

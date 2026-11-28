@@ -13,7 +13,7 @@ from ..identity import Identity, IdentityError, get_identity, get_bearer_identit
 from .gateway import Gateway
 from .rbac import ResourceAccess
 from .registry import ServiceRegistry
-from .service import Governance
+from .service import Governance, InheritedGrantError
 
 
 class LoginInput(BaseModel):
@@ -63,6 +63,12 @@ class UserRolesInput(BaseModel):
 class UserDomainsInput(BaseModel):
     model_config = ConfigDict(extra="forbid")
     domain_ids: list[str]
+    expected: list[str] | None = None
+
+
+class UserServicePermissionsInput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    service_ids: list[str]
     expected: list[str] | None = None
 
 
@@ -280,6 +286,41 @@ def register(app: FastAPI, config):
             require_admin_role_authority(identity, role_id)
         return gov.set_user_roles(user_id, body.role_ids, actor=who,
                                   trace_id=payload.get("jti"))
+
+    @app.get("/api/v1/service-access")
+    def list_service_access(limit: int = 20, offset: int = 0, q: str = "",
+                            _: dict = Depends(permission("role.manage"))):
+        page = gov.list_users_page(limit=max(1, min(limit, 100)), offset=max(0, offset), q=q)
+        services = [{key: service[key] for key in ("id", "name", "group_id", "domain_id")}
+                    for service in gov.store.list_services()]
+        items = [{"user": user, "states": gov.service_access_states(user["id"])}
+                 for user in page["items"]]
+        return {"items": items, "services": services, "total": page["total"],
+                "limit": page["limit"], "offset": page["offset"]}
+
+    @app.put("/api/v1/users/{user_id}/service-permissions")
+    def set_user_service_permissions(user_id: str, body: UserServicePermissionsInput,
+                                     payload: dict = Depends(permission("role.manage")),
+                                     who: str = Depends(actor),
+                                     identity: Identity = Depends(get_identity)):
+        try:
+            gov.store.get_user(user_id)
+        except ValueError:
+            raise HTTPException(404, "用户不存在")
+        require_not_platform_admin(user_id)
+        if identity.user_id == user_id:
+            raise IdentityError(403, "self_edit_forbidden", "不能修改自己的直授权限")
+        current = sorted(state["service_id"] for state in gov.service_access_states(user_id)
+                         if state["direct"])
+        if body.expected is not None and current != sorted(body.expected):
+            raise IdentityError(409, "stale_write", "该用户的直授权限已被他人修改，请刷新后重试")
+        try:
+            return gov.set_user_service_access(user_id, body.service_ids, actor=who,
+                                               trace_id=payload.get("jti"))
+        except InheritedGrantError as error:
+            raise IdentityError(409, "inherited_grant", str(error))
+        except ValueError as error:
+            raise HTTPException(400, str(error))
 
     @app.put("/api/v1/users/{user_id}/domains")
     def set_user_domains(user_id: str, body: UserDomainsInput,
