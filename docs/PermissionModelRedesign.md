@@ -432,7 +432,8 @@ frontend/src/admin/ConfirmDialog.jsx # 复用 .modal-overlay 样式
 
 - 主表：`服务 | 所属组 | 域 | 传输 | 状态 | 操作`。所属组是单值下拉，改完即存（`PATCH /registry/services/{id}`）。
 - 侧栏：分组列表（名称、kind、域/跨域、成员数），支持新建/删除；跨域分组仅平台管理员可建（沿用 `require_group_scope`）。
-- 服务可以同时属于多个组：行内展示分组 chips，「编辑」打开勾选弹窗，保存时全量提交 `group_ids`。
+- **服务视图是二维表**：行=服务、列=服务组，勾选即属于该组（可多选），单元格直接提交 `group_ids`。
+- Agent 视图仍是单组下拉（`repositories.group_id` 未改）。
 
 ### 6.4 页面 3 · 成员授权
 
@@ -924,7 +925,7 @@ SSO 部门映射                                       [新增映射]
 | 存储 | `create_service(group_ids=...)`、`update_service(group_ids=...)`、`add_service_group` / `remove_service_group`、`services_in_group` 走关联表；删除分组会重算镜像列 |
 | 求值 | `ResourceAccess` 支持 `group_ids`：任一组的权限命中即通过；旧单值 `group_id` 仍兼容（Agent 仍是单组） |
 | API | `POST/PATCH /registry/services` 接受 `group_ids`；`PATCH` 仍兼容 `group_id`（等价于单元素全量替换）；组成员 PUT/DELETE 改为增删单个组 |
-| 前端 | 「服务与分组」行内显示分组 chips，「编辑」弹窗勾选多个组；服务详情只展示分组，编辑统一到该页 |
+| 前端 | 「服务与分组」服务视图改为二维勾选表（行=服务、列=组）；Agent 保持单组下拉；服务详情只展示分组，编辑统一到该页 |
 
 语义：
 

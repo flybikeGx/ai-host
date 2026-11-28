@@ -65,24 +65,23 @@ test('service group page adds a service to multiple groups',async({page})=>{
   await page.getByRole('button',{name:'服务与分组',exact:true}).click();
   await expect(page.getByRole('heading',{name:'服务与分组',exact:true})).toBeVisible();
 
-  const row=page.locator('.admin-table tbody tr').filter({hasText:'ui-echo'});
-  await expect(row).toBeVisible();
-  await expect(row).toContainText('UI 服务组');
+  const row=()=>page.locator('.matrix-table tbody tr').filter({hasText:'ui-echo'});
+  await expect(row()).toBeVisible();
+  await expect(row().getByRole('checkbox',{name:'ui-echo · UI 服务组'}))
+    .toHaveAttribute('aria-checked','true');
 
   const groupName='ui-group-'+Date.now();
   await page.getByPlaceholder('服务组名称').fill(groupName);
   await page.getByRole('button',{name:'创建',exact:true}).click();
   await expect(page.locator('.notice-banner')).toContainText(groupName);
 
-  await row.getByRole('button',{name:'编辑',exact:true}).click();
-  const dialog=page.getByRole('dialog',{name:/编辑「ui-echo」的分组/});
-  await expect(dialog).toContainText('UI 服务组');      // 原有分组保留
-  await dialog.getByRole('checkbox',{name:groupName}).check();
-  await dialog.getByRole('button',{name:'保存',exact:true}).click();
+  // 二维表：勾选第二列即表示服务同时属于第二个组。
+  await row().getByRole('checkbox',{name:`ui-echo · ${groupName}`}).click();
   await expect(page.locator('.notice-banner')).toContainText('已更新');
-  // 一个服务可以同时属于多个组。
-  await expect(page.locator('.admin-table tbody tr').filter({hasText:'ui-echo'})).toContainText('UI 服务组');
-  await expect(page.locator('.admin-table tbody tr').filter({hasText:'ui-echo'})).toContainText(groupName);
+  await expect(row().getByRole('checkbox',{name:`ui-echo · ${groupName}`}))
+    .toHaveAttribute('aria-checked','true');
+  await expect(row().getByRole('checkbox',{name:'ui-echo · UI 服务组'}))
+    .toHaveAttribute('aria-checked','true');
 
   expect(errors).toEqual([]);
 });

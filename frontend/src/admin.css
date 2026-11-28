@@ -97,6 +97,3 @@
 .member-option input{margin-top:2px;}
 .member-option small{display:block;color:var(--muted,#8a8a8e);font-size:10.5px;}
 @media(max-width:760px){.member-drawer-body{grid-template-columns:1fr;}}
-
-.service-group-cell{display:flex;flex-wrap:wrap;gap:4px;align-items:center;}
-.service-group-cell .admin-link{margin-left:4px;}
