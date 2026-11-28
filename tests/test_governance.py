@@ -1,6 +1,6 @@
 """治理层：身份 / RBAC / 分权分域 / 审计 的非侵入实现验证。
 
-覆盖密码往返、令牌防篡改、deny 优先、域隔离、以及 /api/v1 的登录与权限门控。
+覆盖密码往返、令牌防篡改、并集求值（v1 无 deny）、域隔离、以及 /api/v1 的登录与权限门控。
 """
 from __future__ import annotations
 
@@ -55,7 +55,8 @@ def test_list_roles_includes_permissions(config):
     assert "user.manage" in platform["permissions"]
 
 
-def test_rbac_deny_wins_over_allow(config):
+def test_rbac_is_additive_and_ignores_deny(config):
+    """v1 只有「有/没有权限」：直授 allow 生效，存量 deny 行不再参与求值。"""
     gov = Governance(config)
     gov.bootstrap(admin_password="pw")
     domain = gov.list_domains()[0]
@@ -64,8 +65,9 @@ def test_rbac_deny_wins_over_allow(config):
     gov.grant_permission(user["id"], "agent.run", effect="allow", domain_id=domain["id"])
     assert "agent.run" in gov.effective_permissions(user["id"], domain["id"])
 
+    # deny 语义在 v1 移除：写入后不应把已授予的权限减掉。
     gov.grant_permission(user["id"], "agent.run", effect="deny", domain_id=domain["id"])
-    assert "agent.run" not in gov.effective_permissions(user["id"], domain["id"])
+    assert "agent.run" in gov.effective_permissions(user["id"], domain["id"])
 
 
 def test_domain_scoped_role_isolation(config):

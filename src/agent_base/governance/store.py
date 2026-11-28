@@ -24,9 +24,10 @@ BUILTIN_PERMISSIONS = [
     "audit.read",
 ]
 
-# 组内权限按资源类型隔离：服务组承载 service.* / tool.execute，Agent 组承载 agent.*。
-SERVICE_GROUP_PERMISSIONS = {"service.read", "service.write", "service.manage", "tool.execute"}
-AGENT_GROUP_PERMISSIONS = {"agent.read", "agent.run", "agent.cancel"}
+# v1 只有「有/没有权限」二元语义：组只授予使用能力，管理（write/manage/cancel）留给管理员角色。
+# 服务组承载 service.read + tool.execute，Agent 组承载 agent.read + agent.run。
+SERVICE_GROUP_PERMISSIONS = {"service.read", "tool.execute"}
+AGENT_GROUP_PERMISSIONS = {"agent.read", "agent.run"}
 
 BUILTIN_ROLES = {
     "platform_admin": {

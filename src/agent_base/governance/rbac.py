@@ -1,4 +1,4 @@
-"""RBAC 求值：有效权限 = 角色权限并集 ∪ 直授 allow − 直授 deny（deny 优先）。
+"""RBAC 求值：有效权限 = 角色权限并集 ∪ 直授 allow（v1 没有 deny，只有「有/没有权限」）。
 
 域/组作用域收窄：只统计 ``domain_id ∈ {目标域, null}`` 且 ``group_id ∈ {目标组, null}``
 的授权记录；``null`` 表示全局/全组。见 GOVERNANCE_DESIGN.md §4.1。
@@ -20,7 +20,8 @@ def effective_permissions(store: ControlStore, user_id: str, domain_id: str | No
     allowed = store.role_permission_names(user_id, domain_id, group_id)
     overrides = store.override_permission_names(user_id, domain_id, group_id)
     allowed |= overrides["allow"]
-    allowed -= overrides["deny"]
+    # v1 明确不支持 deny：权限只做并集。存量 effect='deny' 行不再参与求值，
+    # 上线前需人工确认（删除 deny 等于放弃一次「拒绝」，但拒绝本身已无语义）。
     return allowed
 
 

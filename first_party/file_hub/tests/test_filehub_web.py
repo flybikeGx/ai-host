@@ -332,12 +332,10 @@ def test_governance_role_matrix_and_legacy_token_cannot_bypass(account_app):
     assert client.get('/api/files/spaces', headers={'Authorization': 'Bearer fixture-legacy-token'}).status_code == 401
     assert client.get('/api/files/spaces', headers={'Authorization': 'Bearer unknown'}).status_code == 401
 
-    denied = gov.create_user('denied', password='denied-password')
-    grant_role(app, denied, 'developer')
-    gov.add_membership(denied['id'], domain['id'])
-    gov.grant_permission(denied['id'], 'file.read', effect='deny')
-    gov.grant_permission(denied['id'], 'file.read', effect='allow', domain_id=domain['id'])
-    login(client, 'denied', 'denied-password')
+    # v1 没有 deny：没有任何 file.* 权限的账号直接 403，不再依赖 deny 覆盖角色权限。
+    noaccess = gov.create_user('noaccess', password='noaccess-password')
+    gov.add_membership(noaccess['id'], domain['id'])
+    login(client, 'noaccess', 'noaccess-password')
     assert client.get('/api/files/spaces').status_code == 403
     assert client.get('/api/files/status').status_code == 403
 

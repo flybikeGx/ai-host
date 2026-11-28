@@ -163,11 +163,28 @@ def register(app: FastAPI, config):
         memberships = {m["domain_id"]: m for m in user.get("domains", [])}
         user["platform_admin"] = identity.platform_admin
         user["home_domain_id"] = identity.home_domain_id
-        user["domains"] = [
-            {**d, "joined_at": 0.0, **memberships.get(d["id"], {}),
-             "permissions": sorted(identity.permissions if identity.is_bootstrap else
-                                   gov.effective_permissions(identity.user_id, d["id"]))}
-            for d in gov.list_domains() if d["id"] in identity.domains]
+        groups = gov.list_groups()
+        services = gov.store.list_services()
+        group_permissions = identity.group_permissions or {}
+        service_permissions = identity.service_permissions or {}
+        domain_view = []
+        for domain in gov.list_domains():
+            if domain["id"] not in identity.domains:
+                continue
+            if identity.is_bootstrap:
+                permissions = set(identity.permissions)
+            else:
+                permissions = set(gov.effective_permissions(identity.user_id, domain["id"]))
+                # 聚合组内权限（跨域组算进所有成员域）与服务直授，供前端按钮显隐使用。
+                for group in groups:
+                    if group["domain_id"] in (None, domain["id"]):
+                        permissions |= set(group_permissions.get(group["id"], ()))
+                for service in services:
+                    if service["domain_id"] == domain["id"]:
+                        permissions |= set(service_permissions.get(service["id"], ()))
+            domain_view.append({**domain, "joined_at": 0.0, **memberships.get(domain["id"], {}),
+                                "permissions": sorted(permissions)})
+        user["domains"] = domain_view
         user["effective_permissions"] = sorted(identity.permissions) if identity.is_bootstrap else gov.effective_permissions(identity.user_id, None)
         user["group_permissions"] = {group_id: sorted(names)
                                      for group_id, names in (identity.group_permissions or {}).items()}
@@ -367,6 +384,22 @@ def register(app: FastAPI, config):
         if is_platform_admin(gov, user_id):
             raise HTTPException(403, "平台管理员的权限不可修改")
 
+    ADMIN_PERMISSIONS = {"system.manage", "domain.manage", "user.manage",
+                         "role.manage", "quota.manage"}
+
+    def require_admin_role_authority(identity: Identity, role_id: str):
+        """管理员级角色（含任一 *.manage）只能由平台管理员授予/撤销。
+
+        普通域管理员可以分配业务角色，但不能把管理员能力转授给他人，否则任何一个
+        ``role.manage`` 持有者都能把自己或他人提升为平台管理员。
+        """
+        if identity.platform_admin or identity.is_bootstrap:
+            return
+        role = gov.store.get_role(role_id)
+        if set(role["permissions"]) & ADMIN_PERMISSIONS:
+            raise IdentityError(403, "admin_grant_forbidden",
+                                "只有平台管理员可以授予或撤销管理员角色")
+
     def grant_by_id(table: str, grant_id: str) -> dict:
         try:
             return gov.store.get_role_grant(grant_id) if table == "user_roles" \
@@ -375,15 +408,19 @@ def register(app: FastAPI, config):
             raise HTTPException(404, "授权不存在")
 
     @app.post("/api/v1/grants/roles", status_code=201)
-    def grant_role(body: RoleGrantInput, payload: dict = Depends(permission("role.manage")), who: str = Depends(actor)):
+    def grant_role(body: RoleGrantInput, payload: dict = Depends(permission("role.manage")),
+                   who: str = Depends(actor), identity: Identity = Depends(get_identity)):
         require_not_platform_admin(body.user_id)
+        require_admin_role_authority(identity, body.role_id)
         return gov.grant_role(body.user_id, body.role_id, domain_id=body.domain_id, group_id=body.group_id,
                               actor=who, trace_id=payload.get("jti"))
 
     @app.delete("/api/v1/grants/roles/{grant_id}")
-    def revoke_role(grant_id: str, payload: dict = Depends(permission("role.manage")), who: str = Depends(actor)):
+    def revoke_role(grant_id: str, payload: dict = Depends(permission("role.manage")),
+                    who: str = Depends(actor), identity: Identity = Depends(get_identity)):
         grant = grant_by_id("user_roles", grant_id)
         require_not_platform_admin(grant["user_id"])
+        require_admin_role_authority(identity, grant["role_id"])
         gov.revoke_role(grant_id, actor=who, trace_id=payload.get("jti"))
         return {"ok": True}
 

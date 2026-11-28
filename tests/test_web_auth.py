@@ -103,9 +103,10 @@ def test_members_and_partial_admins_do_not_gain_global_workspace(signed_app):
     assert client.get("/api/v1/me").json()["id"] == member["id"]
     for path in ("/api/dashboard", "/api/chat/targets", "/api/services", "/api/knowledge/namespaces"):
         assert client.get(path).status_code == 403
-    login(client)
-    admin = gov.store.get_user_by_username("admin")
-    gov.grant_permission(admin["id"], "file.delete", effect="deny")
+    # v1 没有 deny：用「只有单项权限」的账号验证部分授权不会获得全局工作台。
+    partial = gov.create_user("partial", password="fixture-partial-password")
+    gov.grant_permission(partial["id"], "file.read")
+    assert login(client, "partial", "fixture-partial-password").status_code == 200
     assert not client.get("/api/auth/session").json()["can_manage_workspace"]
     assert client.get("/api/dashboard").status_code == 403
 

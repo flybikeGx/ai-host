@@ -1,4 +1,4 @@
-# 权限模型重构设计：角色 · 服务组档位 · 幂等授权
+# 权限模型重构设计：角色 · 服务组开关 · 幂等授权
 
 > 状态：设计稿（待评审）
 > 日期：2026-11-28
@@ -9,9 +9,9 @@
 
 把现在的「域 + 组」双重作用域 + `deny` 覆盖，收敛成一条主线：
 
-- **角色是全局的权限模板**：一个角色 = 若干「平台/全局权限」+ 若干「服务组 / Agent 组 × 档位」。
+- **角色是全局的权限模板**：一个角色 = 若干「平台/全局权限」+ 若干「服务组 / Agent 组开关（有/无）」。
 - **域不再是授权维度**：它退化为两个属性——服务组的归属（`groups.domain_id`）和用户的成员关系（`user_domains`）。
-- **个人例外只做加法**：直授是「用户 × 服务 × 档位」，角色已覆盖的格子锁死，不存在 deny。
+- **个人例外只做加法**：直授是「用户 × 服务开关」，角色已覆盖的格子锁死，不存在 deny。
 - **所有写入口改成幂等的整集合替换**（`PUT` + set-diff + `expected` 乐观锁），替代逐条 grant/revoke。
 - **SSO 部门 → 角色映射**只用于首次建号（JIT 初始化），之后角色由管理员维护；只映射业务角色，管理角色必须由 admin 赋权。
 - 管理面从「服务/Gateway 标签页里的一堆下拉框」拆成 4 个职责单一的页面。
@@ -32,7 +32,7 @@
 | 例外 | `user_permissions(effect=allow/deny)` | `governance/store.py:107` |
 | 资源 | `groups(kind=service\|agent)`、`services.group_id` | `governance/store.py:112/121` |
 
-求值链：`effective_permissions = 角色权限并集 ∪ 直授 allow − 直授 deny`。
+求值链（v1）：`effective_permissions = 角色权限并集 ∪ 直授 allow`，没有 deny。
 
 ### 1.2 问题
 
@@ -72,25 +72,18 @@
 |---|---|---|
 | 平台 | `system.manage` `domain.manage` `user.manage` `role.manage` `quota.manage` `audit.read` | 勾选（全局生效） |
 | 全局资源 | `task.read/write/run`、`resource.read/write/connect`、`file.read/write/delete` | 勾选（暂全局，未来可分组） |
-| 服务组 | `service.read` `tool.execute` / `service.write` / `service.manage` | 档位下拉 |
-| Agent 组 | `agent.read` / `agent.run` / `agent.cancel` | 档位下拉 |
+| 服务组 | `service.read` + `tool.execute` | 勾选（有/无） |
+| Agent 组 | `agent.read` + `agent.run` | 勾选（有/无） |
 
-档位 ←→ 权限的映射（**只存在于 API/UI 层，DB 里仍存权限名**）：
+**v1 只有「有权限 / 没有权限」二元语义**：
 
 ```python
-SERVICE_LEVELS = {
-    "read":   {"service.read", "tool.execute"},
-    "write":  {"service.read", "tool.execute", "service.write"},
-    "manage": {"service.read", "tool.execute", "service.write", "service.manage"},
-}
-AGENT_LEVELS = {
-    "read":   {"agent.read"},
-    "run":    {"agent.read", "agent.run"},
-    "manage": {"agent.read", "agent.run", "agent.cancel"},
-}
+SERVICE_GROUP_PERMISSIONS = {"service.read", "tool.execute"}
+AGENT_GROUP_PERMISSIONS = {"agent.read", "agent.run"}
 ```
 
-> 选择存权限名而不是存档位：新增权限时不用迁移，`effective = 权限名并集` 这一条逻辑对全局和组都成立。档位只是 UI 的便捷表达。
+- 组开关只授予**使用能力**；`service.write` / `service.manage` / `agent.cancel` 属于管理动作，只能由管理员级角色（全局权限段）持有。
+- DB 里仍存权限名，`effective = 权限名并集` 对全局和组是同一套逻辑；将来要加档位只是 UI 映射层的事，不用迁移。
 
 ---
 
@@ -184,7 +177,7 @@ can_on_agent(u, p, a)      = 同 can_on_service，用 a.group_id
 要点：
 
 - **直授只作用于单个服务**，不会因为服务在组里而扩散到同组其他服务。
-- 没有 deny，没有减法。`user_permissions` 的 deny 行不参与求值。
+- 没有 deny，没有减法。`user_permissions` 的 `deny` 行不参与求值（v1 已从代码移除减法）。
 - 平台/权限管理员（`platform_admin`、bootstrap、`system`）短路为全权限。
 
 ### 4.2 Identity 改造
@@ -275,7 +268,7 @@ DELETE /api/v1/roles/{role_id}      # 新增
   "description": "只读成员",
   "permissions": ["service.read", "audit.read"],          // 全局段，全量
   "group_permissions": [                                   // 组段，全量
-    {"group_id": "g1", "level": "write"}
+    {"group_id": "g1"}
   ],
   "expected": {                                            // 可选乐观锁
     "permissions": ["service.read"],
@@ -297,7 +290,7 @@ DELETE /api/v1/roles/{role_id}      # 新增
 {
   "id": "...", "name": "viewer", "is_builtin": true,
   "permissions": ["service.read"],
-  "group_permissions": [{"group_id": "g1", "level": "read", "permissions": ["service.read","tool.execute"]}],
+  "group_permissions": [{"group_id": "g1", "permissions": ["service.read","tool.execute"]}],
   "covered_domains": ["财务域"]      // 派生：组归属域的并集，前端展示用
 }
 ```
@@ -348,7 +341,7 @@ PUT /api/v1/users/{user_id}/service-permissions
 ```
 
 ```jsonc
-{ "grants": [{"service_id": "s1", "level": "read"}],
+{ "grants": [{"service_id": "s1"}],
   "expected": [{"service_id": "s1"}] }
 ```
 
@@ -376,8 +369,11 @@ PUT /api/v1/users/{user_id}/service-permissions
 保留 `/admin` 外壳与 `canAdmin` 判定（`AuthShell.jsx:197`），标签页改为：
 
 ```
-角色权限 | 服务与分组 | 成员授权 | 直授例外 | 审计
+角色权限 | 服务与分组 | 成员授权 | 管理员赋权 | 直授例外 | 审计
 ```
+
+- 「管理员赋权」单独成页，**只有平台管理员可见**（前端按 `identity.platform_admin` 显隐，服务端在 `grant_role`/`revoke_role` 二次校验）。
+- 该页只处理含任一 `*.manage` 的管理员级角色；业务角色仍走「成员授权」。
 
 页面拆文件，避免 `AdminPage.jsx`（现 229 行，已混 4 个面板）继续膨胀：
 
@@ -385,6 +381,7 @@ PUT /api/v1/users/{user_id}/service-permissions
 frontend/src/admin/RoleMatrixPage.jsx
 frontend/src/admin/ServiceGroupPage.jsx
 frontend/src/admin/MemberGrantPage.jsx
+frontend/src/admin/AdminGrantPage.jsx     # 仅平台管理员可见：授予/撤销管理员级角色
 frontend/src/admin/DirectGrantPage.jsx
 frontend/src/admin/AuditPage.jsx
 frontend/src/admin/Matrix.jsx        # 通用矩阵：列分组 / 吸顶首列 / 冻结表头
@@ -399,13 +396,14 @@ frontend/src/admin/ConfirmDialog.jsx # 复用 .modal-overlay 样式
 ┌──────────┬─ 平台 ──────────────┬─ 全局资源 ──────────┬─ 服务组 ────────────────┬─ Agent 组 ──┐
 │ 角色      │ sys dom user role… │ task res file       │ 财务网关 销售网关 共享… │ 默认 Agent… │
 ├──────────┼────────────────────┼─────────────────────┼─────────────────────────┼─────────────┤
-│ platform │ ☑   ☑   ☑    ☑     │ ☑   ☑   ☑           │ 管理      管理     管理  │ 管理        │
-│ developer│ ☐   ☐   ☐    ☐     │ ☑   ☑   ☑           │ 读写      只读     只读  │ 可运行      │
-│ viewer   │ ☐   …              │                     │ 只读      —        只读  │ 只读        │
+│ platform │ ☑   ☑   ☑    ☑     │ ☑   ☑   ☑           │ ☑         ☑        ☑    │ ☑           │
+│ developer│ ☐   ☐   ☐    ☐     │ ☑   ☑   ☑           │ ☑         ☐        ☑    │ ☑           │
+│ viewer   │ ☐   …              │                     │ ☑         —        ☑    │ ☐           │
 └──────────┴────────────────────┴─────────────────────┴─────────────────────────┴─────────────┘
 ```
 
-- 行 = 角色，列 = 权限（平台/全局资源）或组（服务组/Agent 组，单元格是档位）。
+- 行 = 角色，列 = 权限（平台/全局资源，勾选）或组（服务组/Agent 组，勾选即有使用权限）。
+- 组开关 = `service.read + tool.execute`（服务组）/ `agent.read + agent.run`（Agent 组）；管理动作不在组开关里。
 - 列分组来自「服务组」和「Agent 组」列表，按 `domain_id` 再分子标题（域的信息以分组标题呈现，不再是一条授权记录）。
 - 首列吸顶、表头吸顶、横向滚动；列多时提供「只看已勾」与列搜索。
 - 内置角色整行只读 + 锁图标。
@@ -447,7 +445,7 @@ frontend/src/admin/ConfirmDialog.jsx # 复用 .modal-overlay 样式
 
 ### 6.5 页面 4 · 直授例外
 
-- 行 = 用户（分页，同样按「姓名 + 工号」两行展示），列 = 服务，单元格 = 档位。
+- 行 = 用户（分页，同样按「姓名 + 工号」两行展示），列 = 服务，单元格 = 勾选（有/无）。
 - 角色已覆盖的格子：置灰 + 锁图标 + `title` 说明来源角色，**不可编辑**。
 - 只有「角色完全没覆盖的服务」可写。
 - 保存粒度 = 单行 → `PUT /users/{id}/service-permissions`。
@@ -537,7 +535,7 @@ frontend/src/admin/ConfirmDialog.jsx # 复用 .modal-overlay 样式
 
 新增/修改：
 
-- `tests/test_governance.py`：档位展开、`can_on_service`、无 deny、组级门。
+- `tests/test_governance.py`：并集求值、`can_on_service`、无 deny、组级门。
 - `tests/test_admin_roles.py`（新）：`PATCH /roles` 全量替换、内置只读、409 `stale_write`、审计 before/after。
 - `tests/test_admin_grants.py`：`PUT /users/{id}/roles` 幂等、set-diff、`granted_at` 保留、409。
 - `tests/test_admin_services.py`：组级可见性 + 组级权限门（现有用例只覆盖可见性）。
@@ -752,12 +750,33 @@ SSO 部门映射                                       [新增映射]
 | `governance/gateway.py` | `call` / `relay` 的可见性与 `tool.execute`/`service.read` 改按资源求值 |
 | `conversations.py` | Agent 列表改用 `ResourceAccess(kind="agent")` |
 
-新增测试 `tests/test_permissions_v2.py`（6 例）。全量回归：523 passed / 3 skipped（`file_hub` 一个并发用例在全量运行中偶发超时，单跑通过，与本次改动无关）。
+新增测试 `tests/test_permissions_v2.py`（8 例）。全量回归：523 passed / 3 skipped（`file_hub` 一个并发用例在全量运行中偶发超时，单跑通过，与本次改动无关）。
 
 ### 14.2 与设计稿的偏差（需评审）
 
 1. **旧 `user_roles.group_id` 授权会自动映射为「组内资源权限」**。旧模型里组级授权只影响可见性、不进权限门（`identity.py` 求值不带 group），导致组级用户「看得见服务却过不了 `service.read`」。P0 把它映射成组内权限，是修复而非等价迁移。
 2. **`service_visible` 现在要求 `service.read`**。此前它只看域/组归属，不看权限；现在无任何角色的用户看不到目录。HTTP 端点原本就要求 `service.read`，因此对接口行为无影响（测试里直接调用 `visible()` 的两个用例已按真实授权补齐）。
-3. **`deny` 与 `user_permissions` 仍在求值链里**（`effective_permissions` 未改），留到 P4/P5 处理；新 UI 不会产生 deny。
-4. **`POST /registry/services` 仍要求全局 `service.write`**。组级写权限只能改/删组内已有服务，不能注册新服务（注册属于域管理员动作）。
-5. **组内权限按资源类型隔离**：服务组只能挂 `service.*`/`tool.execute`，Agent 组只能挂 `agent.*`，服务端强校验。
+3. ~~`deny` 仍在求值链里~~ → **已按 v1 决定移除**：`effective_permissions` 只做并集，存量 `effect='deny'` 行不再参与求值。
+4. **注册服务只由管理员完成**（v1 决定）：`POST /registry/services` 仍要求全局 `service.write`；组开关不授予注册能力。
+5. **组开关只授予使用能力**：服务组 = `service.read` + `tool.execute`，Agent 组 = `agent.read` + `agent.run`；写/管理动作留给管理员级角色，服务端强校验资源类型。
+6. **`/me` 已按域聚合组内权限与服务直授**（跨域组算进所有成员域），前端按钮显隐不再低估权限。
+7. **只有平台管理员能授予/撤销管理员级角色**：含任一 `*.manage` 的角色（如 `domain_admin`）需要 `platform_admin` 身份；普通 `role.manage` 持有者只能分配业务角色。
+
+
+### 14.3 v1 范围决定（2026-11-28）
+
+为避免第一版过度设计，明确收敛为：
+
+| 项 | v1 决定 |
+|---|---|
+| 权限粒度 | **二元**：有权限 / 没有权限。组格不区分读/写/管理 |
+| 组开关授予 | 服务组 = `service.read` + `tool.execute`；Agent 组 = `agent.read` + `agent.run` |
+| 管理动作 | 注册/修改/删除服务、写权限等只由管理员级角色持有 |
+| deny | **不做**，求值只有并集；存量 deny 行不再生效 |
+| 注册服务 | 只有管理员（全局 `service.write`） |
+| 管理员赋权 | 只有平台管理员能授予/撤销含 `*.manage` 的角色；其余人只能分配业务角色 |
+| 赋权页面 | 单独页面「管理员赋权」，仅平台管理员可见；业务角色在「成员授权」页 |
+| `/me` 聚合 | 已实现：按域并入组内权限（跨域组算进所有成员域）与服务直授 |
+
+后续若要加「读写分离」，只需在 `SERVICE_GROUP_PERMISSIONS` / `AGENT_GROUP_PERMISSIONS`
+上扩展并在 UI 层映射，不需要数据迁移。

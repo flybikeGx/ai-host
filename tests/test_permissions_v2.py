@@ -160,3 +160,76 @@ def test_me_and_service_list_for_group_scoped_user(config, monkeypatch):
                           headers=headers).status_code == 403
         assert client.get(f"/api/v1/registry/services/{outside['id']}/server-json",
                           headers=headers).status_code == 403
+
+
+def test_me_aggregates_group_and_direct_permissions(config, monkeypatch):
+    """前端显隐用的 per-domain 权限必须包含组内权限（含跨域组）与服务直授。"""
+    monkeypatch.setenv("AGENT_BASE_ADMIN_PASSWORD", "fixture-admin-pw")
+    gov = Governance(config)
+    gov.bootstrap(admin_password="fixture-admin-pw")
+    d1 = gov.list_domains()[0]
+    d2 = gov.create_domain("team", "团队域")
+    registry = ServiceRegistry(gov.store)
+    local_group = gov.create_group(d1["id"], "service", "G1")
+    cross_group = gov.create_group(None, "service", "跨域组")
+    local_service = registry.register(d1["id"], "S1", group_id=local_group["id"],
+                                      endpoint="https://example.invalid/1")
+    registry.register(d1["id"], "SX", group_id=cross_group["id"], endpoint="https://example.invalid/x")
+
+    role = _role_with_group_permissions(gov, "ops", {
+        local_group["id"]: ["service.read", "tool.execute"],
+        cross_group["id"]: ["service.read", "tool.execute"],
+    })
+    user = gov.create_user("frank", password="frank-pw")
+    gov.add_membership(user["id"], d1["id"])
+    gov.add_membership(user["id"], d2["id"])
+    gov.grant_role(user["id"], role["id"])
+    gov.store.set_user_service_permissions(user["id"], {local_service["id"]: ["service.read"]})
+
+    from agent_base.web import create_app
+    with TestClient(create_app(config, background=False)) as client:
+        token = client.post("/api/v1/auth/login",
+                            json={"username": "frank", "password": "frank-pw"}).json()["token"]
+        me = client.get("/api/v1/me", headers={"Authorization": "Bearer " + token}).json()
+
+    views = {domain["id"]: domain["permissions"] for domain in me["domains"]}
+    # 跨域组算进所有成员域。
+    assert "service.read" in views[d1["id"]]
+    assert "service.read" in views[d2["id"]]
+    assert "tool.execute" in views[d2["id"]]
+
+
+def test_only_platform_admin_can_grant_admin_roles(config, monkeypatch):
+    """普通域管理员可以分配业务角色，但不能转授管理员级角色。"""
+    monkeypatch.setenv("AGENT_BASE_ADMIN_PASSWORD", "fixture-admin-pw")
+    gov = Governance(config)
+    gov.bootstrap(admin_password="fixture-admin-pw")
+    domain = gov.list_domains()[0]
+    domain_admin = gov.store.get_role_by_name("domain_admin")
+    manager = gov.create_user("manager", password="manager-pw", home_domain_id=domain["id"])
+    gov.add_membership(manager["id"], domain["id"])
+    gov.grant_role(manager["id"], domain_admin["id"], domain_id=domain["id"])
+    target = gov.create_user("target", password="target-pw")
+
+    from agent_base.web import create_app
+    with TestClient(create_app(config, background=False)) as client:
+        admin_h = {"Authorization": "Bearer " + client.post(
+            "/api/v1/auth/login",
+            json={"username": "admin", "password": "fixture-admin-pw"}).json()["token"]}
+        roles = {role["name"]: role for role in client.get("/api/v1/roles", headers=admin_h).json()}
+
+        manager_token = client.post("/api/v1/auth/login",
+                                    json={"username": "manager", "password": "manager-pw"}).json()["token"]
+        manager_h = {"Authorization": "Bearer " + manager_token, "x-domain-id": domain["id"]}
+
+        denied = client.post("/api/v1/grants/roles", headers=manager_h,
+                             json={"user_id": target["id"], "role_id": roles["platform_admin"]["id"]})
+        assert denied.status_code == 403
+
+        allowed = client.post("/api/v1/grants/roles", headers=manager_h,
+                              json={"user_id": target["id"], "role_id": roles["viewer"]["id"]})
+        assert allowed.status_code == 201
+
+        promoted = client.post("/api/v1/grants/roles", headers=admin_h,
+                               json={"user_id": target["id"], "role_id": roles["platform_admin"]["id"]})
+        assert promoted.status_code == 201
