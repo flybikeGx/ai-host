@@ -48,9 +48,8 @@ export default function ServiceGroupPage({identity,notice}){
 
   const domainName=id=>id?domains.find(domain=>domain.id===id)?.name||id:'跨域';
   const visibleGroups=useMemo(()=>groups.filter(group=>group.kind===kind),[groups,kind]);
-  const serviceDomains=useMemo(()=>new Set(services.map(service=>service.domain_id)),[services]);
-  const serviceColumns=useMemo(()=>visibleGroups.filter(group=>
-    group.domain_id===null||serviceDomains.has(group.domain_id)),[visibleGroups,serviceDomains]);
+  // 列 = 当前类型下的全部分组；域是否匹配放到单元格上判断，避免“没有服务时分组列消失”。
+  const serviceColumns=visibleGroups;
   const groupsFor=row=>groups.filter(group=>group.kind===kind
     &&(group.domain_id===null||group.domain_id===row.domain_id));
 
@@ -130,14 +129,18 @@ export default function ServiceGroupPage({identity,notice}){
                           <span>{service.name}</span>
                           <small>{showDomains?`${domainName(service.domain_id)} · `:''}{service.transport} · {service.status}</small>
                         </th>
-                        {serviceColumns.map(group=><td key={group.id} className={'matrix-cell'+(groupIds.includes(group.id)?' on':'')}>
-                          <button type="button" role="checkbox" aria-checked={groupIds.includes(group.id)}
-                            aria-label={`${service.name} · ${group.name}`}
-                            className="matrix-check" disabled={savingId===service.id}
-                            onClick={()=>toggleServiceGroup(service,group)}>
-                            {groupIds.includes(group.id)?<Check size={13}/>:null}
-                          </button>
-                        </td>)}
+                        {serviceColumns.map(group=>{
+                          const compatible=group.domain_id===null||group.domain_id===service.domain_id;
+                          return <td key={group.id} className={'matrix-cell'+(groupIds.includes(group.id)?' on':'')}>
+                            <button type="button" role="checkbox" aria-checked={groupIds.includes(group.id)}
+                              aria-label={`${service.name} · ${group.name}`}
+                              className="matrix-check" disabled={!compatible||savingId===service.id}
+                              title={compatible?group.name:'该分组属于其他域，不能挂到这个服务'}
+                              onClick={()=>toggleServiceGroup(service,group)}>
+                              {groupIds.includes(group.id)?<Check size={13}/>:null}
+                            </button>
+                          </td>;
+                        })}
                         {!serviceColumns.length&&<td className="muted">先创建服务组</td>}
                       </tr>;
                     })}

@@ -81,7 +81,7 @@ function RoleRow({role,columns,onRequestSave}){
   </tr>;
 }
 
-export default function RoleMatrixPage({identity,notice}){
+export default function RoleMatrixPage({identity,notice,scope='admin'}){
   const [roles,setRoles]=useState([]);
   const [groups,setGroups]=useState([]);
   const [permissions,setPermissions]=useState([]);
@@ -108,13 +108,14 @@ export default function RoleMatrixPage({identity,notice}){
   useEffect(()=>{load();},[]);
 
   const columns=useMemo(()=>{
-    const platform=permissions.filter(p=>PLATFORM_PERMISSIONS.has(p.name)).map(p=>({type:'perm',key:p.name,label:labels[p.name]||p.name,section:'平台'}));
-    const global=permissions.filter(p=>!PLATFORM_PERMISSIONS.has(p.name)&&!GROUP_PERMISSIONS.has(p.name))
-      .map(p=>({type:'perm',key:p.name,label:labels[p.name]||p.name,section:'全局资源'}));
+    const platform=permissions.filter(p=>PLATFORM_PERMISSIONS.has(p.name)).map(p=>({type:'perm',key:p.name,label:labels[p.name]||p.name,section:'平台管理'}));
+    if(scope==='admin')return platform;
+    const business=permissions.filter(p=>!PLATFORM_PERMISSIONS.has(p.name)&&!GROUP_PERMISSIONS.has(p.name))
+      .map(p=>({type:'perm',key:p.name,label:labels[p.name]||p.name,section:'任务/资源/文件'}));
     const service=groups.filter(g=>g.kind==='service').map(g=>({type:'group',key:g.id,label:g.name,section:'服务组'}));
     const agent=groups.filter(g=>g.kind==='agent').map(g=>({type:'group',key:g.id,label:g.name,section:'Agent 组'}));
-    return [...platform,...global,...service,...agent];
-  },[permissions,groups]);
+    return [...business,...service,...agent];
+  },[permissions,groups,scope]);
 
   const sections=useMemo(()=>{
     const result=[];
@@ -165,13 +166,14 @@ export default function RoleMatrixPage({identity,notice}){
   if(busy)return <section className="admin-panel"><div className="loading-state"><LoaderIcon/>正在加载角色矩阵…</div></section>;
 
   return <section className="admin-panel">
-    <h2><ShieldCheck size={16}/>角色权限矩阵</h2>
-    <p className="admin-hint">每一行是一个角色；勾选即授予。组开关只给使用权限（服务读+执行 / Agent 读+运行），
-      写与管理动作留给管理员级角色。修改按角色单独保存，需确认后生效。</p>
+    <h2><ShieldCheck size={16}/>{scope==='admin'?'管理权限':'业务权限'}矩阵</h2>
+    <p className="admin-hint">{scope==='admin'
+      ? '平台管理权限：系统、域、用户、角色、配额、审计。每一行是一个角色，勾选即授予。'
+      : '业务权限：任务/资源/文件 + 服务组/Agent 组开关。组开关只给使用权限（服务读+执行 / Agent 读+运行），写与管理动作放在管理权限里。'}</p>
     {error&&<div className="error-banner page-level" role="alert"><span>{error}</span><button className="admin-link" onClick={()=>setError('')}><X size={12}/></button></div>}
     <div className="admin-card">
       <div className="matrix-toolbar">
-        {canWrite&&<>
+        {scope==='admin'&&canWrite&&<>
           <input value={name} onChange={e=>setName(e.target.value)} placeholder="新角色名称" aria-label="新角色名称"/>
           <button className="admin-btn" onClick={createRole} disabled={!name.trim()}><Plus size={13}/>新建角色</button>
         </>}
@@ -196,7 +198,7 @@ export default function RoleMatrixPage({identity,notice}){
         </table>
       </div>
     </div>
-    <div className="admin-card">
+    {scope==='admin'&&<div className="admin-card">
       <h3>删除自定义角色</h3>
       <p className="admin-hint">内置角色不可删除；仍被用户或 SSO 映射引用的角色会被拒绝。</p>
       <div className="matrix-role-list">
@@ -204,7 +206,7 @@ export default function RoleMatrixPage({identity,notice}){
           onClick={()=>setDeleting(role)}><Trash2 size={12}/>{role.name}</button>)}
         {!roles.some(role=>!role.is_builtin)&&<span className="muted">暂无自定义角色</span>}
       </div>
-    </div>
+    </div>}
     {pending&&<ConfirmDialog title={`保存角色「${pending.role.name}」`}
       body={<>
         {pending.added.length?<p><strong>新增 {pending.added.length} 项：</strong>{pending.added.map(c=>c.label).join('、')}</p>:null}
