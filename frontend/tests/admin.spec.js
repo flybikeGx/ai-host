@@ -104,7 +104,6 @@ test('member page assigns roles and domains through the drawer',async({page})=>{
 
   const dialog=page.getByRole('dialog',{name:new RegExp(username)});
   await expect(dialog).toBeVisible();
-  await dialog.getByRole('checkbox',{name:/默认域/}).check();
   await dialog.getByRole('checkbox',{name:/^viewer/}).check();
   await dialog.getByRole('button',{name:'保存',exact:true}).click();
   await expect(page.locator('.notice-banner')).toContainText('成员授权已更新');
@@ -116,7 +115,6 @@ test('member page assigns roles and domains through the drawer',async({page})=>{
   await updated.click();
   const reopened=page.getByRole('dialog',{name:new RegExp(username)});
   await expect(reopened.getByRole('checkbox',{name:/^viewer/})).toBeChecked();
-  await expect(reopened.getByRole('checkbox',{name:/默认域/})).toBeChecked();
   await reopened.getByRole('button',{name:'关闭',exact:true}).click();
 
   expect(errors).toEqual([]);

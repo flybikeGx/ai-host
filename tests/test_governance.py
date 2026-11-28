@@ -235,12 +235,15 @@ def test_grant_permission_invalid_effect(config):
 def test_membership_add_remove(config):
     gov = Governance(config)
     gov.bootstrap(admin_password="pw")
+    default = gov.list_domains()[0]["id"]
     user = gov.create_user("henry", password="pw")
+    # 单域部署：新建账号自动归属默认域。
+    assert {m["domain_id"] for m in gov.principal(user["id"])["domains"]} == {default}
     d1 = gov.create_domain("m1", "成员域")
     gov.add_membership(user["id"], d1["id"])
-    assert {m["domain_id"] for m in gov.principal(user["id"])["domains"]} == {d1["id"]}
+    assert {m["domain_id"] for m in gov.principal(user["id"])["domains"]} == {default, d1["id"]}
     gov.remove_membership(user["id"], d1["id"])
-    assert gov.principal(user["id"])["domains"] == []
+    assert {m["domain_id"] for m in gov.principal(user["id"])["domains"]} == {default}
 
 
 def test_group_kind_validation(config):

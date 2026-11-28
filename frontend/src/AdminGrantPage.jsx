@@ -103,7 +103,7 @@ export default function AdminGrantPage({notice}){
           <p className="admin-hint">{account(user||{})} 的管理员角色</p>
           <ul className="admin-member-list">
             {current.map(grant=><li key={grant.id}>
-              <span><code>{grant.role_name}</code><small>域：{grant.domain_id?'指定域':'全局'}</small></span>
+              <span><code>{grant.role_name}</code></span>
               <button onClick={()=>revoke(grant.id)} disabled={busy} title="撤销管理员角色"><Trash2 size={12}/></button>
             </li>)}
             {!current.length&&<li className="muted">暂无管理员角色</li>}

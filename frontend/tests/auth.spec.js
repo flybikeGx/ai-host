@@ -130,8 +130,8 @@ test('domain switch stores the id, sends x-domain-id and recovers from domain_fo
   revoked=true;
   await page.getByRole('button',{name:'刷新 Agent 列表'}).click();
   await expect(page.locator('.notice-banner')).toContainText('当前域不可用');
-  await expect(selector).toHaveValue('d1');
-  await expect(selector.locator('option')).toHaveCount(1);
+  // 只剩一个域时不再暴露域选择器（需求确认前不展示域概念）。
+  await expect(selector).toHaveCount(0);
   expect(await page.evaluate(()=>sessionStorage.getItem('agent-base-domain'))).toBe('d1');
 });
 

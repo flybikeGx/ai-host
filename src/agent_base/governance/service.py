@@ -246,16 +246,34 @@ class Governance:
             api_key = secrets.token_urlsafe(32)
             user = self.store.create_user(username, api_key=auth.hash_api_key(api_key), user_type="service", **{
                 k: v for k, v in fields.items() if k != "user_type"})
-            self.store.audit(domain_id=fields.get("home_domain_id"), user_id=actor, trace_id=trace_id,
+            user = self._bind_default_domain(user, fields.get("home_domain_id"))
+            self.store.audit(domain_id=user.get("home_domain_id"), user_id=actor, trace_id=trace_id,
                              level="gateway", action="user.create", detail={"username": username, "user_type": "service"})
             return {**_public_user(user), "api_key": api_key}
         if not password:
             raise ValueError("person 账号必须提供初始密码")
         user = self.store.create_user(username, password=auth.hash_password(password), **{
             k: v for k, v in fields.items() if k != "user_type"})
-        self.store.audit(domain_id=fields.get("home_domain_id"), user_id=actor, trace_id=trace_id,
+        user = self._bind_default_domain(user, fields.get("home_domain_id"))
+        self.store.audit(domain_id=user.get("home_domain_id"), user_id=actor, trace_id=trace_id,
                          level="gateway", action="user.create", detail={"username": username, "user_type": "person"})
         return _public_user(user)
+
+    def _bind_default_domain(self, user: dict, home_domain_id: str | None) -> dict:
+        """单域部署下不暴露域管理：新建账号自动归属并加入默认域。
+
+        存在多个域时恢复显式成员管理，避免静默把人加进默认域。
+        """
+        domains = self.store.list_domains()
+        if not domains:
+            return user
+        if home_domain_id is None and user.get("home_domain_id") is None and len(domains) > 1:
+            return user
+        target = home_domain_id or user.get("home_domain_id") or domains[0]["id"]
+        if user.get("home_domain_id") != target:
+            user = self.store.update_user(user["id"], home_domain_id=target)
+        self.store.add_membership(user["id"], target)
+        return user
 
     def list_users(self) -> list[dict]:
         return [_public_user(u) for u in self.store.list_users()]

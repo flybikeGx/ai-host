@@ -38,10 +38,11 @@ function ServicesPanel({data,canWrite,canEdit,notice}){
   const [cred,setCred]=useState(''),[desc,setDesc]=useState('');
   const [editGroup,setEditGroup]=useState('');
   const [checkResult,setCheckResult]=useState(null),[serverJson,setServerJson]=useState(null);
+  const showDomains=data.domains.length>1;
   const domainName=id=>id?data.domains.find(d=>d.id===id)?.name||id:'—';
   const groupName=id=>id?data.groups.find(g=>g.id===id)?.name||id:'—';
   const serviceGroups=data.groups.filter(g=>g.kind==='service');
-  const create=async()=>{await api('v1/registry/services',{method:'POST',body:{name,domain_id:domain,group_id:group||null,transport,endpoint,credential_ref:cred||null,description:desc}});setName('');setEndpoint('');setCred('');setDesc('');notice('服务已注册');};
+  const create=async()=>{const targetDomain=showDomains?domain:(data.domains[0]?.id||'');await api('v1/registry/services',{method:'POST',body:{name,domain_id:targetDomain,group_id:group||null,transport,endpoint,credential_ref:cred||null,description:desc}});setName('');setEndpoint('');setCred('');setDesc('');notice('服务已注册');};
   const remove=async s=>{await api(`v1/registry/services/${s.id}`,{method:'DELETE'});setSelected(null);notice('服务已删除');};
   const check=async s=>{const r=await api(`v1/registry/services/${s.id}/check`,{method:'POST',body:{}});setCheckResult(r);notice(r.ok?'健康检查通过':'健康检查失败');};
   const showJson=async s=>{setServerJson(await api(`v1/registry/services/${s.id}/server-json`));};
@@ -51,16 +52,16 @@ function ServicesPanel({data,canWrite,canEdit,notice}){
     <div className="admin-grid">
       <div className="admin-card">
         <h3>已注册服务 <span>{data.services.length}</span></h3>
-        <table className="admin-table"><thead><tr><th>名称</th><th>权限域</th><th>群组</th><th>传输</th><th>状态</th><th></th></tr></thead><tbody>
+        <table className="admin-table"><thead><tr><th>名称</th>{showDomains&&<th>权限域</th>}<th>群组</th><th>传输</th><th>状态</th><th></th></tr></thead><tbody>
           {data.services.map(s=><tr key={s.id} className={selected?.id===s.id?'selected':''} onClick={()=>setSelected(s)}>
-            <td>{s.name}</td><td>{domainName(s.domain_id)}</td><td>{groupName(s.group_id)}</td><td>{s.transport}</td><td>{s.status}</td>
+            <td>{s.name}</td>{showDomains&&<td>{domainName(s.domain_id)}</td>}<td>{groupName(s.group_id)}</td><td>{s.transport}</td><td>{s.status}</td>
             <td>{canWrite&&<button className="admin-link danger" onClick={e=>{e.stopPropagation();remove(s)}}><Trash2 size={12}/></button>}</td></tr>)}
-          {!data.services.length&&<tr><td colSpan="6" className="muted">暂无已注册服务</td></tr>}
+          {!data.services.length&&<tr><td colSpan={showDomains?6:5} className="muted">暂无已注册服务</td></tr>}
         </tbody></table>
         {selected&&<div className="admin-actions">
           <h3>详情 · {selected.name}</h3>
           <p className="admin-hint">{selected.endpoint||'（无 endpoint）'}{selected.description?` · ${selected.description}`:''}</p>
-          {canEdit&&<label>改群组<select value={editGroup} onChange={e=>setEditGroup(e.target.value)}><option value="">未分组</option>{serviceGroups.map(g=><option key={g.id} value={g.id}>{g.name}（{g.domain_id?'本域':'跨域'}）</option>)}</select></label>}
+          {canEdit&&<label>改群组<select value={editGroup} onChange={e=>setEditGroup(e.target.value)}><option value="">未分组</option>{serviceGroups.map(g=><option key={g.id} value={g.id}>{g.name}{showDomains?`（${g.domain_id?'本域':'跨域'}）`:''}</option>)}</select></label>}
           {canEdit&&<button className="admin-btn" onClick={assignGroup}>保存群组</button>}
           <button className="admin-btn" onClick={()=>check(selected)}>健康检查</button>
           <button className="admin-btn" onClick={()=>showJson(selected)}>server.json</button>
@@ -72,13 +73,13 @@ function ServicesPanel({data,canWrite,canEdit,notice}){
         {canEdit&&<>
           <h3>注册服务（加入 gateway）</h3>
           <label>名称<input value={name} onChange={e=>setName(e.target.value)}/></label>
-          <label>权限域（分域）<select value={domain} onChange={e=>setDomain(e.target.value)}><option value="">选择权限域</option>{data.domains.map(d=><option key={d.id} value={d.id}>{d.name}</option>)}</select></label>
-          <label>群组（可选，跨域组可共享）<select value={group} onChange={e=>setGroup(e.target.value)}><option value="">未分组</option>{serviceGroups.map(g=><option key={g.id} value={g.id}>{g.name}（{g.domain_id?'本域':'跨域'}）</option>)}</select></label>
+          {showDomains&&<label>权限域（分域）<select value={domain} onChange={e=>setDomain(e.target.value)}><option value="">选择权限域</option>{data.domains.map(d=><option key={d.id} value={d.id}>{d.name}</option>)}</select></label>}
+          <label>群组（可选，跨域组可共享）<select value={group} onChange={e=>setGroup(e.target.value)}><option value="">未分组</option>{serviceGroups.map(g=><option key={g.id} value={g.id}>{g.name}{showDomains?`（${g.domain_id?'本域':'跨域'}）`:''}</option>)}</select></label>
           <label>传输<select value={transport} onChange={e=>setTransport(e.target.value)}><option value="remote">remote（HTTP）</option><option value="embedded">embedded（子进程）</option></select></label>
           <label>endpoint<input value={endpoint} onChange={e=>setEndpoint(e.target.value)} placeholder={transport==='remote'?'https://host/mcp':'{"command":"..."}'}/></label>
           <label>凭据环境变量名（可选）<input value={cred} onChange={e=>setCred(e.target.value)}/></label>
           <label>说明<input value={desc} onChange={e=>setDesc(e.target.value)}/></label>
-          <button className="admin-btn" onClick={create} disabled={!name||!domain||!endpoint}><Plus size={13}/>注册</button>
+          <button className="admin-btn" onClick={create} disabled={!name||(!domain&&showDomains)||!endpoint||!data.domains.length}><Plus size={13}/>注册</button>
         </>}
         <p className="admin-hint">授权请用「角色权限」「成员授权」「直授例外」；分组请用「服务与分组」。</p>
       </div>
@@ -88,8 +89,8 @@ function ServicesPanel({data,canWrite,canEdit,notice}){
 
 function AuditPanel({data}){
   return <section className="admin-panel"><h2><BookOpen size={16}/>审计日志</h2><div className="admin-card">
-    <table className="admin-table"><thead><tr><th>时间</th><th>动作</th><th>域</th><th>操作者</th><th>详情</th></tr></thead><tbody>
-      {data.audit.map(a=><tr key={a.id}><td>{new Date(a.at*1000).toLocaleString('zh-CN')}</td><td><code>{a.action}</code></td><td>{a.domain_id||'—'}</td><td>{a.user_id||'—'}</td><td className="mono">{JSON.stringify(a.detail)}</td></tr>)}
+    <table className="admin-table"><thead><tr><th>时间</th><th>动作</th>{data.domains.length>1&&<th>域</th>}<th>操作者</th><th>详情</th></tr></thead><tbody>
+      {data.audit.map(a=><tr key={a.id}><td>{new Date(a.at*1000).toLocaleString('zh-CN')}</td><td><code>{a.action}</code></td>{data.domains.length>1&&<td>{a.domain_id||'—'}</td>}<td>{a.user_id||'—'}</td><td className="mono">{JSON.stringify(a.detail)}</td></tr>)}
     </tbody></table>
   </div></section>;
 }

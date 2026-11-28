@@ -43,7 +43,7 @@ def test_user_pagination_search_and_roles(config, monkeypatch):
         user = found["items"][0]
         assert user["display_name"] == "王伟"
         assert [role["name"] for role in user["roles"]] == ["viewer"]
-        assert user["domain_ids"] == []
+        assert user["domain_ids"] == [domain["id"]]  # 新建账号自动归属默认域
 
 
 def test_put_user_roles_is_idempotent_set_write(config, monkeypatch):

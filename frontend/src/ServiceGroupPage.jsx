@@ -27,6 +27,7 @@ export default function ServiceGroupPage({identity,notice}){
   const [error,setError]=useState('');
   const [savingId,setSavingId]=useState('');
   const platformAdmin=!!identity?.platformAdmin;
+  const showDomains=domains.length>1;
 
   const load=async()=>{
     setError('');
@@ -70,7 +71,7 @@ export default function ServiceGroupPage({identity,notice}){
     if(!name.trim())return;
     try{
       await api('v1/groups',{method:'POST',body:{kind,name:name.trim(),
-        ...(cross?{}:{domain_id:groupDomain||domains[0]?.id})}});
+        ...(showDomains&&!cross?{domain_id:groupDomain||domains[0]?.id}:{domain_id:domains[0]?.id})}});
       setName('');setCross(false);
       notice?.(`${kindText[kind]}「${name.trim()}」已创建`);load();
     }catch(e){setError(e.message||'创建失败');}
@@ -89,8 +90,7 @@ export default function ServiceGroupPage({identity,notice}){
 
   return <section className="admin-panel">
     <h2><Server size={16}/>服务与分组</h2>
-    <p className="admin-hint">每个服务/Agent 最多属于一个组。域内组只能挂本域资源，跨域组（仅平台管理员可建）可被多个域共享。
-      组开关在「角色权限」里授予使用权限。</p>
+    <p className="admin-hint">每个服务/Agent 最多属于一个组。组开关在「角色权限」里授予使用权限。</p>
     {error&&<div className="error-banner page-level" role="alert"><span>{error}</span></div>}
     <nav className="admin-tabs">{['service','agent'].map(value=><button key={value}
       className={kind===value?'active':''} onClick={()=>setKind(value)}>{kindText[value]}</button>)}</nav>
@@ -98,7 +98,7 @@ export default function ServiceGroupPage({identity,notice}){
       <div className="admin-card">
         <h3>资源 <span>{rows.length}</span></h3>
         <table className="admin-table">
-          <thead><tr><th>名称</th><th>所属组</th><th>域</th>{kind==='service'&&<th>传输</th>}<th>状态</th></tr></thead>
+          <thead><tr><th>名称</th><th>所属组</th>{showDomains&&<th>域</th>}{kind==='service'&&<th>传输</th>}<th>状态</th></tr></thead>
           <tbody>
             {rows.map(row=><tr key={row.id}>
               <td>{kind==='service'?row.name:agentName(row)}</td>
@@ -111,11 +111,11 @@ export default function ServiceGroupPage({identity,notice}){
                   </option>)}
                 </select>
               </td>
-              <td>{domainName(row.domain_id)}</td>
+              {showDomains&&<td>{domainName(row.domain_id)}</td>}
               {kind==='service'&&<td>{row.transport}</td>}
               <td>{kind==='service'?row.status:row.status==='ready'?'就绪':row.status}</td>
             </tr>)}
-            {!rows.length&&<tr><td colSpan={kind==='service'?5:4} className="muted">暂无{kindText[kind]}资源</td></tr>}
+            {!rows.length&&<tr><td colSpan={(kind==='service'?3:2)+(showDomains?1:0)} className="muted">暂无{kindText[kind]}资源</td></tr>}
           </tbody>
         </table>
       </div>
@@ -124,7 +124,7 @@ export default function ServiceGroupPage({identity,notice}){
         <ul className="admin-member-list">
           {visibleGroups.map(group=><li key={group.id}>
             <span><strong>{group.name}</strong>
-              <small>{group.domain_id?domainName(group.domain_id):'跨域'} · {group.member_count||0} 个成员</small>
+              <small>{showDomains?`${group.domain_id?domainName(group.domain_id):'跨域'} · `:''}{group.member_count||0} 个成员</small>
             </span>
             <button onClick={()=>setPendingDelete(group)} title="删除分组"><Trash2 size={12}/></button>
           </li>)}
@@ -132,13 +132,15 @@ export default function ServiceGroupPage({identity,notice}){
         </ul>
         <h3>新建{kindText[kind]}</h3>
         <label>名称<input value={name} onChange={event=>setName(event.target.value)} placeholder={`${kindText[kind]}名称`}/></label>
-        <label>归属域<select value={cross?'':(groupDomain||domains[0]?.id||'')} disabled={cross}
-          onChange={event=>setGroupDomain(event.target.value)}>
-          {domains.map(domain=><option key={domain.id} value={domain.id}>{domain.name}</option>)}
-        </select></label>
-        <label className="admin-check"><input type="checkbox" checked={cross}
-          disabled={!platformAdmin} onChange={event=>setCross(event.target.checked)}/>
-          跨域组（仅平台管理员可建）</label>
+        {showDomains&&<>
+          <label>归属域<select value={cross?'':(groupDomain||domains[0]?.id||'')} disabled={cross}
+            onChange={event=>setGroupDomain(event.target.value)}>
+            {domains.map(domain=><option key={domain.id} value={domain.id}>{domain.name}</option>)}
+          </select></label>
+          <label className="admin-check"><input type="checkbox" checked={cross}
+            disabled={!platformAdmin} onChange={event=>setCross(event.target.checked)}/>
+            跨域组（仅平台管理员可建）</label>
+        </>}
         <div className="admin-btn-row">
           <button className="admin-btn" onClick={createGroup} disabled={!name.trim()}><Plus size={13}/>创建</button>
           <button className="admin-btn" onClick={load}><RefreshCw size={13}/>刷新</button>

@@ -37,6 +37,7 @@ export default function MemberGrantPage({identity,notice}){
   const [creating,setCreating]=useState(false);
   const [newUser,setNewUser]=useState({username:'',password:''});
   const platformAdmin=!!identity?.platformAdmin;
+  const showDomains=domains.length>1;
   const canCreate=platformAdmin||!!identity?.can?.('user.manage');
 
   const load=async()=>{
@@ -45,7 +46,7 @@ export default function MemberGrantPage({identity,notice}){
       const params=new URLSearchParams({limit:String(PAGE_SIZE),offset:String(page*PAGE_SIZE)});
       if(applied.trim())params.set('q',applied.trim());
       if(roleFilter)params.set('role_id',roleFilter);
-      if(domainFilter)params.set('domain_id',domainFilter);
+      if(showDomains&&domainFilter)params.set('domain_id',domainFilter);
       const [userPage,roleList,domainList]=await Promise.all([
         api('v1/users?'+params.toString()),api('v1/roles'),api('v1/domains'),
       ]);
@@ -78,10 +79,12 @@ export default function MemberGrantPage({identity,notice}){
         await api(`v1/users/${drawer.id}/roles`,{method:'PUT',
           body:{role_ids:[...draftRoles],expected:expectedRoles}});
       }
-      const expectedDomains=drawer.domain_ids||[];
-      if(!sameSet(expectedDomains,[...draftDomains])){
-        await api(`v1/users/${drawer.id}/domains`,{method:'PUT',
-          body:{domain_ids:[...draftDomains],expected:expectedDomains}});
+      if(showDomains){
+        const expectedDomains=drawer.domain_ids||[];
+        if(!sameSet(expectedDomains,[...draftDomains])){
+          await api(`v1/users/${drawer.id}/domains`,{method:'PUT',
+            body:{domain_ids:[...draftDomains],expected:expectedDomains}});
+        }
       }
       notice?.('成员授权已更新');
       setDrawer(null);await load();
@@ -111,8 +114,8 @@ export default function MemberGrantPage({identity,notice}){
 
   return <section className="admin-panel">
     <h2><UserPlus size={16}/>成员授权</h2>
-    <p className="admin-hint">一个用户可持有多个角色，权限取并集。角色全局生效；域成员决定能进入哪个域。
-      业务角色在这里分配，管理员级角色请到「管理员赋权」。</p>
+    <p className="admin-hint">一个用户可持有多个角色，权限取并集。业务角色在这里分配，
+      管理员级角色请到「管理员赋权」。</p>
     {error&&<div className="error-banner page-level" role="alert"><span>{error}</span></div>}
     <div className="admin-card">
       <form className="member-toolbar" onSubmit={event=>{event.preventDefault();setPage(0);setApplied(query);}}>
@@ -122,10 +125,10 @@ export default function MemberGrantPage({identity,notice}){
           <option value="">全部角色</option>
           {roles.map(role=><option key={role.id} value={role.id}>{role.name}</option>)}
         </select>
-        <select value={domainFilter} onChange={event=>{setPage(0);setDomainFilter(event.target.value);}} aria-label="按域筛选">
+        {showDomains&&<select value={domainFilter} onChange={event=>{setPage(0);setDomainFilter(event.target.value);}} aria-label="按域筛选">
           <option value="">全部域</option>
           {domains.map(domain=><option key={domain.id} value={domain.id}>{domain.name}</option>)}
-        </select>
+        </select>}
         <button className="admin-btn" type="submit">搜索</button>
         <button className="admin-btn" type="button" onClick={load}><RefreshCw size={13}/>刷新</button>
       </form>
@@ -180,7 +183,7 @@ export default function MemberGrantPage({identity,notice}){
           <button className="admin-link" onClick={()=>setDrawer(null)}>关闭</button>
         </header>
         <div className="member-drawer-body">
-          <section>
+          {showDomains&&<section>
             <h4>域成员 <span>{draftDomains.size}</span></h4>
             <div className="member-options">
               {domains.map(domain=><label key={domain.id} className="member-option">
@@ -190,7 +193,7 @@ export default function MemberGrantPage({identity,notice}){
               </label>)}
             </div>
             <p className="admin-hint">没有成员关系就无法进入该域；授予域内角色时记得同时勾选对应域。</p>
-          </section>
+          </section>}
           <section>
             <h4>角色 <span>{draftRoles.size}</span></h4>
             {protectedTarget&&<p className="admin-protected">平台管理员的角色受保护，不能在这里修改。</p>}
