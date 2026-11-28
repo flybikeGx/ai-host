@@ -14,6 +14,7 @@ import uuid
 from pathlib import Path
 
 from .config import PROJECT, validate_selection
+from .governance.rbac import ResourceAccess
 from .engines import dsh_command, dsh_patch, parse_dsh_output, runtime_environment
 from .package import within
 from .processes import Cancelled, DeadlineExceeded, alive, identity as process_identity, kill_tree, run_process, spawn_options
@@ -117,27 +118,20 @@ class Conversations:
         if identity is None or identity.platform_admin or identity.is_bootstrap:
             result.append({"id": "admin", "name": "Admin Agent", "kind": "admin", "available": self.config.runtime.get("engine", "dsh") == "dsh",
                            "description": "安装、管理和调度所有仓库 Agent", "skills": [], "mcp": ["admin"]})
-        granted_agent_groups = None
-        can_agent_read = identity.can("agent.read") if identity is not None else True
+        access = None
         if (identity is not None and not identity.platform_admin and not identity.is_bootstrap
                 and self.governance_store is not None):
-            groups = self.governance_store.user_granted_groups(identity.user_id, kind="agent")
-            if groups:
-                granted_agent_groups = {g["id"] for g in groups}
-                # 群组授权自带 agent.read（组内生效），与域级 agent.read 取并集。
-                from .governance.rbac import effective_permissions as rbac_effective_permissions
-                can_agent_read = can_agent_read or any(
-                    "agent.read" in rbac_effective_permissions(
-                        self.governance_store, identity.user_id, identity.current_domain, group_id=g)
-                    for g in granted_agent_groups)
+            # 角色组内权限 ∪ 个人直授 ∪ 全局权限，沿用「有组覆盖即按组收窄」的旧语义。
+            access = ResourceAccess(self.governance_store, identity, kind="agent")
         for item in self.repositories.list():
             if item["status"] != "ready":
                 continue
             if identity is not None:
-                if identity.user_type == "service" or not can_agent_read:
+                if identity.user_type == "service":
                     continue
-                if granted_agent_groups is not None:
-                    if item.get("group_id") not in granted_agent_groups:
+                if access is not None:
+                    resource = {**item, "domain_id": self._target_domain(item, default_domain_id)}
+                    if not access.can("agent.read", resource):
                         continue
                 elif self._target_domain(item, default_domain_id) != identity.current_domain:
                     continue

@@ -41,11 +41,13 @@ def test_service_visible_fallback_and_group_narrowing(config):
 
     user = gov.create_user("alice", password="pw")
     gov.add_membership(user["id"], domain["id"])
-    # 未授任何服务分组 → 回落域内全集。
+    viewer = gov.store.get_role_by_name("viewer")
+    # 域级 viewer（有 service.read）但未授服务分组 → 回落域内全集。
+    gov.grant_role(user["id"], viewer["id"], domain_id=domain["id"])
     assert {s["name"] for s in registry.visible(_person(user, gov, [domain["id"]]))} == \
         {"S1", "S2", "S3"}
 
-    viewer = gov.store.get_role_by_name("viewer")
+    # 一旦授了组，可见性按组收窄（旧语义，P0 保留）。
     gov.grant_role(user["id"], viewer["id"], domain_id=domain["id"], group_id=g1["id"])
     assert {s["name"] for s in registry.visible(_person(user, gov, [domain["id"]]))} == {"S1"}
 
@@ -67,6 +69,7 @@ def test_service_visible_cross_domain_group(config):
     # d1 用户未授组 → 回落 d1 全集（含归属 d1 的跨域组成员）。
     alice = gov.create_user("alice", password="pw")
     gov.add_membership(alice["id"], d1["id"])
+    gov.grant_role(alice["id"], viewer["id"], domain_id=d1["id"])
     assert {s["name"] for s in registry.visible(_person(alice, gov, [d1["id"]]))} == \
         {"SX", "SLocal"}
 
@@ -79,6 +82,7 @@ def test_service_visible_cross_domain_group(config):
     # d2 用户未授组 → 只看 d2（d1 的服务一概不可见）。
     carol = gov.create_user("carol", password="pw")
     gov.add_membership(carol["id"], d2["id"])
+    gov.grant_role(carol["id"], viewer["id"], domain_id=d2["id"])
     assert registry.visible(_person(carol, gov, [d2["id"]])) == []
 
 

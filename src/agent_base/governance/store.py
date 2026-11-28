@@ -24,6 +24,10 @@ BUILTIN_PERMISSIONS = [
     "audit.read",
 ]
 
+# 组内权限按资源类型隔离：服务组承载 service.* / tool.execute，Agent 组承载 agent.*。
+SERVICE_GROUP_PERMISSIONS = {"service.read", "service.write", "service.manage", "tool.execute"}
+AGENT_GROUP_PERMISSIONS = {"agent.read", "agent.run", "agent.cancel"}
+
 BUILTIN_ROLES = {
     "platform_admin": {
         "description": "平台管理员：系统配置 + 全部域/用户/角色管理",
@@ -109,6 +113,19 @@ CREATE TABLE IF NOT EXISTS user_permissions (
     domain_id TEXT, group_id TEXT, effect TEXT NOT NULL DEFAULT 'allow',
     granted_by TEXT, granted_at REAL NOT NULL, expires_at REAL, is_active INTEGER NOT NULL DEFAULT 1
 );
+CREATE TABLE IF NOT EXISTS role_group_permissions (
+    role_id TEXT NOT NULL, group_id TEXT NOT NULL, permission_id TEXT NOT NULL,
+    PRIMARY KEY(role_id, group_id, permission_id)
+);
+CREATE TABLE IF NOT EXISTS user_service_permissions (
+    user_id TEXT NOT NULL, service_id TEXT NOT NULL, permission_id TEXT NOT NULL,
+    granted_by TEXT, granted_at REAL NOT NULL,
+    PRIMARY KEY(user_id, service_id, permission_id)
+);
+CREATE TABLE IF NOT EXISTS idp_group_mappings (
+    id TEXT PRIMARY KEY, claim TEXT NOT NULL, match TEXT NOT NULL,
+    role_id TEXT NOT NULL, enabled INTEGER NOT NULL DEFAULT 1, created REAL NOT NULL
+);
 CREATE TABLE IF NOT EXISTS groups (
     id TEXT PRIMARY KEY, domain_id TEXT, kind TEXT NOT NULL DEFAULT 'service',
     name TEXT NOT NULL, description TEXT NOT NULL DEFAULT ''
@@ -137,6 +154,9 @@ CREATE TABLE IF NOT EXISTS service_checks (
 );
 CREATE INDEX IF NOT EXISTS user_roles_user ON user_roles(user_id, is_active);
 CREATE INDEX IF NOT EXISTS user_permissions_user ON user_permissions(user_id, is_active);
+CREATE INDEX IF NOT EXISTS rgp_group ON role_group_permissions(group_id);
+CREATE INDEX IF NOT EXISTS usp_user ON user_service_permissions(user_id);
+CREATE INDEX IF NOT EXISTS idp_map_claim ON idp_group_mappings(claim);
 CREATE INDEX IF NOT EXISTS audit_at ON audit_log(at);
 CREATE INDEX IF NOT EXISTS services_domain ON services(domain_id);
 CREATE INDEX IF NOT EXISTS service_tools_service ON service_tools(service_id);
@@ -173,6 +193,12 @@ class ControlStore:
         if "huawei_w3account" not in cols:
             conn.execute("ALTER TABLE users ADD COLUMN huawei_w3account TEXT")
         conn.execute("CREATE UNIQUE INDEX IF NOT EXISTS users_w3account ON users(huawei_w3account)")
+        # 角色化授权：授权来源标记（manual | idp | system），只作审计标签，不参与对账。
+        ur_cols = {row["name"] for row in conn.execute("PRAGMA table_info(user_roles)").fetchall()}
+        if "source" not in ur_cols:
+            conn.execute("ALTER TABLE user_roles ADD COLUMN source TEXT NOT NULL DEFAULT 'manual'")
+        if "source_ref" not in ur_cols:
+            conn.execute("ALTER TABLE user_roles ADD COLUMN source_ref TEXT")
         # 跨域分组：groups.domain_id 允许 NULL（SQLite 无法就地去掉 NOT NULL，重建表）。
         group_cols = {row["name"]: row for row in conn.execute("PRAGMA table_info(groups)").fetchall()}
         if "domain_id" in group_cols and group_cols["domain_id"]["notnull"]:
@@ -384,6 +410,139 @@ class ControlStore:
         with self.connection() as conn:
             rows = conn.execute("SELECT * FROM permissions ORDER BY name").fetchall()
         return [dict(r) for r in rows]
+
+    # ---- 组内角色权限 / 服务直授 ----
+    def list_role_group_permissions(self, role_id: str) -> list[dict]:
+        with self.connection() as conn:
+            rows = conn.execute(
+                "SELECT rgp.group_id, p.name FROM role_group_permissions rgp"
+                " JOIN permissions p ON p.id=rgp.permission_id"
+                " WHERE rgp.role_id=? ORDER BY rgp.group_id, p.name", (role_id,)).fetchall()
+        return [{"group_id": row[0], "permission": row[1]} for row in rows]
+
+    def set_role_group_permissions(self, role_id: str, entries: dict[str, list[str]]) -> list[dict]:
+        """全量替换某角色的组内权限；``entries`` = ``{group_id: [权限名]}``。"""
+        self.get_role(role_id)
+        resolved: list[tuple[str, str]] = []
+        for group_id, names in entries.items():
+            group = self.get_group(group_id)
+            allowed = SERVICE_GROUP_PERMISSIONS if group["kind"] == "service" else AGENT_GROUP_PERMISSIONS
+            for name in names:
+                if name not in BUILTIN_PERMISSIONS:
+                    raise ValueError(f"未知权限：{name}")
+                if name not in allowed:
+                    raise ValueError(f"权限 {name} 不能授予 {group['kind']} 组")
+                resolved.append((group_id, name))
+        with self.connection() as conn:
+            conn.execute("DELETE FROM role_group_permissions WHERE role_id=?", (role_id,))
+            for group_id, name in resolved:
+                prow = conn.execute("SELECT id FROM permissions WHERE name=?", (name,)).fetchone()
+                conn.execute("INSERT OR IGNORE INTO role_group_permissions(role_id,group_id,permission_id)"
+                             " VALUES(?,?,?)", (role_id, group_id, prow[0]))
+        return self.list_role_group_permissions(role_id)
+
+    def role_group_permission_names(self, user_id: str) -> dict[str, set[str]]:
+        """用户经角色获得的组内权限：``{group_id: {权限名}}``。
+
+        含两路来源：新表 ``role_group_permissions``，以及旧授权记录 ``user_roles.group_id``
+        （只映射资源类权限，后者在旧模型里只影响可见性、不进权限门）。
+        """
+        now = time.time()
+        with self.connection() as conn:
+            rows = conn.execute(
+                "SELECT rgp.group_id, p.name FROM user_roles ur"
+                " JOIN role_group_permissions rgp ON rgp.role_id=ur.role_id"
+                " JOIN permissions p ON p.id=rgp.permission_id"
+                " WHERE ur.user_id=? AND ur.is_active=1 AND (ur.expires_at IS NULL OR ur.expires_at>?)"
+                " UNION"
+                " SELECT ur.group_id, p.name FROM user_roles ur"
+                " JOIN role_permissions rp ON rp.role_id=ur.role_id"
+                " JOIN permissions p ON p.id=rp.permission_id"
+                " JOIN groups g ON g.id=ur.group_id"
+                " WHERE ur.user_id=? AND ur.is_active=1 AND ur.group_id IS NOT NULL"
+                " AND (ur.expires_at IS NULL OR ur.expires_at>?)"
+                " AND ((g.kind='service' AND p.name IN (%s))"
+                "      OR (g.kind='agent' AND p.name IN (%s)))"
+                % (",".join("?" * len(SERVICE_GROUP_PERMISSIONS)),
+                   ",".join("?" * len(AGENT_GROUP_PERMISSIONS))),
+                (user_id, now, user_id, now,
+                 *sorted(SERVICE_GROUP_PERMISSIONS), *sorted(AGENT_GROUP_PERMISSIONS))).fetchall()
+        result: dict[str, set[str]] = {}
+        for group_id, name in rows:
+            result.setdefault(group_id, set()).add(name)
+        return result
+
+    def list_user_service_permissions(self, user_id: str) -> list[dict]:
+        with self.connection() as conn:
+            rows = conn.execute(
+                "SELECT usp.service_id, p.name, usp.granted_by, usp.granted_at"
+                " FROM user_service_permissions usp"
+                " JOIN permissions p ON p.id=usp.permission_id"
+                " WHERE usp.user_id=? ORDER BY usp.service_id, p.name", (user_id,)).fetchall()
+        return [{"service_id": row[0], "permission": row[1],
+                 "granted_by": row[2], "granted_at": row[3]} for row in rows]
+
+    def set_user_service_permissions(self, user_id: str, entries: dict[str, list[str]],
+                                     granted_by: str | None = None) -> list[dict]:
+        """全量替换某用户的个人直授；``entries`` = ``{service_id: [权限名]}``。"""
+        self.get_user(user_id)
+        resolved: list[tuple[str, str]] = []
+        for service_id, names in entries.items():
+            self.get_service(service_id)
+            for name in names:
+                if name not in BUILTIN_PERMISSIONS:
+                    raise ValueError(f"未知权限：{name}")
+                resolved.append((service_id, name))
+        now = time.time()
+        with self.connection() as conn:
+            conn.execute("DELETE FROM user_service_permissions WHERE user_id=?", (user_id,))
+            for service_id, name in resolved:
+                prow = conn.execute("SELECT id FROM permissions WHERE name=?", (name,)).fetchone()
+                conn.execute(
+                    "INSERT OR IGNORE INTO user_service_permissions(user_id,service_id,permission_id,"
+                    " granted_by,granted_at) VALUES(?,?,?,?,?)",
+                    (user_id, service_id, prow[0], granted_by, now))
+        return self.list_user_service_permissions(user_id)
+
+    def service_permission_names(self, user_id: str) -> dict[str, set[str]]:
+        """用户个人直授的服务权限：``{service_id: {权限名}}``。"""
+        with self.connection() as conn:
+            rows = conn.execute(
+                "SELECT usp.service_id, p.name FROM user_service_permissions usp"
+                " JOIN permissions p ON p.id=usp.permission_id"
+                " WHERE usp.user_id=?", (user_id,)).fetchall()
+        result: dict[str, set[str]] = {}
+        for service_id, name in rows:
+            result.setdefault(service_id, set()).add(name)
+        return result
+
+    def coverage_group_ids(self, user_id: str, kind: str | None = None) -> set[str]:
+        """用户「被组覆盖」的分组集合，用于旧语义下的可见性收窄。
+
+        来源只有角色/旧授权记录上的 ``group_id``；个人直授只做加法，不参与收窄。
+        ``kind`` 过滤资源类型（service / agent），避免 Agent 组授权收窄服务可见性。
+        """
+        now = time.time()
+        with self.connection() as conn:
+            rows = conn.execute(
+                "SELECT DISTINCT ur.group_id FROM user_roles ur"
+                " JOIN groups g ON g.id=ur.group_id"
+                " WHERE ur.user_id=? AND ur.is_active=1 AND ur.group_id IS NOT NULL"
+                " AND (ur.expires_at IS NULL OR ur.expires_at>?) AND (? IS NULL OR g.kind=?)"
+                " UNION"
+                " SELECT DISTINCT up.group_id FROM user_permissions up"
+                " JOIN groups g ON g.id=up.group_id"
+                " WHERE up.user_id=? AND up.is_active=1 AND up.group_id IS NOT NULL"
+                " AND (up.expires_at IS NULL OR up.expires_at>?) AND (? IS NULL OR g.kind=?)"
+                " UNION"
+                " SELECT DISTINCT rgp.group_id FROM user_roles ur"
+                " JOIN role_group_permissions rgp ON rgp.role_id=ur.role_id"
+                " JOIN groups g ON g.id=rgp.group_id"
+                " WHERE ur.user_id=? AND ur.is_active=1 AND (ur.expires_at IS NULL OR ur.expires_at>?)"
+                " AND (? IS NULL OR g.kind=?)",
+                (user_id, now, kind, kind, user_id, now, kind, kind,
+                 user_id, now, kind, kind)).fetchall()
+        return {row[0] for row in rows if row[0]}
 
     # ---- 分组 ----
     def create_group(self, domain_id: str | None, kind: str, name: str, description: str = "") -> dict:

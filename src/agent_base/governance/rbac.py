@@ -2,6 +2,13 @@
 
 域/组作用域收窄：只统计 ``domain_id ∈ {目标域, null}`` 且 ``group_id ∈ {目标组, null}``
 的授权记录；``null`` 表示全局/全组。见 GOVERNANCE_DESIGN.md §4.1。
+
+角色化改造（P0）在上面保留的旧语义之外，新增**按资源求值**：
+
+- ``group_permissions``：角色 × 组 × 权限，来自 ``role_group_permissions``。
+- ``service_permissions``：个人直授「用户 × 服务 × 权限」，只做加法。
+- ``coverage``：用户被组覆盖的分组集合。它保留旧的「有组授权即按组收窄」规则，
+  使得旧数据行为不变；没有组覆盖时回落到「成员域内全集」。
 """
 from __future__ import annotations
 
@@ -27,3 +34,43 @@ def user_domains(store: ControlStore, user_id: str) -> list[str]:
     memberships = {m["domain_id"] for m in store.list_memberships(user_id)}
     # 全局角色（domain_id IS NULL）视为跨域生效，纳入所有已知域。
     return sorted(memberships)
+
+
+class ResourceAccess:
+    """按单个资源求值，集中「组内权限 ∪ 个人直授 ∪ 全局权限」的判定。
+
+    构造时一次性取回用户在某个资源类型下的三份数据，因此可以在列表循环里复用，
+    不会产生 N+1 查询。``kind`` 取 ``service`` / ``agent``，用于隔离两类分组的收窄。
+    """
+
+    def __init__(self, store: ControlStore, identity, *, kind: str = "service"):
+        self.identity = identity
+        self.kind = kind
+        user_id = getattr(identity, "user_id", None)
+        group_permissions = getattr(identity, "group_permissions", None)
+        service_permissions = getattr(identity, "service_permissions", None)
+        coverage = getattr(identity, "group_coverage", None)
+        self.group_permissions = (
+            group_permissions if group_permissions is not None
+            else (store.role_group_permission_names(user_id) if user_id else {}))
+        self.service_permissions = (
+            service_permissions if service_permissions is not None
+            else (store.service_permission_names(user_id) if user_id else {}))
+        if coverage is None:
+            self.coverage = frozenset(
+                store.coverage_group_ids(user_id, kind) if user_id else ())
+        else:
+            self.coverage = frozenset(coverage.get(kind, frozenset()))
+
+    def can(self, permission: str, resource: dict) -> bool:
+        group_id = resource.get("group_id")
+        if group_id and permission in self.group_permissions.get(group_id, frozenset()):
+            return True
+        if permission in self.service_permissions.get(resource.get("id"), frozenset()):
+            return True
+        if not self.identity.can(permission):
+            return False
+        # 旧语义：有组覆盖时全局权限按组收窄，否则回落到成员域内全集。
+        if self.coverage:
+            return bool(group_id) and group_id in self.coverage
+        return resource.get("domain_id") in self.identity.domains

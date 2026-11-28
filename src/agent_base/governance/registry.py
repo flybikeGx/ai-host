@@ -21,6 +21,7 @@ from mcp import ClientSession, StdioServerParameters
 from mcp.client.stdio import stdio_client
 from mcp.client.streamable_http import streamable_http_client
 
+from .rbac import ResourceAccess
 from .store import ControlStore
 
 
@@ -110,9 +111,9 @@ def service_visible(store: ControlStore, identity, service: dict) -> bool:
     """服务可见性收窄（D1），集中一处供目录列表与网关共用。
 
     - 受信任本地 / 系统身份 / 平台管理员 / bootstrap 旁路：见全部。
-    - service 账号：不可见。
-    - 用户被授予 service 分组 → 仅这些分组成员可见（跨域分组成员一并可见）。
-    - 未授任何 service 分组 → 回落其可域内全集。
+    - service 账号：不可见（不浏览目录；网关调用另按 ``ResourceAccess`` 判定）。
+    - 其余身份交给 ``ResourceAccess``：角色组内权限 ∪ 个人直授 ∪ 全局权限
+      （沿用旧规则：有组覆盖时全局权限按组收窄，否则回落成员域全集）。
 
     未来方案 A（服务原生多权限域）只改这一处判定：把 ``service["domain_id"]``
     替换为 ``service_domains(service_id)`` 关联表求值即可，调用点无需变更。
@@ -122,10 +123,7 @@ def service_visible(store: ControlStore, identity, service: dict) -> bool:
         return True
     if getattr(identity, "user_type", None) == "service":
         return False
-    granted = store.user_granted_groups(identity.user_id, kind="service")
-    if granted:
-        return service.get("group_id") in {g["id"] for g in granted}
-    return service.get("domain_id") in identity.domains
+    return ResourceAccess(store, identity, kind="service").can("service.read", service)
 
 
 class ServiceRegistry:
@@ -183,7 +181,12 @@ class ServiceRegistry:
         trusted = identity is None or getattr(identity, "mode", None) == "system" \
             or identity.platform_admin or identity.is_bootstrap
         services = self.store.list_services(domain_id) if trusted else self.store.list_services()
-        return [self.describe(s) for s in services if service_visible(self.store, identity, s)]
+        if trusted:
+            return [self.describe(s) for s in services]
+        if getattr(identity, "user_type", None) == "service":
+            return []
+        access = ResourceAccess(self.store, identity, kind="service")
+        return [self.describe(s) for s in services if access.can("service.read", s)]
 
     def get(self, service_id: str) -> dict:
         return self.describe(self.store.get_service(service_id))

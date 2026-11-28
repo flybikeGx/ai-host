@@ -11,7 +11,8 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from ..identity import Identity, IdentityError, get_identity, get_bearer_identity, is_platform_admin
 from .gateway import Gateway
-from .registry import ServiceRegistry, service_visible
+from .rbac import ResourceAccess
+from .registry import ServiceRegistry
 from .service import Governance
 
 
@@ -168,6 +169,12 @@ def register(app: FastAPI, config):
                                    gov.effective_permissions(identity.user_id, d["id"]))}
             for d in gov.list_domains() if d["id"] in identity.domains]
         user["effective_permissions"] = sorted(identity.permissions) if identity.is_bootstrap else gov.effective_permissions(identity.user_id, None)
+        user["group_permissions"] = {group_id: sorted(names)
+                                     for group_id, names in (identity.group_permissions or {}).items()}
+        user["service_permissions"] = {service_id: sorted(names)
+                                       for service_id, names in (identity.service_permissions or {}).items()}
+        user["group_coverage"] = {kind: sorted(ids)
+                                  for kind, ids in (identity.group_coverage or {}).items()}
         return user
 
     @app.get("/api/v1/permissions")
@@ -233,16 +240,19 @@ def register(app: FastAPI, config):
         if domain_id is None or domain_id not in identity.domains:
             raise IdentityError(403, "domain_forbidden", "只能管理自己所在域的服务")
 
-    def scoped_service(service_id: str, identity: Identity, *, write: bool = False) -> dict:
-        """单服务作用域守卫：读走 service_visible（权限域 + 群组收窄），写走域作用域。"""
+    def scoped_service(service_id: str, identity: Identity, *, permission: str = "service.read",
+                       write: bool = False) -> dict:
+        """单服务守卫：权限按「角色组内权限 ∪ 个人直授 ∪ 全局」求值，写额外校验域作用域。"""
         try:
             service = gov.store.get_service(service_id)
         except ValueError:
             raise HTTPException(404, "服务不存在")
         if write:
             require_domain_scope(identity, service["domain_id"])
-        elif not service_visible(gov.store, identity, service):
-            raise HTTPException(403, "服务不可见")
+        access = ResourceAccess(gov.store, identity, kind="service")
+        if not access.can(permission, service):
+            raise HTTPException(403, "服务不可见" if permission == "service.read"
+                                else f"缺少权限：{permission}")
         return service
 
     @app.get("/api/v1/groups")
@@ -336,8 +346,10 @@ def register(app: FastAPI, config):
         return request.app.state.repositories.get(member_id)
 
     @app.get("/api/v1/agents")
-    def list_agents(request: Request, _: dict = Depends(permission("agent.read"))):
-        return request.app.state.repositories.list()
+    def list_agents(request: Request, identity: Identity = Depends(get_identity)):
+        access = ResourceAccess(gov.store, identity, kind="agent")
+        return [agent for agent in request.app.state.repositories.list()
+                if access.can("agent.read", agent)]
 
     @app.post("/api/v1/memberships", status_code=201)
     def add_membership(body: MembershipInput, payload: dict = Depends(permission("user.manage")),
@@ -403,8 +415,7 @@ def register(app: FastAPI, config):
     # ---- 服务注册中心 ----
     @app.get("/api/v1/registry/services")
     def registry_list(domain_id: str | None = None, request: Request = None,
-                      identity: Identity = Depends(get_identity),
-                      _: dict = Depends(permission("service.read"))):
+                      identity: Identity = Depends(get_identity)):
         scope = domain_id or (request.headers.get("x-domain-id") if request else None)
         return registry.visible(identity, scope)
 
@@ -417,15 +428,14 @@ def register(app: FastAPI, config):
                                  description=body.description, actor=who, trace_id=payload.get("jti"))
 
     @app.get("/api/v1/registry/services/{service_id}")
-    def registry_get(service_id: str, _: dict = Depends(permission("service.read")),
-                     identity: Identity = Depends(get_identity)):
+    def registry_get(service_id: str, identity: Identity = Depends(get_identity)):
         scoped_service(service_id, identity)
         return registry.get(service_id)
 
     @app.patch("/api/v1/registry/services/{service_id}")
-    def registry_update(service_id: str, body: dict, payload: dict = Depends(permission("service.write")),
+    def registry_update(service_id: str, body: dict, payload: dict = Depends(current_user),
                         who: str = Depends(actor), identity: Identity = Depends(get_identity)):
-        scoped_service(service_id, identity, write=True)
+        scoped_service(service_id, identity, permission="service.write", write=True)
         allowed = {"name", "transport", "endpoint", "credential_ref", "group_id", "status", "description"}
         fields = {k: body[k] for k in allowed if k in body}
         if "group_id" in fields and fields["group_id"] is not None:
@@ -437,28 +447,27 @@ def register(app: FastAPI, config):
         return registry.update(service_id, actor=who, trace_id=payload.get("jti"), **fields)
 
     @app.delete("/api/v1/registry/services/{service_id}")
-    def registry_remove(service_id: str, payload: dict = Depends(permission("service.manage")),
+    def registry_remove(service_id: str, payload: dict = Depends(current_user),
                         who: str = Depends(actor), identity: Identity = Depends(get_identity)):
-        scoped_service(service_id, identity, write=True)
+        scoped_service(service_id, identity, permission="service.manage", write=True)
         registry.remove(service_id, actor=who, trace_id=payload.get("jti"))
         return {"ok": True}
 
     @app.put("/api/v1/registry/services/{service_id}/tools")
     def registry_tools(service_id: str, body: ServiceToolsInput,
-                       payload: dict = Depends(permission("service.write")), who: str = Depends(actor),
+                       payload: dict = Depends(current_user), who: str = Depends(actor),
                        identity: Identity = Depends(get_identity)):
-        scoped_service(service_id, identity, write=True)
+        scoped_service(service_id, identity, permission="service.write", write=True)
         return registry.set_tools(service_id, body.tools, actor=who, trace_id=payload.get("jti"))
 
     @app.post("/api/v1/registry/services/{service_id}/check")
-    def registry_check(service_id: str, payload: dict = Depends(permission("service.read")),
+    def registry_check(service_id: str, payload: dict = Depends(current_user),
                        who: str = Depends(actor), identity: Identity = Depends(get_identity)):
         scoped_service(service_id, identity)
         return registry.check(service_id, actor=who, trace_id=payload.get("jti"))
 
     @app.get("/api/v1/registry/services/{service_id}/server-json")
-    def registry_server_json(service_id: str, _: dict = Depends(permission("service.read")),
-                             identity: Identity = Depends(get_identity)):
+    def registry_server_json(service_id: str, identity: Identity = Depends(get_identity)):
         scoped_service(service_id, identity)
         return registry.server_json(service_id)
 

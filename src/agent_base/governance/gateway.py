@@ -20,7 +20,8 @@ import httpx
 from fastapi import Request
 from fastapi.responses import StreamingResponse
 
-from .registry import ServiceRegistry, service_visible
+from .rbac import ResourceAccess
+from .registry import ServiceRegistry
 from .service import Governance
 
 
@@ -40,13 +41,17 @@ class Gateway:
         service = self.registry.store.get_service(service_id)
         if service["status"] != "active":
             raise PermissionError("服务不可用")
-        if identity is not None and not service_visible(self.registry.store, identity, service):
+        access = (ResourceAccess(self.registry.store, identity, kind="service")
+                  if identity is not None else None)
+        if access is not None and not access.can("service.read", service):
             raise PermissionError("服务不可见")
         if domain_id is not None and domain_id != service["domain_id"]:
             raise PermissionError("越域访问")
         trace_id = trace_id or uuid.uuid4().hex
         scope_group = group_id if group_id is not None else service["group_id"]
-        if not self.gov.authorize(user_id, "tool.execute", service["domain_id"], scope_group):
+        allowed = (access.can("tool.execute", service) if access is not None
+                   else self.gov.authorize(user_id, "tool.execute", service["domain_id"], scope_group))
+        if not allowed:
             self._audit(service, user_id, trace_id, "gateway.call", {"tool": tool, "decision": "deny"})
             raise PermissionError("缺少权限：tool.execute")
         if tool not in {t["name"] for t in self.registry.store.list_tools(service_id)}:
@@ -93,9 +98,13 @@ class Gateway:
             raise PermissionError("反向代理仅支持 remote 服务")
         if service["status"] != "active":
             raise PermissionError("服务不可用")
-        if identity is not None and not service_visible(self.registry.store, identity, service):
-            raise PermissionError("服务不可见")
-        if not self.gov.authorize(user_id, "service.read", service["domain_id"], service["group_id"]):
+        access = (ResourceAccess(self.registry.store, identity, kind="service")
+                  if identity is not None else None)
+        if access is not None:
+            if not access.can("service.read", service):
+                self._audit(service, user_id, trace_id or "", "gateway.relay", {"decision": "deny"})
+                raise PermissionError("服务不可见")
+        elif not self.gov.authorize(user_id, "service.read", service["domain_id"], service["group_id"]):
             self._audit(service, user_id, trace_id or "", "gateway.relay", {"decision": "deny"})
             raise PermissionError("缺少权限：service.read")
         trace_id = trace_id or uuid.uuid4().hex
@@ -105,7 +114,10 @@ class Gateway:
         if request.method == "POST" and body:
             body, tools = self._inspect_envelope(body, trace_id)
             for tool in tools:
-                if not self.gov.authorize(user_id, "tool.execute", service["domain_id"], service["group_id"]):
+                allowed = (access.can("tool.execute", service) if access is not None
+                           else self.gov.authorize(user_id, "tool.execute",
+                                                   service["domain_id"], service["group_id"]))
+                if not allowed:
                     self._audit(service, user_id, trace_id, "gateway.relay",
                                 {"tool": tool, "decision": "deny"})
                     raise PermissionError("缺少权限：tool.execute")

@@ -9,6 +9,7 @@ import ipaddress
 import logging
 import secrets
 import time
+from collections.abc import Mapping
 from dataclasses import dataclass, replace
 
 from fastapi import HTTPException, Request
@@ -35,6 +36,11 @@ class Identity:
     current_domain: str | None
     permissions: frozenset[str]
     mode: str
+    # 角色化授权（P0）。None 表示未填充，由 ResourceAccess 按需回查存储；
+    # 生产路径由 IdentityResolver._finish 一次性填充，列表求值复用避免 N+1。
+    group_permissions: Mapping[str, frozenset[str]] | None = None
+    service_permissions: Mapping[str, frozenset[str]] | None = None
+    group_coverage: Mapping[str, frozenset[str]] | None = None
 
     @property
     def is_bootstrap(self) -> bool:
@@ -42,6 +48,28 @@ class Identity:
 
     def can(self, permission: str) -> bool:
         return self.mode == "system" or permission in self.permissions
+
+    def _can_on_resource(self, permission: str, resource: dict, kind: str) -> bool:
+        """组内权限 ∪ 个人直授 ∪ 全局权限（沿用旧可见性收窄语义）。"""
+        group_id = resource.get("group_id")
+        if group_id and permission in (self.group_permissions or {}).get(group_id, frozenset()):
+            return True
+        if permission in (self.service_permissions or {}).get(resource.get("id"), frozenset()):
+            return True
+        if not self.can(permission):
+            return False
+        if self.group_coverage is None:
+            return True
+        coverage = self.group_coverage.get(kind, frozenset())
+        if coverage:
+            return bool(group_id) and group_id in coverage
+        return resource.get("domain_id") in self.domains
+
+    def can_on_service(self, permission: str, service: dict) -> bool:
+        return self._can_on_resource(permission, service, "service")
+
+    def can_on_agent(self, permission: str, agent: dict) -> bool:
+        return self._can_on_resource(permission, agent, "agent")
 
 
 SYSTEM = Identity(None, None, "system", True, None, frozenset(), None,
@@ -170,9 +198,22 @@ class IdentityResolver:
         domain = resolve_domain(request.headers.get("x-domain-id"), page=page, bootstrap=bootstrap,
                                 domains=domains, home_domain_id=home, enabled_domains=enabled)
         permissions = frozenset(BUILTIN_PERMISSIONS if bootstrap else gov.effective_permissions(user["id"], domain))
+        group_permissions = service_permissions = group_coverage = None
+        if not bootstrap:
+            user_id = user["id"]
+            group_permissions = {
+                group_id: frozenset(names)
+                for group_id, names in gov.store.role_group_permission_names(user_id).items()}
+            service_permissions = {
+                service_id: frozenset(names)
+                for service_id, names in gov.store.service_permission_names(user_id).items()}
+            group_coverage = {
+                kind: frozenset(gov.store.coverage_group_ids(user_id, kind))
+                for kind in ("service", "agent")}
         request.state.identity_trace_id = claims.get("jti") if claims else None
         return Identity(user["id"] if user else None, user["username"] if user else None,
-                        "bootstrap" if bootstrap else user["user_type"], admin, home, domains, domain, permissions, mode)
+                        "bootstrap" if bootstrap else user["user_type"], admin, home, domains, domain,
+                        permissions, mode, group_permissions, service_permissions, group_coverage)
 
     @staticmethod
     def _loopback(request: Request) -> bool:
