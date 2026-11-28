@@ -315,6 +315,94 @@ class ControlStore:
             rows = conn.execute("SELECT * FROM users ORDER BY created").fetchall()
         return [dict(r) for r in rows]
 
+    def list_users_page(self, *, limit: int = 50, offset: int = 0, q: str = "",
+                        domain_id: str | None = None, role_id: str | None = None
+                        ) -> tuple[list[dict], int]:
+        """分页 + 姓名/工号搜索 + 域/角色过滤；每项带角色与域成员，供成员授权页使用。"""
+        clauses: list[str] = []
+        params: list = []
+        keyword = q.strip()
+        if keyword:
+            like = f"%{keyword}%"
+            clauses.append("(u.username LIKE ? OR u.display_name LIKE ? OR u.huawei_w3account LIKE ?)")
+            params.extend([like, like, like])
+        if domain_id:
+            clauses.append("EXISTS (SELECT 1 FROM user_domains ud"
+                           " WHERE ud.user_id=u.id AND ud.domain_id=? AND ud.status='active')")
+            params.append(domain_id)
+        if role_id:
+            clauses.append("EXISTS (SELECT 1 FROM user_roles ur"
+                           " WHERE ur.user_id=u.id AND ur.role_id=? AND ur.is_active=1)")
+            params.append(role_id)
+        where = (" WHERE " + " AND ".join(clauses)) if clauses else ""
+        with self.connection() as conn:
+            total = conn.execute("SELECT COUNT(*) FROM users u" + where, params).fetchone()[0]
+            rows = conn.execute(
+                "SELECT u.* FROM users u" + where +
+                " ORDER BY COALESCE(NULLIF(u.display_name,''), u.username), u.username LIMIT ? OFFSET ?",
+                (*params, limit, offset)).fetchall()
+            users = [dict(row) for row in rows]
+            ids = [user["id"] for user in users]
+            roles: dict[str, list[dict]] = {}
+            domains: dict[str, list[str]] = {}
+            if ids:
+                marks = ",".join("?" * len(ids))
+                for row in conn.execute(
+                        f"SELECT ur.user_id, ur.role_id, r.name FROM user_roles ur"
+                        f" JOIN roles r ON r.id=ur.role_id"
+                        f" WHERE ur.is_active=1 AND ur.user_id IN ({marks}) ORDER BY r.name", ids):
+                    roles.setdefault(row[0], []).append({"role_id": row[1], "name": row[2]})
+                for row in conn.execute(
+                        f"SELECT user_id, domain_id FROM user_domains"
+                        f" WHERE status='active' AND user_id IN ({marks})", ids):
+                    domains.setdefault(row[0], []).append(row[1])
+            for user in users:
+                user["roles"] = roles.get(user["id"], [])
+                user["domain_ids"] = domains.get(user["id"], [])
+        return users, total
+
+    def set_user_roles(self, user_id: str, role_ids: list[str], *,
+                       granted_by: str | None = None) -> list[str]:
+        """幂等集合写入：缺的插入、多的停用、未变化的不动。"""
+        self.get_user(user_id)
+        desired = list(dict.fromkeys(role_ids))
+        for role_id in desired:
+            self.get_role(role_id)
+        current = {grant["role_id"] for grant in self.list_user_roles(user_id)}
+        now = time.time()
+        with self.connection() as conn:
+            for role_id in desired:
+                if role_id not in current:
+                    conn.execute(
+                        "INSERT INTO user_roles(id,user_id,role_id,granted_by,granted_at,is_active)"
+                        " VALUES(?,?,?,?,?,1)",
+                        (uuid.uuid4().hex, user_id, role_id, granted_by, now))
+            for role_id in current - set(desired):
+                conn.execute("UPDATE user_roles SET is_active=0"
+                             " WHERE user_id=? AND role_id=? AND is_active=1", (user_id, role_id))
+        return sorted(set(desired))
+
+    def set_user_domains(self, user_id: str, domain_ids: list[str]) -> list[str]:
+        """幂等集合写入域成员关系；归属域被移除时回落到剩余的第一个域。"""
+        user = self.get_user(user_id)
+        desired = list(dict.fromkeys(domain_ids))
+        for domain_id in desired:
+            self.get_domain(domain_id)
+        current = {row["domain_id"] for row in self.list_memberships(user_id)}
+        joined_at = time.time()
+        with self.connection() as conn:
+            for domain_id in desired:
+                if domain_id not in current:
+                    conn.execute("INSERT OR IGNORE INTO user_domains(user_id,domain_id,status,joined_at)"
+                                 " VALUES(?,?,?,?)", (user_id, domain_id, "active", joined_at))
+            for domain_id in current - set(desired):
+                conn.execute("DELETE FROM user_domains WHERE user_id=? AND domain_id=?",
+                             (user_id, domain_id))
+            if user.get("home_domain_id") not in desired:
+                conn.execute("UPDATE users SET home_domain_id=? WHERE id=?",
+                             (desired[0] if desired else None, user_id))
+        return sorted(set(desired))
+
     def get_user(self, user_id: str) -> dict:
         with self.connection() as conn:
             return _row(conn, "users", user_id)

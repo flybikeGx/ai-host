@@ -1,6 +1,7 @@
 import React,{useEffect,useMemo,useState} from 'react';
 import {Check,Lock,Plus,RefreshCw,ShieldCheck,Trash2,X} from 'lucide-react';
 import {api} from '../../first_party/_shared/frontend/api.js';
+import ConfirmDialog from './ConfirmDialog';
 
 const PLATFORM_PERMISSIONS=new Set(['system.manage','domain.manage','user.manage','role.manage','quota.manage','audit.read']);
 const GROUP_PERMISSIONS=new Set(['service.read','service.write','service.manage','tool.execute','agent.read','agent.run','agent.cancel']);
@@ -20,21 +21,6 @@ function sameSet(values,current){
 
 function hasAdminPermission(permissions){
   return permissions.some(permission=>ADMIN_PERMISSIONS.has(permission));
-}
-
-function ConfirmDialog({title,body,confirmLabel='确认',danger,onCancel,onConfirm,busy}){
-  return <div className="modal-overlay" role="presentation">
-    <section className="admin-confirm" role="dialog" aria-modal="true" aria-label={title}>
-      <h3>{title}</h3>
-      <div className="admin-confirm-body">{body}</div>
-      <div className="admin-btn-row">
-        <button className="admin-btn" onClick={onCancel} disabled={busy}>取消</button>
-        <button className={'admin-btn '+(danger?'danger':'primary')} onClick={onConfirm} disabled={busy}>
-          {busy?'处理中…':confirmLabel}
-        </button>
-      </div>
-    </section>
-  </div>;
 }
 
 function RoleRow({role,columns,onRequestSave}){

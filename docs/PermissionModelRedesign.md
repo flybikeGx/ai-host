@@ -317,21 +317,24 @@ WHERE ur.user_id IN (...) AND ur.is_active=1;
 - 排序：`COALESCE(NULLIF(display_name,''), username)`，同名时以 `huawei_w3account`/`username` 兜底，保证分页稳定。
 - 返回项必须含 `display_name`、`username`、`huawei_w3account`，前端才能拼出「姓名（工号）」，见 §6.7。
 
+`GET /users` 返回 `{items, total, limit, offset}`；每项附带 `roles` 与 `domain_ids`。
+
 `PUT /users/{id}/roles`（幂等 set-diff）：
 
 ```jsonc
-{ "roles": [{"role_id": "r1", "expires_at": null}],
-  "expected": ["r1", "r3"] }
+{ "role_ids": ["r1", "r3"],
+  "expected": ["r1"] }
 ```
 
-- 缺的插入、多的 `is_active=0`、未变化的不动（保住 `granted_at/granted_by`）。
+- 缺的插入、多的 `is_active=0`、未变化的不动（保住 `granted_at/granted_by` 与 grant id）。
 - 重新授予插新行，不复用历史行。
 - 无差异 → 不写审计。
-- `expected` 与当前 active 集合不一致 → `409`，返回当前集合。
-- 平台管理员用户的授权不可修改（沿用 `require_not_platform_admin`，判断条件随后改成「按角色名」而非依赖 `domain_id IS NULL`）。
-- `platform_admin` 不在可分配角色列表里。
+- `expected` 与当前 active 集合不一致 → `409`。
+- 平台管理员用户的授权不可修改（`require_not_platform_admin`）。
+- 不能修改自己的角色（`self_edit_forbidden`）。
+- 目标集合或当前集合里出现管理员级角色时，只有平台管理员能操作。
 
-`PUT /users/{id}/domains` 同理，写 `user_domains`。
+`PUT /users/{id}/domains` 同样用 `{domain_ids, expected}` 全量替换；移除归属域时回落到剩余的第一个域。
 
 ### 5.3 个人直授
 
@@ -521,8 +524,8 @@ frontend/src/admin/ConfirmDialog.jsx # 复用 .modal-overlay 样式
 |---|---|---|---|
 | P0 ✅ | 新表 + 迁移 + `Identity` 映射 + `can_on_*` + 端点改造（无 UI） | 已落地（2026-11-28），偏差见 §14.2 | 单测：组级授权用户能过 `service.read`；越组 403 |
 | P1 ✅ | `PATCH/DELETE /roles` + 页面 1 角色矩阵 + 管理员赋权页 | 已落地（2026-11-28） | 改一个角色权限，持有者下一次请求生效 |
-| P2 | 页面 2 服务与分组 + 批量改组 | 是 | 服务换组后可见性立即变化 |
-| P3 | `GET /users` 分页 + `PUT /users/{id}/roles` + `PUT /users/{id}/domains` + 页面 3 | 是 | 分页、搜索、多角色并集正确；409 生效 |
+| P2 ✅ | 页面 2 服务与分组 + 改组 | 已落地（2026-11-28） | 服务换组后可见性立即变化 |
+| P3 ✅ | `GET /users` 分页 + `PUT /users/{id}/roles` + `PUT /users/{id}/domains` + 页面 3 | 已落地（2026-11-28） | 分页、搜索、多角色并集正确；409 生效 |
 | P4 | `PUT /users/{id}/service-permissions` + 页面 4 | 是 | 继承格服务端拒绝 |
 | P5 | SSO 组映射：表 + 首次建号解析 + 成员授权页区块（§13） | 是 | 新账号按组拿到角色；未命中回落默认角色 |
 | P6 | 删旧 grant UI、文档、存量清理 | 是 | 全量回归 |
@@ -798,3 +801,30 @@ SSO 部门映射                                       [新增映射]
 - 矩阵按角色单行保存，一次只能改一个角色（符合原需求）。
 - 内置角色整行只读，描述可改。
 - 非平台管理员可看到矩阵里的管理员角色行，但保存/删除会被服务端拒绝（返回 403 提示）。
+
+
+### 14.5 P2 / P3 实现记录（as-built，2026-11-28）
+
+**P2 服务与分组**
+
+| 层 | 变更 |
+|---|---|
+| 后端 | `GET /groups` 附带 `member_count`（服务 + Agent）；`PATCH /registry/services/{id}` 校验域内组只能挂本域服务，跨域组可共享 |
+| 前端 | 新增 `ServiceGroupPage.jsx`：服务/Agent 切换，行=资源、列=所属组（行内即改），侧栏分组 CRUD 与成员数 |
+| 测试 | `tests/test_service_groups.py`、`frontend/tests/admin.spec.js` 用例 2 |
+
+**P3 成员授权**
+
+| 层 | 变更 |
+|---|---|
+| 后端 | `GET /users` 分页/搜索/域与角色过滤，返回 `{items,total,limit,offset}` + `roles`/`domain_ids`/`protected`；`PUT /users/{id}/roles`、`PUT /users/{id}/domains` 幂等集合写入 + `expected` 乐观锁 |
+| 存储 | `list_users_page`（批量查角色/域，避免 N+1）、`set_user_roles`、`set_user_domains` |
+| 安全 | 不能改自己的角色；管理员级角色仍只由平台管理员操作；平台管理员用户角色受保护 |
+| 审计 | `user.roles_set` / `user.domains_set` 记录 before/after，无变化不写 |
+| 前端 | 新增 `MemberGrantPage.jsx`：姓名+工号两行、角色 chips、分页、搜索、抽屉编辑（域成员 + 角色 + 有效权限预览）、新建用户 |
+
+已知取舍：
+
+- 域成员以「能进入哪个域」为准；授予域内角色时不会自动补成员关系，界面提示需要手动勾选。
+- 有效期（`expires_at`）暂未在 UI 暴露，接口保留扩展位。
+- 旧的「服务 / Gateway」标签页里仍有逐条授权区块，属于历史入口，P4/P5 清理。

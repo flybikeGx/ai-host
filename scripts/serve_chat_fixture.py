@@ -97,6 +97,15 @@ try:
             "[外部链接](https://example.com/docs)",
             ["演示", "浏览器"], author="repo:ui-fixture")
     app = create_app(config)
+    # Governance fixtures for the admin console: one service group + one service.
+    from agent_base.governance.registry import ServiceRegistry
+    governance = app.state.governance
+    ui_domain = governance.list_domains()[0]
+    if not governance.list_groups():
+        ui_group = governance.create_group(ui_domain['id'], 'service', 'UI 服务组')
+        ServiceRegistry(governance.store).register(
+            ui_domain['id'], 'ui-echo', group_id=ui_group['id'],
+            endpoint='https://example.invalid/echo', description='浏览器夹具服务')
     @app.post('/fixture/auth/setup')
     def setup_browser_auth():
         gov = app.state.governance

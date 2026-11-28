@@ -54,6 +54,18 @@ class RoleInput(BaseModel):
     group_ids: list[str] = Field(default_factory=list)
 
 
+class UserRolesInput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    role_ids: list[str]
+    expected: list[str] | None = None
+
+
+class UserDomainsInput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    domain_ids: list[str]
+    expected: list[str] | None = None
+
+
 class RoleExpected(BaseModel):
     model_config = ConfigDict(extra="forbid")
     permissions: list[str] = Field(default_factory=list)
@@ -231,8 +243,11 @@ def register(app: FastAPI, config):
                                  **{k: body[k] for k in allowed if k in body})
 
     @app.get("/api/v1/users")
-    def list_users(_: dict = Depends(permission("user.manage"))):
-        return gov.list_users()
+    def list_users(limit: int = 50, offset: int = 0, q: str = "",
+                   domain_id: str | None = None, role_id: str | None = None,
+                   _: dict = Depends(permission("user.manage"))):
+        return gov.list_users_page(limit=max(1, min(limit, 200)), offset=max(0, offset),
+                                   q=q, domain_id=domain_id, role_id=role_id)
 
     @app.post("/api/v1/users", status_code=201)
     def create_user(body: UserInput, payload: dict = Depends(permission("user.manage")), who: str = Depends(actor)):
@@ -246,6 +261,39 @@ def register(app: FastAPI, config):
         allowed = {"display_name", "status", "email", "home_domain_id"}
         return gov.update_user(user_id, actor=who, trace_id=payload.get("jti"),
                                **{k: body[k] for k in allowed if k in body})
+
+    @app.put("/api/v1/users/{user_id}/roles")
+    def set_user_roles(user_id: str, body: UserRolesInput,
+                       payload: dict = Depends(permission("role.manage")),
+                       who: str = Depends(actor), identity: Identity = Depends(get_identity)):
+        try:
+            gov.store.get_user(user_id)
+        except ValueError:
+            raise HTTPException(404, "用户不存在")
+        require_not_platform_admin(user_id)
+        if identity.user_id == user_id:
+            raise IdentityError(403, "self_edit_forbidden", "不能修改自己的角色")
+        current = sorted({grant["role_id"] for grant in gov.store.list_user_roles(user_id)})
+        if body.expected is not None and current != sorted(body.expected):
+            raise IdentityError(409, "stale_write", "该用户的角色已被他人修改，请刷新后重试")
+        for role_id in set(current) | set(body.role_ids):
+            require_admin_role_authority(identity, role_id)
+        return gov.set_user_roles(user_id, body.role_ids, actor=who,
+                                  trace_id=payload.get("jti"))
+
+    @app.put("/api/v1/users/{user_id}/domains")
+    def set_user_domains(user_id: str, body: UserDomainsInput,
+                         payload: dict = Depends(permission("user.manage")),
+                         who: str = Depends(actor)):
+        try:
+            gov.store.get_user(user_id)
+        except ValueError:
+            raise HTTPException(404, "用户不存在")
+        current = sorted({row["domain_id"] for row in gov.store.list_memberships(user_id)})
+        if body.expected is not None and current != sorted(body.expected):
+            raise IdentityError(409, "stale_write", "该用户的域成员已被他人修改，请刷新后重试")
+        return gov.set_user_domains(user_id, body.domain_ids, actor=who,
+                                    trace_id=payload.get("jti"))
 
     @app.get("/api/v1/roles")
     def list_roles(_: dict = Depends(current_user)):
@@ -336,8 +384,20 @@ def register(app: FastAPI, config):
         return service
 
     @app.get("/api/v1/groups")
-    def list_groups(domain_id: str | None = None, _: dict = Depends(current_user)):
-        return gov.list_groups(domain_id)
+    def list_groups(domain_id: str | None = None, request: Request = None,
+                    _: dict = Depends(current_user)):
+        groups = gov.list_groups(domain_id)
+        counts: dict[str, int] = {}
+        for service in gov.store.list_services():
+            if service.get("group_id"):
+                counts[service["group_id"]] = counts.get(service["group_id"], 0) + 1
+        if request is not None:
+            for agent in request.app.state.repositories.list():
+                if agent.get("group_id"):
+                    counts[agent["group_id"]] = counts.get(agent["group_id"], 0) + 1
+        for group in groups:
+            group["member_count"] = counts.get(group["id"], 0)
+        return groups
 
     @app.post("/api/v1/groups", status_code=201)
     def create_group(body: GroupInput, payload: dict = Depends(permission("service.manage")),
@@ -538,7 +598,7 @@ def register(app: FastAPI, config):
     @app.patch("/api/v1/registry/services/{service_id}")
     def registry_update(service_id: str, body: dict, payload: dict = Depends(current_user),
                         who: str = Depends(actor), identity: Identity = Depends(get_identity)):
-        scoped_service(service_id, identity, permission="service.write", write=True)
+        service = scoped_service(service_id, identity, permission="service.write", write=True)
         allowed = {"name", "transport", "endpoint", "credential_ref", "group_id", "status", "description"}
         fields = {k: body[k] for k in allowed if k in body}
         if "group_id" in fields and fields["group_id"] is not None:
@@ -547,6 +607,9 @@ def register(app: FastAPI, config):
             except ValueError:
                 raise HTTPException(404, "分组不存在")
             require_group_scope(identity, group["domain_id"])
+            # 域内分组只能挂本域服务；跨域分组（domain_id IS NULL）可共享。
+            if group["domain_id"] is not None and group["domain_id"] != service["domain_id"]:
+                raise HTTPException(400, "分组不属于该服务的域")
         return registry.update(service_id, actor=who, trace_id=payload.get("jti"), **fields)
 
     @app.delete("/api/v1/registry/services/{service_id}")

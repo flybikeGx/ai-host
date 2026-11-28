@@ -184,6 +184,37 @@ class Governance:
     def list_users(self) -> list[dict]:
         return [_public_user(u) for u in self.store.list_users()]
 
+    def list_users_page(self, **filters) -> dict:
+        from ..identity import is_platform_admin
+        users, total = self.store.list_users_page(**filters)
+        items = []
+        for user in users:
+            item = _public_user(user)
+            item["protected"] = is_platform_admin(self, user["id"])
+            items.append(item)
+        return {"items": items, "total": total,
+                "limit": filters.get("limit", 50), "offset": filters.get("offset", 0)}
+
+    def set_user_roles(self, user_id: str, role_ids: list[str], *,
+                       actor: str | None = None, trace_id: str | None = None) -> dict:
+        before = sorted({grant["role_id"] for grant in self.store.list_user_roles(user_id)})
+        after = self.store.set_user_roles(user_id, role_ids, granted_by=actor)
+        if before != after:
+            self.store.audit(domain_id=None, user_id=actor, trace_id=trace_id, level="gateway",
+                             action="user.roles_set",
+                             detail={"target": user_id, "before": before, "after": after})
+        return {"role_ids": after}
+
+    def set_user_domains(self, user_id: str, domain_ids: list[str], *,
+                         actor: str | None = None, trace_id: str | None = None) -> dict:
+        before = sorted({row["domain_id"] for row in self.store.list_memberships(user_id)})
+        after = self.store.set_user_domains(user_id, domain_ids)
+        if before != after:
+            self.store.audit(domain_id=None, user_id=actor, trace_id=trace_id, level="gateway",
+                             action="user.domains_set",
+                             detail={"target": user_id, "before": before, "after": after})
+        return {"domain_ids": after}
+
     def get_user(self, user_id: str) -> dict:
         return _public_user(self.store.get_user(user_id))
 

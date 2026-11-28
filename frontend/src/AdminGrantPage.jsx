@@ -25,8 +25,8 @@ export default function AdminGrantPage({notice}){
   const load=async()=>{
     setError('');
     try{
-      const [userList,roleList]=await Promise.all([api('v1/users'),api('v1/roles')]);
-      setUsers(userList);
+      const [userPage,roleList]=await Promise.all([api('v1/users'),api('v1/roles')]);
+      setUsers(userPage.items||userPage);
       setRoles(roleList.filter(role=>role.permissions.some(name=>ADMIN_PERMISSIONS.has(name))));
     }catch(e){setError(e.message||'加载失败');}
   };

@@ -41,3 +41,69 @@ test('role matrix edits a custom role and saves after confirmation',async({page}
 
   expect(errors).toEqual([]);
 });
+
+test('service group page moves a service between groups',async({page})=>{
+  const errors=[];
+  page.on('pageerror',error=>errors.push(error.message));
+
+  await page.goto('/chat');
+  await page.getByRole('button',{name:'权限治理',exact:true}).click();
+  await page.getByRole('button',{name:'服务与分组',exact:true}).click();
+  await expect(page.getByRole('heading',{name:'服务与分组',exact:true})).toBeVisible();
+
+  const row=page.locator('.admin-table tbody tr').filter({hasText:'ui-echo'});
+  await expect(row).toBeVisible();
+  await expect(row).toContainText('UI 服务组');
+
+  const groupName='ui-group-'+Date.now();
+  await page.getByPlaceholder('服务组名称').fill(groupName);
+  await page.getByRole('button',{name:'创建',exact:true}).click();
+  await expect(page.locator('.notice-banner')).toContainText(groupName);
+
+  await row.getByLabel('ui-echo 的所属组').selectOption({label:groupName});
+  await expect(page.locator('.notice-banner')).toContainText('已更新');
+  await expect(page.locator('.admin-table tbody tr').filter({hasText:'ui-echo'})).toContainText(groupName);
+
+  expect(errors).toEqual([]);
+});
+
+test('member page assigns roles and domains through the drawer',async({page})=>{
+  const errors=[];
+  page.on('pageerror',error=>errors.push(error.message));
+
+  await page.goto('/chat');
+  await page.getByRole('button',{name:'权限治理',exact:true}).click();
+  await page.getByRole('button',{name:'成员授权',exact:true}).click();
+  await expect(page.getByRole('heading',{name:'成员授权',exact:true})).toBeVisible();
+
+  const username='ui-member-'+Date.now();
+  await page.getByLabel('新用户账号').fill(username);
+  await page.getByLabel('新用户初始密码').fill('member-pw');
+  await page.getByRole('button',{name:'创建',exact:true}).click();
+  await expect(page.locator('.notice-banner')).toContainText(username);
+
+  await page.getByLabel('搜索姓名或工号').fill(username);
+  await page.getByRole('button',{name:'搜索',exact:true}).click();
+  const row=page.locator('.member-table tbody tr').filter({hasText:username});
+  await expect(row).toBeVisible();
+  await row.click();
+
+  const dialog=page.getByRole('dialog',{name:new RegExp(username)});
+  await expect(dialog).toBeVisible();
+  await dialog.getByRole('checkbox',{name:/默认域/}).check();
+  await dialog.getByRole('checkbox',{name:/^viewer/}).check();
+  await dialog.getByRole('button',{name:'保存',exact:true}).click();
+  await expect(page.locator('.notice-banner')).toContainText('成员授权已更新');
+
+  const updated=page.locator('.member-table tbody tr').filter({hasText:username});
+  await expect(updated).toContainText('viewer');
+
+  // 重新打开抽屉，勾选状态应来自服务端。
+  await updated.click();
+  const reopened=page.getByRole('dialog',{name:new RegExp(username)});
+  await expect(reopened.getByRole('checkbox',{name:/^viewer/})).toBeChecked();
+  await expect(reopened.getByRole('checkbox',{name:/默认域/})).toBeChecked();
+  await reopened.getByRole('button',{name:'关闭',exact:true}).click();
+
+  expect(errors).toEqual([]);
+});
