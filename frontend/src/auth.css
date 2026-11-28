@@ -32,12 +32,15 @@
 .auth-submit>svg:last-child{margin-left:auto}.auth-submit>svg:first-child{margin-left:0}.auth-submit:hover:not(:disabled){background:#1e3e31}.auth-submit:active:not(:disabled){transform:translateY(1px)}.auth-submit:disabled{opacity:.55;cursor:not-allowed}
 .auth-account-note{display:flex;align-items:flex-start;gap:9px;border-top:1px solid #e2e6de;margin-top:30px;padding-top:23px;color:#7a8976}
 .auth-account-note p{font-size:10px;line-height:1.9;margin:0}.auth-account-note svg{margin-top:2px;flex:none}
-.auth-sso-note{font-size:10px;line-height:1.8;color:#798476;margin-top:21px}
-.auth-oss{margin-top:16px;border:1px solid #e2e6de;border-radius:10px;background:#fff;overflow:hidden}
-.auth-oss-toggle{display:flex;align-items:center;gap:9px;width:100%;padding:12px 14px;border:0;background:transparent;color:#38533f;font:inherit;font-size:11px;font-weight:550;cursor:pointer;text-align:left}
-.auth-oss-toggle>svg:first-child{color:#68835f;flex:none}
-.auth-oss-toggle>svg:last-child{margin-left:auto;color:#91a092;transition:transform .15s}
-.auth-oss-toggle>svg.flip{transform:rotate(180deg)}
+.auth-sso-note{font-size:10px;line-height:1.8;color:#798476;margin-top:12px}
+.auth-divider{display:flex;align-items:center;gap:12px;margin-top:26px;color:#98a492;font-size:10px}
+.auth-divider::before,.auth-divider::after{content:'';flex:1;height:1px;background:#e2e6de}
+.auth-oss{margin-top:14px}
+.auth-oss-button{display:flex;align-items:center;justify-content:center;gap:10px;width:100%;min-height:47px;padding:12px 18px;border:1px solid #284d3e;border-radius:8px;background:#fff;color:#284d3e;font:inherit;font-size:12px;font-weight:550;transition:background .15s,transform .15s;cursor:pointer}
+.auth-oss-button>svg:first-child{color:#284d3e;flex:none}
+.auth-oss-button:hover:not(:disabled){background:#eef3ec}
+.auth-oss-button:active:not(:disabled){transform:translateY(1px)}
+.auth-oss-button:disabled{opacity:.55;cursor:not-allowed}
 .auth-oss-body{padding:3px 14px 16px;border-top:1px solid #eef1ea}
 .auth-oss-intro{font-size:10px;line-height:1.9;color:#6f7a72;margin:12px 0 0}
 .auth-oss-steps{margin:12px 0 0;padding-left:18px;font-size:10px;line-height:1.9;color:#5c6b60}

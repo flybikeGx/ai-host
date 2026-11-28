@@ -194,7 +194,7 @@ def test_oss_browser_login_auto_provisions_viewer(signed_app, monkeypatch):
     state = client.get("/api/auth/session").json()
     assert state["authenticated"] and not state["can_manage_workspace"]
     assert state["user"]["huawei_w3account"] == "w000001"
-    assert state["user"]["display_name"] == "平台部/基础设施"
+    assert state["user"]["display_name"] == "w000001"
     assert any(role["role_name"] == "viewer" for role in state["user"]["roles"])
     assert not {"password_hash", "api_key_hash"} & state["user"].keys()
 

@@ -38,11 +38,12 @@ function pageIdentity(me,domainId){
 // 企业内网账号（OSS）登录：标准 OIDC 授权码 + PKCE 浏览器流程。前端只弹窗打开统一
 // 登录页并每 2s 轮询状态；code 交换、id_token 校验、工号回查都在服务端完成。密码不经
 // 平台，会话只存在 HttpOnly cookie 里，不再读取本机 CodeAgent 的 DPAPI 凭据。
-function OssLogin({onLogin}){
+function OssLogin({onLogin,available}){
   const [busy,setBusy]=useState(false),[error,setError]=useState('');
   const timer=useRef(null);
   useEffect(()=>()=>clearTimeout(timer.current),[]);
   const start=async()=>{
+    if(!available){setError('企业内网浏览器登录尚未配置，请联系管理员。');return;}
     if(busy)return;setBusy(true);setError('');
     try{
       const value=await api('auth/oss/browser/start',{method:'POST',body:{}});
@@ -67,8 +68,8 @@ function OssLogin({onLogin}){
     }
   };
   return <div className="auth-oss">
-    <button type="button" className="auth-oss-toggle" onClick={start} disabled={busy}>
-      <KeyRound size={15}/><span>企业内网账号（OSS）登录</span>{busy?<LoaderCircle size={15} className="spin"/>:<ArrowUpRight size={15}/>}
+    <button type="button" className="auth-oss-button" onClick={start} disabled={busy||!available} title={available?'':'企业内网浏览器登录尚未配置'}>
+      <KeyRound size={17}/><span>企业内网账号（OSS）登录</span>{busy?<LoaderCircle size={17} className="spin"/>:<ArrowUpRight size={17}/>}
     </button>
     {error&&<div className="auth-error" role="alert">{error}</div>}
     <p className="auth-oss-note"><ShieldCheck size={13}/>点击后跳转到企业统一登录页完成认证；密码不经平台，登录态保存在浏览器 HttpOnly cookie 中。</p>
@@ -100,8 +101,9 @@ function LoginPage({session,notice,onLogin}){
           <button className="auth-submit" type="submit" disabled={busy||!username.trim()||!password}>{busy?<><LoaderCircle size={17} className="spin"/>正在登录…</>:<>登录工作空间<ArrowRight size={18}/></>}</button>
         </form>
         <div className="auth-account-note"><ShieldCheck size={16}/><p>账号由管理员分配。<br/>无法登录时，请联系你的平台管理员。</p></div>
-        <div className="auth-sso-note">{session.sso?.browser_login_available?'已配置企业内网账号（OSS）登录，可通过浏览器跳转统一登录页认证。':'当前使用平台账号登录，企业内网浏览器登录尚未配置。'}</div>
-        {session.sso?.browser_login_available&&<OssLogin onLogin={onLogin}/>}
+        <div className="auth-divider"><span>或使用企业账号</span></div>
+        <OssLogin onLogin={onLogin} available={!!session.sso?.browser_login_available}/>
+        <div className="auth-sso-note">{session.sso?.browser_login_available?'已配置企业内网账号（OSS）登录，可通过浏览器跳转统一登录页认证。':'企业内网浏览器登录尚未配置，请联系管理员。'}</div>
         {!session.login_required&&<a className="auth-local-link" href="/dashboard">返回本地工作台<ArrowUpRight size={13}/></a>}
       </div><footer className="auth-form-footer">AGENT BASE <span>一个工作空间，连接每一次行动。</span></footer>
     </section>

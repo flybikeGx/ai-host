@@ -26,13 +26,13 @@ def _oss_config(tmp_path, fragment: str) -> Config:
 
 
 def test_identity_first_time_auto_provision(config):
-    """首次 OIDC 身份自动建号：低权 viewer（域内），显示名取部门。"""
+    """首次 OIDC 身份自动建号：低权 viewer（域内），显示名取登录ID（工号）。"""
     gov = Governance(config)
     session = gov.login_with_identity({"w3account": "w000001",
                                        "department": "平台部/基础设施", "region": "y"})
     user = session["user"]
     assert user["huawei_w3account"] == "w000001"
-    assert user["display_name"] == "平台部/基础设施"
+    assert user["display_name"] == "w000001"
     assert user["home_domain_id"]
     roles = gov.store.list_user_roles(user["id"])
     assert any(role["role_name"] == "viewer" for role in roles)

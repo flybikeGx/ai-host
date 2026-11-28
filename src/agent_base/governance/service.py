@@ -90,7 +90,7 @@ class Governance:
         user = self.store.get_user_by_w3account(w3account)
         first_login = False
         if user is None:
-            user = self._auto_provision(w3account, identity)
+            user = self._auto_provision(w3account)
             first_login = True
         if user["status"] == "disabled":
             raise ValueError("账号已停用")
@@ -103,8 +103,8 @@ class Governance:
                                  "region": identity.get("region", "")})
         return self._issue_session(user)
 
-    def _auto_provision(self, w3account: str, identity: dict) -> dict:
-        """首次工号自动建号：person + 默认域 viewer（最低权）。"""
+    def _auto_provision(self, w3account: str) -> dict:
+        """首次工号自动建号：person + 默认域 viewer（最低权），显示名取登录ID（工号）。"""
         domains = self.store.list_domains()
         if not domains:
             raise ValueError("未初始化默认域")
@@ -113,7 +113,7 @@ class Governance:
         if self.store.get_user_by_username(username) is not None:
             username = f"{w3account}@oss"
         user = self.store.create_user(username, user_type="person", huawei_w3account=w3account,
-                                      display_name=identity.get("department", ""),
+                                      display_name=w3account,
                                       home_domain_id=domain_id)
         role = self.store.get_role_by_name("viewer")
         self.store.grant_role(user["id"], role["id"], domain_id=domain_id, granted_by="system")
