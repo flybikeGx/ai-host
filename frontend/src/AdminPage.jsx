@@ -1,6 +1,8 @@
 import React,{useCallback,useEffect,useState} from 'react';
 import {BookOpen,ChevronRight,LoaderCircle,Menu,Plus,RefreshCw,Server,ShieldCheck,Trash2,Users,X} from 'lucide-react';
 import {api} from '../../first_party/_shared/frontend/api.js';
+import RoleMatrixPage from './RoleMatrixPage';
+import AdminGrantPage from './AdminGrantPage';
 import './admin.css';
 
 const kindLabel={agent:'Agent 群组',service:'Gateway / 服务群组'};
@@ -207,6 +209,7 @@ export default function AdminPage({identity,onOpenNav}){
   const canGroups=platformAdmin||can('service.manage')||can('service.read');
   const canServices=platformAdmin||can('service.manage')||can('service.write')||can('service.read');
   const canAudit=platformAdmin||can('audit.read');
+  const canRoles=platformAdmin||can('role.manage');
   const canWrite=platformAdmin||can('service.manage');
   const canServicesWrite=platformAdmin||can('service.manage')||can('service.write');
   const canGrant=platformAdmin||can('role.manage');
@@ -215,13 +218,15 @@ export default function AdminPage({identity,onOpenNav}){
   const flag=msg=>{setNotice(msg);setTimeout(()=>setNotice(''),3000);refresh();};
   if(busy)return <main className="main-panel admin-page"><div className="loading-state"><LoaderCircle size={22} className="spin"/>正在加载管理面…</div></main>;
   if(!isAdmin)return <main className="main-panel admin-page"><div className="loading-state"><ShieldCheck size={22}/><h3>没有管理权限</h3><p>仅平台管理员 / 域管理员 / 审计员可访问此页面。</p></div></main>;
-  const tabs=[...(canUsers?[['users','用户与角色']]:[]),...(canGroups?[['groups','资源群组']]:[]),...(canServices?[['services','服务 / Gateway']]:[]),...(canAudit?[['audit','审计']]:[])];
+  const tabs=[...(canUsers?[['users','用户与角色']]:[]),...(canRoles?[['roles','角色权限']]:[]),...(canGroups?[['groups','资源群组']]:[]),...(canServices?[['services','服务 / Gateway']]:[]),...(platformAdmin?[['admingrant','管理员赋权']]:[]),...(canAudit?[['audit','审计']]:[])];
   return <main className="main-panel admin-page">
     <header className="topbar"><button className="icon-button mobile-only" aria-label="打开侧栏" onClick={onOpenNav}><Menu size={20}/></button><div className="conversation-heading"><div className="breadcrumb">Admin<ChevronRight size={12}/><span>权限治理</span></div><h1>管理员权限治理面</h1></div><button className="icon-button" aria-label="刷新" onClick={refresh}><RefreshCw size={17}/></button></header>
     {notice&&<div className="notice-banner" role="status"><span>{notice}</span></div>}
     {error&&<div className="error-banner page-level" role="alert"><span>{error}</span></div>}
     <nav className="admin-tabs main">{tabs.map(([key,label])=><button key={key} className={tab===key?'active':''} onClick={()=>setTab(key)}>{label}</button>)}</nav>
     {tab==='users'&&<UsersPanel data={data} notice={flag}/>}
+    {tab==='roles'&&<RoleMatrixPage identity={identity} notice={flag}/>}
+    {tab==='admingrant'&&<AdminGrantPage notice={flag}/>}
     {tab==='groups'&&<GroupsPanel data={data} canWrite={canWrite} notice={flag}/>}
     {tab==='services'&&<ServicesPanel data={data} canWrite={canWrite} canEdit={canServicesWrite} canGrant={canGrant} notice={flag}/>}
     {tab==='audit'&&<AuditPanel data={data}/>}

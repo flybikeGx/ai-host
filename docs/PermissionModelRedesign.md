@@ -266,13 +266,11 @@ DELETE /api/v1/roles/{role_id}      # 新增
 ```jsonc
 {
   "description": "只读成员",
-  "permissions": ["service.read", "audit.read"],          // 全局段，全量
-  "group_permissions": [                                   // 组段，全量
-    {"group_id": "g1"}
-  ],
-  "expected": {                                            // 可选乐观锁
-    "permissions": ["service.read"],
-    "group_permissions": []
+  "permissions": ["task.read", "audit.read"],   // 平台 + 全局资源段，全量
+  "group_ids": ["g1", "g2"],                    // 组开关，全量；服务组→read+execute，Agent 组→read+run
+  "expected": {                                 // 可选乐观锁（当前值）
+    "permissions": ["task.read"],
+    "group_ids": []
   }
 }
 ```
@@ -288,10 +286,12 @@ DELETE /api/v1/roles/{role_id}      # 新增
 
 ```jsonc
 {
-  "id": "...", "name": "viewer", "is_builtin": true,
-  "permissions": ["service.read"],
-  "group_permissions": [{"group_id": "g1", "permissions": ["service.read","tool.execute"]}],
-  "covered_domains": ["财务域"]      // 派生：组归属域的并集，前端展示用
+  "id": "...", "name": "viewer", "is_builtin": 1,
+  "permissions": ["task.read"],
+  "group_ids": ["g1"],
+  "group_permissions": [{"group_id": "g1", "kind": "service",
+                         "permissions": ["service.read","tool.execute"]}],
+  "covered_domain_ids": ["..."]      // 派生：组归属域的并集，前端展示用
 }
 ```
 
@@ -520,7 +520,7 @@ frontend/src/admin/ConfirmDialog.jsx # 复用 .modal-overlay 样式
 | 阶段 | 内容 | 可独立上线 | 验收 |
 |---|---|---|---|
 | P0 ✅ | 新表 + 迁移 + `Identity` 映射 + `can_on_*` + 端点改造（无 UI） | 已落地（2026-11-28），偏差见 §14.2 | 单测：组级授权用户能过 `service.read`；越组 403 |
-| P1 | `PATCH/DELETE /roles` + 页面 1 角色矩阵 | 是 | 改一个角色权限，持有者下一次请求生效 |
+| P1 ✅ | `PATCH/DELETE /roles` + 页面 1 角色矩阵 + 管理员赋权页 | 已落地（2026-11-28） | 改一个角色权限，持有者下一次请求生效 |
 | P2 | 页面 2 服务与分组 + 批量改组 | 是 | 服务换组后可见性立即变化 |
 | P3 | `GET /users` 分页 + `PUT /users/{id}/roles` + `PUT /users/{id}/domains` + 页面 3 | 是 | 分页、搜索、多角色并集正确；409 生效 |
 | P4 | `PUT /users/{id}/service-permissions` + 页面 4 | 是 | 继承格服务端拒绝 |
@@ -780,3 +780,21 @@ SSO 部门映射                                       [新增映射]
 
 后续若要加「读写分离」，只需在 `SERVICE_GROUP_PERMISSIONS` / `AGENT_GROUP_PERMISSIONS`
 上扩展并在 UI 层映射，不需要数据迁移。
+
+
+### 14.4 P1 实现记录（as-built，2026-11-28）
+
+| 层 | 变更 |
+|---|---|
+| 后端 | `PATCH/DELETE /api/v1/roles/{id}`；`POST /roles` 支持 `group_ids`；`GET /roles` 增加 `group_ids` / `group_permissions` / `covered_domain_ids` |
+| 存储 | `update_role` 全量替换（权限 + 组开关，单事务）；`role_usage` + `delete_role`（内置/被引用拒绝）；`create_role` 支持组 |
+| 安全 | 修改/删除含 `*.manage` 的角色需要平台管理员；`PATCH` 支持 `expected` 乐观锁（409） |
+| 审计 | `role.update` 记录 before/after，无变化不写；`role.delete` 记录角色快照 |
+| 前端 | 新增 `RoleMatrixPage.jsx`（勾选矩阵、单行保存、确认框、创建/删除）与 `AdminGrantPage.jsx`（仅平台管理员） |
+| 测试 | `tests/test_admin_roles.py`（4 例）、`frontend/tests/admin.spec.js`（1 例）；前端构建产物已重建 |
+
+已知取舍：
+
+- 矩阵按角色单行保存，一次只能改一个角色（符合原需求）。
+- 内置角色整行只读，描述可改。
+- 非平台管理员可看到矩阵里的管理员角色行，但保存/删除会被服务端拒绝（返回 403 提示）。

@@ -51,6 +51,21 @@ class RoleInput(BaseModel):
     name: str
     description: str = ""
     permissions: list[str] = Field(default_factory=list)
+    group_ids: list[str] = Field(default_factory=list)
+
+
+class RoleExpected(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    permissions: list[str] = Field(default_factory=list)
+    group_ids: list[str] = Field(default_factory=list)
+
+
+class RoleUpdateInput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    description: str | None = None
+    permissions: list[str] | None = None
+    group_ids: list[str] | None = None
+    expected: RoleExpected | None = None
 
 
 class GroupInput(BaseModel):
@@ -237,9 +252,57 @@ def register(app: FastAPI, config):
         return gov.list_roles()
 
     @app.post("/api/v1/roles", status_code=201)
-    def create_role(body: RoleInput, payload: dict = Depends(permission("role.manage")), who: str = Depends(actor)):
-        return gov.create_role(body.name, description=body.description, permissions=body.permissions,
-                               actor=who, trace_id=payload.get("jti"))
+    def create_role(body: RoleInput, payload: dict = Depends(permission("role.manage")),
+                    who: str = Depends(actor), identity: Identity = Depends(get_identity)):
+        if set(body.permissions) & ADMIN_PERMISSIONS and not (identity.platform_admin or identity.is_bootstrap):
+            raise IdentityError(403, "admin_grant_forbidden", "只有平台管理员可以创建管理员角色")
+        try:
+            return gov.create_role(body.name, description=body.description, permissions=body.permissions,
+                                   group_ids=body.group_ids, actor=who, trace_id=payload.get("jti"))
+        except ValueError as error:
+            raise HTTPException(400, str(error))
+
+    @app.patch("/api/v1/roles/{role_id}")
+    def update_role(role_id: str, body: RoleUpdateInput,
+                    payload: dict = Depends(permission("role.manage")),
+                    who: str = Depends(actor), identity: Identity = Depends(get_identity)):
+        require_admin_role_authority(identity, role_id)
+        try:
+            current = gov.store.get_role(role_id)
+        except ValueError:
+            raise HTTPException(404, "角色不存在")
+        if body.expected is not None:
+            changed = (sorted(current["permissions"]) != sorted(body.expected.permissions)
+                       or sorted(current["group_ids"]) != sorted(body.expected.group_ids))
+            if changed:
+                raise IdentityError(409, "stale_write", "角色已被他人修改，请刷新后重试")
+        fields = {name: value for name in ("description", "permissions", "group_ids")
+                  if (value := getattr(body, name)) is not None}
+        if not fields:
+            return current
+        try:
+            return gov.update_role(role_id, actor=who, trace_id=payload.get("jti"), **fields)
+        except ValueError as error:
+            raise HTTPException(400, str(error))
+
+    @app.delete("/api/v1/roles/{role_id}")
+    def delete_role(role_id: str, payload: dict = Depends(permission("role.manage")),
+                    who: str = Depends(actor), identity: Identity = Depends(get_identity)):
+        require_admin_role_authority(identity, role_id)
+        try:
+            current = gov.store.get_role(role_id)
+        except ValueError:
+            raise HTTPException(404, "角色不存在")
+        if current["is_builtin"]:
+            raise IdentityError(400, "builtin_role", "内置角色不可删除")
+        usage = gov.store.role_usage(role_id)
+        if usage["users"] or usage["mappings"]:
+            raise IdentityError(409, "role_in_use",
+                                f"角色仍被引用（用户 {usage['users']} / SSO 映射 {usage['mappings']}），不能删除")
+        try:
+            return gov.delete_role(role_id, actor=who, trace_id=payload.get("jti"))
+        except ValueError as error:
+            raise HTTPException(400, str(error))
 
     def require_group_scope(identity: Identity, domain_id: str | None):
         """分组的域作用域下探：跨域分组仅平台管理员；域内分组须在自己可域内。"""
@@ -388,14 +451,17 @@ def register(app: FastAPI, config):
                          "role.manage", "quota.manage"}
 
     def require_admin_role_authority(identity: Identity, role_id: str):
-        """管理员级角色（含任一 *.manage）只能由平台管理员授予/撤销。
+        """管理员级角色（含任一 *.manage）只能由平台管理员授予/撤销/修改。
 
         普通域管理员可以分配业务角色，但不能把管理员能力转授给他人，否则任何一个
         ``role.manage`` 持有者都能把自己或他人提升为平台管理员。
         """
         if identity.platform_admin or identity.is_bootstrap:
             return
-        role = gov.store.get_role(role_id)
+        try:
+            role = gov.store.get_role(role_id)
+        except ValueError:
+            raise HTTPException(404, "角色不存在")
         if set(role["permissions"]) & ADMIN_PERMISSIONS:
             raise IdentityError(403, "admin_grant_forbidden",
                                 "只有平台管理员可以授予或撤销管理员角色")

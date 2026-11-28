@@ -346,6 +346,13 @@ class ControlStore:
             return _row(conn, "users", user_id)
 
     # ---- 角色 / 权限 ----
+    @staticmethod
+    def _role_group_ids(conn, role_id: str) -> list[str]:
+        rows = conn.execute(
+            "SELECT DISTINCT group_id FROM role_group_permissions WHERE role_id=? ORDER BY group_id",
+            (role_id,)).fetchall()
+        return [row[0] for row in rows]
+
     def list_roles(self) -> list[dict]:
         with self.connection() as conn:
             rows = conn.execute("SELECT * FROM roles ORDER BY is_builtin DESC, name").fetchall()
@@ -356,6 +363,7 @@ class ControlStore:
                     "SELECT p.name FROM permissions p JOIN role_permissions rp ON rp.permission_id=p.id"
                     " WHERE rp.role_id=?", (r["id"],)).fetchall()
                 item["permissions"] = [p[0] for p in perms]
+                item["group_ids"] = self._role_group_ids(conn, r["id"])
                 roles.append(item)
         return roles
 
@@ -366,6 +374,7 @@ class ControlStore:
                 "SELECT p.name FROM permissions p JOIN role_permissions rp ON rp.permission_id=p.id"
                 " WHERE rp.role_id=?", (role_id,)).fetchall()
             role["permissions"] = [p[0] for p in perms]
+            role["group_ids"] = self._role_group_ids(conn, role_id)
             return role
 
     def get_role_by_name(self, name: str) -> dict:
@@ -375,10 +384,21 @@ class ControlStore:
             raise ValueError(f"角色不存在：{name}")
         return self.get_role(row["id"])
 
-    def create_role(self, name: str, description: str = "", permissions: list[str] | None = None) -> dict:
+    def _expand_group_ids(self, group_ids: list[str]) -> list[tuple[str, str]]:
+        """组开关 → 组内权限。服务组给 read+execute，Agent 组给 read+run。"""
+        expanded: list[tuple[str, str]] = []
+        for group_id in group_ids:
+            group = self.get_group(group_id)
+            names = SERVICE_GROUP_PERMISSIONS if group["kind"] == "service" else AGENT_GROUP_PERMISSIONS
+            expanded.extend((group_id, name) for name in sorted(names))
+        return expanded
+
+    def create_role(self, name: str, description: str = "", permissions: list[str] | None = None,
+                    group_ids: list[str] | None = None) -> dict:
         unknown = set(permissions or []) - set(BUILTIN_PERMISSIONS)
         if unknown:
             raise ValueError(f"未知权限：{', '.join(sorted(unknown))}")
+        expanded = self._expand_group_ids(group_ids or [])
         role_id = uuid.uuid4().hex
         with self.connection() as conn:
             try:
@@ -389,12 +409,23 @@ class ControlStore:
             for perm in permissions or []:
                 prow = conn.execute("SELECT id FROM permissions WHERE name=?", (perm,)).fetchone()
                 conn.execute("INSERT INTO role_permissions(role_id,permission_id) VALUES(?,?)", (role_id, prow[0]))
+            for group_id, perm in expanded:
+                prow = conn.execute("SELECT id FROM permissions WHERE name=?", (perm,)).fetchone()
+                conn.execute("INSERT OR IGNORE INTO role_group_permissions(role_id,group_id,permission_id)"
+                             " VALUES(?,?,?)", (role_id, group_id, prow[0]))
         return self.get_role(role_id)
 
-    def update_role(self, role_id: str, *, description: str | None = None, permissions: list[str] | None = None) -> dict:
+    def update_role(self, role_id: str, *, description: str | None = None,
+                    permissions: list[str] | None = None,
+                    group_ids: list[str] | None = None) -> dict:
+        """全量替换一个角色的权限；``group_ids`` 为当前勾选的服务/Agent 组集合。"""
         role = self.get_role(role_id)
-        if role["is_builtin"] and permissions is not None:
+        if role["is_builtin"] and (permissions is not None or group_ids is not None):
             raise ValueError("内置角色不可修改权限")
+        unknown = set(permissions or []) - set(BUILTIN_PERMISSIONS)
+        if unknown:
+            raise ValueError(f"未知权限：{', '.join(sorted(unknown))}")
+        expanded = self._expand_group_ids(group_ids) if group_ids is not None else []
         with self.connection() as conn:
             if description is not None:
                 conn.execute("UPDATE roles SET description=? WHERE id=?", (description, role_id))
@@ -402,10 +433,37 @@ class ControlStore:
                 conn.execute("DELETE FROM role_permissions WHERE role_id=?", (role_id,))
                 for perm in permissions:
                     prow = conn.execute("SELECT id FROM permissions WHERE name=?", (perm,)).fetchone()
-                    if prow is None:
-                        raise ValueError(f"未知权限：{perm}")
                     conn.execute("INSERT INTO role_permissions(role_id,permission_id) VALUES(?,?)", (role_id, prow[0]))
+            if group_ids is not None:
+                conn.execute("DELETE FROM role_group_permissions WHERE role_id=?", (role_id,))
+                for group_id, perm in expanded:
+                    prow = conn.execute("SELECT id FROM permissions WHERE name=?", (perm,)).fetchone()
+                    conn.execute("INSERT OR IGNORE INTO role_group_permissions(role_id,group_id,permission_id)"
+                                 " VALUES(?,?,?)", (role_id, group_id, prow[0]))
         return self.get_role(role_id)
+
+    def role_usage(self, role_id: str) -> dict:
+        """角色的引用计数：活跃用户授权与 SSO 映射。删除前必须为 0。"""
+        with self.connection() as conn:
+            users = conn.execute("SELECT COUNT(*) FROM user_roles WHERE role_id=? AND is_active=1",
+                                 (role_id,)).fetchone()[0]
+            mappings = conn.execute("SELECT COUNT(*) FROM idp_group_mappings WHERE role_id=?",
+                                    (role_id,)).fetchone()[0]
+        return {"users": users, "mappings": mappings}
+
+    def delete_role(self, role_id: str) -> None:
+        role = self.get_role(role_id)
+        if role["is_builtin"]:
+            raise ValueError("内置角色不可删除")
+        usage = self.role_usage(role_id)
+        if usage["users"]:
+            raise ValueError(f"角色仍被 {usage['users']} 个用户持有，不能删除")
+        if usage["mappings"]:
+            raise ValueError(f"角色仍被 {usage['mappings']} 条 SSO 映射引用，不能删除")
+        with self.connection() as conn:
+            conn.execute("DELETE FROM role_permissions WHERE role_id=?", (role_id,))
+            conn.execute("DELETE FROM role_group_permissions WHERE role_id=?", (role_id,))
+            conn.execute("DELETE FROM roles WHERE id=?", (role_id,))
 
     def list_permissions(self) -> list[dict]:
         with self.connection() as conn:

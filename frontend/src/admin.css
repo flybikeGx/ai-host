@@ -36,3 +36,35 @@
 .admin-grants h4{font-size:12px;color:var(--muted,#6b6b70);margin:4px 0 6px;}
 .admin-grants .muted{color:var(--muted,#9a9aa0);font-size:12px;}
 .admin-protected{display:flex;align-items:center;gap:5px;font-size:12px;color:var(--danger,#d33);margin:2px 0 6px;}
+
+/* 角色权限矩阵（P1） */
+.matrix-toolbar{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-bottom:6px;}
+.matrix-toolbar input{height:34px;border:1px solid var(--border,#d9d9de);border-radius:8px;padding:0 9px;font-size:13px;background:var(--bg,#fff);color:var(--fg,#1c1c1e);min-width:200px;}
+.matrix-scroll{overflow:auto;max-height:62vh;border:1px solid var(--border,#e5e5e7);border-radius:10px;}
+.matrix-table{border-collapse:separate;border-spacing:0;font-size:12px;width:100%;}
+.matrix-table th,.matrix-table td{border-bottom:1px solid var(--border,#eee);padding:6px 8px;white-space:nowrap;}
+.matrix-table thead th{position:sticky;top:0;background:#f7f8fb;color:var(--muted,#6b6b70);font-weight:500;z-index:2;}
+.matrix-sections th{background:#eef1f7;color:#465775;font-size:11px;letter-spacing:.3px;border-left:1px solid #e3e7ef;}
+.matrix-columns th{top:28px;font-size:11px;font-weight:500;}
+.matrix-sticky{position:sticky;left:0;background:#fff;z-index:3;min-width:180px;max-width:220px;text-align:left;box-shadow:1px 0 0 var(--border,#eee);}
+.matrix-table thead .matrix-sticky{background:#eef1f7;z-index:4;}
+.matrix-role{font-weight:400;vertical-align:top;}
+.matrix-role>span{display:flex;align-items:center;gap:4px;font-weight:600;font-size:12.5px;}
+.matrix-role small{display:block;color:var(--muted,#8a8a8e);font-weight:400;font-size:10.5px;margin-top:2px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
+.matrix-role-actions{display:flex;gap:10px;margin-top:4px;}
+.matrix-cell{text-align:center;width:38px;min-width:38px;}
+.matrix-check{width:22px;height:22px;border:1px solid #d3d8e2;border-radius:6px;display:inline-grid;place-items:center;background:#fff;color:transparent;}
+.matrix-check[aria-checked="true"]{background:#586ec6;border-color:#586ec6;color:#fff;}
+.matrix-check:disabled{opacity:.4;cursor:not-allowed;}
+.matrix-table tr.dirty .matrix-sticky{box-shadow:inset 3px 0 0 #586ec6,1px 0 0 var(--border,#eee);}
+.matrix-role-list{display:flex;flex-wrap:wrap;gap:12px;align-items:center;}
+.admin-confirm{width:min(560px,100%);max-height:85dvh;overflow:auto;background:#fff;border:1px solid #e5eaf3;border-radius:14px;padding:22px;box-shadow:0 18px 60px #22335424;display:flex;flex-direction:column;gap:14px;}
+.admin-confirm h3{margin:0;font-size:16px;color:#34415c;}
+.admin-confirm-body{font-size:13px;line-height:1.8;color:#54627a;}
+.admin-confirm-body p{margin:0 0 8px;}
+.admin-confirm-body p:last-child{margin-bottom:0;}
+.admin-danger-text{color:#b23b3b;}
+.admin-btn.primary{background:#586ec6;border-color:#586ec6;color:#fff;}
+.admin-btn.primary:hover{background:#475daf;}
+.admin-btn.danger{background:#c94b4b;border-color:#c94b4b;color:#fff;}
+.admin-btn.danger:hover{background:#b23b3b;}

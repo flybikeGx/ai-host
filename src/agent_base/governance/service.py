@@ -201,13 +201,41 @@ class Governance:
         return role
 
     def list_roles(self) -> list[dict]:
-        return self.store.list_roles()
+        roles = self.store.list_roles()
+        groups = {group["id"]: group for group in self.store.list_groups()}
+        for role in roles:
+            grouped: dict[str, list[str]] = {}
+            for row in self.store.list_role_group_permissions(role["id"]):
+                grouped.setdefault(row["group_id"], []).append(row["permission"])
+            role["group_permissions"] = [
+                {"group_id": group_id, "kind": groups.get(group_id, {}).get("kind", ""),
+                 "permissions": sorted(names)}
+                for group_id, names in sorted(grouped.items())]
+            role["covered_domain_ids"] = sorted({
+                groups[group_id]["domain_id"] for group_id in grouped
+                if group_id in groups and groups[group_id].get("domain_id")})
+        return roles
 
     def update_role(self, role_id: str, *, actor: str | None = None, trace_id: str | None = None, **fields) -> dict:
+        before = self.store.get_role(role_id)
         role = self.store.update_role(role_id, **fields)
-        self.store.audit(domain_id=None, user_id=actor, trace_id=trace_id, level="gateway",
-                         action="role.update", detail={"role_id": role_id, **fields})
+        before_state = {"permissions": sorted(before["permissions"]), "group_ids": sorted(before["group_ids"])}
+        after_state = {"permissions": sorted(role["permissions"]), "group_ids": sorted(role["group_ids"])}
+        if before_state != after_state:
+            self.store.audit(domain_id=None, user_id=actor, trace_id=trace_id, level="gateway",
+                             action="role.update",
+                             detail={"role_id": role_id, "before": before_state, "after": after_state})
         return role
+
+    def delete_role(self, role_id: str, *, actor: str | None = None, trace_id: str | None = None) -> dict:
+        role = self.store.get_role(role_id)
+        self.store.delete_role(role_id)
+        self.store.audit(domain_id=None, user_id=actor, trace_id=trace_id, level="gateway",
+                         action="role.delete",
+                         detail={"role_id": role_id, "name": role["name"],
+                                 "permissions": sorted(role["permissions"]),
+                                 "group_ids": sorted(role["group_ids"])})
+        return {"ok": True}
 
     def list_permissions(self) -> list[dict]:
         return self.store.list_permissions()
