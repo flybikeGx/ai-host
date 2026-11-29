@@ -22,6 +22,9 @@ test('role matrix splits management and business permissions',async({page})=>{
   await page.getByRole('button',{name:'权限治理',exact:true}).click();
   await expect(page.getByRole('heading',{name:'管理员权限治理面',exact:true})).toBeVisible();
 
+  // 预置一个 Agent 组，验证业务页同时有服务组和 Agent 组。
+  await page.request.post('/api/v1/groups',{data:{kind:'agent',name:'ui-agent-group-'+Date.now()}});
+
   // 管理权限：只展示平台管理列。
   await page.getByRole('button',{name:'管理权限',exact:true}).click();
   await expect(page.getByRole('heading',{name:'管理权限矩阵',exact:true})).toBeVisible();
@@ -46,6 +49,10 @@ test('role matrix splits management and business permissions',async({page})=>{
   // 业务权限：单独子页，组开关与任务/文件列都在这里。
   await page.getByRole('button',{name:'业务权限',exact:true}).click();
   await expect(page.getByRole('heading',{name:'业务权限矩阵',exact:true})).toBeVisible();
+  const sectionHeaders=page.locator('.matrix-sections').first();
+  await expect(sectionHeaders).toContainText('任务/资源/文件');
+  await expect(sectionHeaders).toContainText('服务组');
+  await expect(sectionHeaders).toContainText('Agent 组');
   await expect(row().getByRole('checkbox',{name:new RegExp('审计')})).toHaveCount(0);
   const taskRead=row().getByRole('checkbox',{name:new RegExp('任务读')}).first();
   await expect(taskRead).toHaveAttribute('aria-checked','false');
