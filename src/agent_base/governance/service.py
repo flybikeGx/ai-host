@@ -300,15 +300,28 @@ class Governance:
         return {"role_ids": after}
 
     def service_access_states(self, user_id: str) -> list[dict]:
-        """每个服务的直授状态：``locked`` = 权限来自角色/全局，不能再单独授予。"""
-        global_permissions = set(effective_permissions(self.store, user_id, None))
+        """每个服务的直授状态：``locked`` = 权限来自角色/全局，不能再单独授予。
+
+        权限可能按域授予（域管理员只在本域持有 ``service.read``）。直授页没有域
+        上下文，因此按服务归属域判断该用户在该域是否已由角色覆盖，避免把已覆盖
+        的格子显示成可直授，也不会把其他域的服务误标成锁定。
+        """
+        domain_ids = {row["domain_id"] for row in self.store.list_memberships(user_id)}
+        domain_permissions = {
+            domain_id: set(effective_permissions(self.store, user_id, domain_id))
+            for domain_id in (domain_ids or {None})
+        }
         group_permissions = self.store.role_group_permission_names(user_id)
         direct = self.store.service_permission_names(user_id)
         states = []
         for service in self.store.list_services():
-            inherited = global_permissions | group_permissions.get(service.get("group_id"), set())
+            inherited = set(group_permissions.get(service.get("group_id"), set()))
+            for group_id in service.get("group_ids") or []:
+                inherited |= group_permissions.get(group_id, set())
+            scopes = [service["domain_id"]] if service["domain_id"] in domain_permissions else [None]
+            locked = "service.read" in inherited or any(
+                "service.read" in domain_permissions.get(scope, set()) for scope in scopes)
             direct_permissions = direct.get(service["id"], set())
-            locked = "service.read" in inherited
             states.append({
                 "service_id": service["id"], "name": service["name"],
                 "group_id": service.get("group_id"), "domain_id": service["domain_id"],
