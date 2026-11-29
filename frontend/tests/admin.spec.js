@@ -97,8 +97,14 @@ test('service group page adds a service to multiple groups',async({page})=>{
   await page.getByRole('button',{name:'创建',exact:true}).click();
   await expect(page.locator('.notice-banner')).toContainText(groupName);
 
-  // 二维表：勾选第二列即表示服务同时属于第二个组。
+  // 勾选只是草稿；点该行「保存」并在确认框确认后才写入。
   await row().getByRole('checkbox',{name:`ui-echo · ${groupName}`}).click();
+  await expect(row().getByRole('checkbox',{name:`ui-echo · ${groupName}`}))
+    .toHaveAttribute('aria-checked','true');
+  await row().getByRole('button',{name:'保存',exact:true}).click();
+  const dialog=page.getByRole('dialog',{name:/保存「ui-echo」的分组/});
+  await expect(dialog).toContainText('新增分组 1 个');
+  await dialog.getByRole('button',{name:'确认保存',exact:true}).click();
   await expect(page.locator('.notice-banner')).toContainText('已更新');
   await expect(row().getByRole('checkbox',{name:`ui-echo · ${groupName}`}))
     .toHaveAttribute('aria-checked','true');
