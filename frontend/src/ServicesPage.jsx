@@ -138,8 +138,8 @@ function AdminServicesPage({token,onError,onOpenNav,identity}){
       </article>)}</section>
       {!data.services.length&&<section className="svc-empty"><Server size={22}/><h3>还没有共享服务部署</h3><p>Admin 可以通过管理工具准备并应用安装计划；MCP-only repo 需要 Installation.md 的 v3 清单。</p></section>}
       {identity?.unifiedServices&&<section className="svc-registry-section">
-        <ServiceCatalogView token={token} compact defaultType="all"
-          description="注册服务与知识库服务的只读视图；权限由角色组/直授过滤，运维操作仍在上方部署卡片中。"/>
+        <ServiceCatalogView token={token} compact defaultType="all" excludeSources={['deployment']}
+          description="注册服务与知识库服务的只读视图；权限由角色组/直授过滤，托管部署见上方部署卡片。"/>
       </section>}
       <footer className="svc-footer"><span><ClipboardList size={13}/>外部服务只做登记、探测与路由停用，不由平台启动或重启。</span><span>采样 {stamp(data.sampled_at)}</span></footer>
       </>}

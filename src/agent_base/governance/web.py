@@ -442,6 +442,8 @@ def register(app: FastAPI, config):
         for service in gov.store.list_services():
             for group_id in service.get("group_ids") or ([service["group_id"]] if service.get("group_id") else []):
                 counts[group_id] = counts.get(group_id, 0) + 1
+        for item in gov.store.deployment_groups():
+            counts[item["group_id"]] = counts.get(item["group_id"], 0) + 1
         if request is not None:
             for agent in request.app.state.repositories.list():
                 if agent.get("group_id"):
@@ -535,6 +537,25 @@ def register(app: FastAPI, config):
                         level="gateway", action="group.member_remove",
                         detail={"group_id": group_id, "agent_id": member_id})
         return request.app.state.repositories.get(member_id)
+
+    @app.put("/api/v1/deployments/{deployment_id}/groups")
+    def set_deployment_groups(deployment_id: str, body: dict,
+                              payload: dict = Depends(permission("service.manage")),
+                              who: str = Depends(actor)):
+        from ..service_store import ServiceStore
+        if ServiceStore(config.data).deployment(deployment_id) is None:
+            raise HTTPException(404, "托管部署不存在")
+        group_ids = body.get("group_ids")
+        if not isinstance(group_ids, list) or not all(isinstance(item, str) for item in group_ids):
+            raise HTTPException(400, "group_ids 必须是字符串数组")
+        try:
+            result = gov.store.set_deployment_groups(deployment_id, group_ids)
+        except ValueError as error:
+            raise HTTPException(400, str(error))
+        gov.store.audit(domain_id=None, user_id=who, trace_id=payload.get("jti"), level="gateway",
+                        action="deployment.groups_set",
+                        detail={"deployment_id": deployment_id, "group_ids": result})
+        return {"deployment_id": deployment_id, "group_ids": result}
 
     @app.get("/api/v1/agents")
     def list_agents(request: Request, identity: Identity = Depends(get_identity)):

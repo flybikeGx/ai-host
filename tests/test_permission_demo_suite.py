@@ -165,12 +165,13 @@ def test_me_aggregates_group_permissions_and_direct_grants(demo):
     """前端显隐依赖 /me 的组权限、直授、覆盖集合与逐域聚合。"""
     client = demo["client"]
     pay_group = _group_id(demo["summary"], "支付服务组")
+    ticket_group = _group_id(demo["summary"], "工单服务组")
     notify = _by_name(demo["summary"]["services"], "notify-hub")
 
     me = client.get("/api/v1/me", headers=_login(client, "wangfang")).json()
     assert me["group_permissions"][pay_group] == ["service.read", "tool.execute"]
     assert me["service_permissions"][notify["id"]] == ["service.read", "tool.execute"]
-    assert me["group_coverage"]["service"] == [pay_group]
+    assert set(me["group_coverage"]["service"]) == {pay_group, ticket_group}
     view = next(d for d in me["domains"] if d["code"] == "default")
     assert {"service.read", "tool.execute", "task.read"} <= set(view["permissions"])
 

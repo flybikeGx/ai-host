@@ -46,7 +46,7 @@ function ChevronRightIcon(){
   return <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true"><path d="m9 18 6-6-6-6"/></svg>;
 }
 
-export default function ServiceCatalogView({token,defaultType='all',compact=false,description=''}){
+export default function ServiceCatalogView({token,defaultType='all',compact=false,description='',excludeSources=[]}){
   const [data,setData]=useState(null);
   const [error,setError]=useState('');
   const [busy,setBusy]=useState(false);
@@ -54,16 +54,18 @@ export default function ServiceCatalogView({token,defaultType='all',compact=fals
   const [query,setQuery]=useState('');
   const [group,setGroup]=useState('');
 
+  const excluded=excludeSources.join(',');
   const load=useCallback(async()=>{
     setBusy(true);setError('');
     try{
-      setData(await api('v1/services/visible',{token}));
+      const query=excluded?'?exclude_sources='+encodeURIComponent(excluded):'';
+      setData(await api('v1/services/visible'+query,{token}));
     }catch(e){
       // 功能开关关闭时后端不注册路由：页面安静地隐藏，不阻塞原页面。
       if(e.status===404)setData({enabled:false,services:[],counts:{total:0,knowledge:0,mcp:0}});
       else setError(e.message||'读取服务失败');
     }finally{setBusy(false);}
-  },[token]);
+  },[token,excluded]);
   useEffect(()=>{load();},[load]);
 
   const services=data?.services||[];

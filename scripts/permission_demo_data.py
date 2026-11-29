@@ -33,6 +33,8 @@ GROUPS = [
     {"name": "支付服务组", "kind": "service", "domain": "default", "description": "支付、退款、风控"},
     {"name": "报表服务组", "kind": "service", "domain": "data-platform", "description": "数据平台报表"},
     {"name": "跨域共享组", "kind": "service", "domain": None, "description": "所有域共享的基础设施"},
+    {"name": "工单服务组", "kind": "service", "domain": "default", "description": "工单查询与创建"},
+    {"name": "运维服务组", "kind": "service", "domain": "default", "description": "运维健康与重启"},
     {"name": "智能助手组", "kind": "agent", "domain": "default", "description": "Agent 资源分组示例"},
 ]
 
@@ -54,7 +56,7 @@ ROLES = [
         "name": "客服专员",
         "description": "客服成员：支付服务组使用，另按服务直授例外开通通知中心",
         "permissions": ["task.read", "file.read", "agent.read"],
-        "groups": ["支付服务组"],
+        "groups": ["支付服务组", "工单服务组"],
     },
 ]
 
@@ -92,6 +94,29 @@ USERS = [
     {"username": "svc-ticket-bot", "display_name": "工单服务账号", "domain": "default",
      "roles": ["service_runner"], "user_type": "service", "note": "服务账号，仅 API key 登录"},
 ]
+
+# 本地 mock 业务：serve_permission_demo.py 启动后注册，endpoint 由运行时端口注入。
+MOCK_SERVICES = [
+    {"name": "ticket-mock", "domain": "default", "groups": ["工单服务组"],
+     "description": "工单中心（本地 mock）",
+     "tools": [
+         {"name": "ticket_search", "description": "按关键词/状态查询工单"},
+         {"name": "ticket_create", "description": "创建一张工单"},
+     ]},
+    {"name": "report-mock", "domain": "data-platform", "groups": ["报表服务组"],
+     "description": "报表服务（本地 mock）",
+     "tools": [
+         {"name": "report_query", "description": "按指标和周期查询报表"},
+         {"name": "report_export", "description": "导出报表"},
+     ]},
+    {"name": "ops-mock", "domain": "default", "groups": ["运维服务组"],
+     "description": "运维操作（本地 mock）",
+     "tools": [
+         {"name": "ops_health", "description": "查看服务健康状态"},
+         {"name": "ops_restart", "description": "重启一个服务"},
+     ]},
+]
+
 
 # 用户 × 服务 的个人直授（只有未分组的服务可以直授）。
 DIRECT_GRANTS = [
@@ -312,6 +337,31 @@ def ensure_demo(gov, *, password: str = DEMO_USER_PASSWORD) -> dict:
         "visibility": visibility(gov),
     }
     return summary
+
+
+def ensure_mock_services(gov, endpoints: dict[str, str]) -> list[dict]:
+    """把本地 mock 业务注册为治理服务；endpoints = {name: url}。"""
+    registry = ServiceRegistry(gov.store)
+    rows = []
+    for spec in MOCK_SERVICES:
+        endpoint = endpoints.get(spec["name"])
+        if not endpoint:
+            continue
+        domain = _get_domain(gov, spec["domain"])
+        group_ids = [_get_group(gov, name)["id"] for name in spec["groups"]]
+        service = gov.store.get_service_by_name(domain["id"], spec["name"])
+        if service is None:
+            service = registry.register(domain["id"], spec["name"], "remote", endpoint,
+                                        group_ids=group_ids, description=spec["description"],
+                                        actor="demo-mock")
+        else:
+            service = registry.update(service["id"], endpoint=endpoint,
+                                      description=spec["description"],
+                                      group_ids=group_ids, status="active", actor="demo-mock")
+        registry.set_tools(service["id"], spec["tools"], actor="demo-mock")
+        rows.append({"name": spec["name"], "endpoint": endpoint, "group_ids": group_ids,
+                     "tools": [tool["name"] for tool in spec["tools"]]})
+    return rows
 
 
 def apply_service_update_demo(gov) -> dict:

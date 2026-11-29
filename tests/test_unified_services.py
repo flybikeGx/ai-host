@@ -87,3 +87,56 @@ def test_visible_services_flag_off(config, monkeypatch):
         headers = {"Authorization": "Bearer " + token}
         assert client.get("/api/v1/services/visible", headers=headers).status_code == 404
         assert client.get("/api/v1/me", headers=headers).json()["unified_services"] is False
+
+
+def test_deployment_groups_control_visible_deployments(config, unified):
+    from agent_base.service_store import ServiceStore
+    client = unified
+    admin = _login(client, "admin", ADMIN_PASSWORD)
+    store = ServiceStore(config.data)
+    if store.deployment("ticket-center") is None:
+        store.create_deployment("ticket-center", service_id="ticket-center", mode="external",
+                                config={"title": "工单中心", "tools": ["ticket_search"]})
+    gov = client.app.state.governance
+    group = next(item for item in gov.list_groups() if item["name"] == "工单服务组")
+    assert client.put("/api/v1/deployments/ticket-center/groups", headers=admin,
+                      json={"group_ids": [group["id"]]}).status_code == 200
+
+    admin_data = client.get("/api/v1/services/visible", headers=admin).json()
+    deployment = next(item for item in admin_data["services"]
+                      if item["source"] == "deployment")
+    assert deployment["title"] == "工单中心"
+    assert deployment["group_names"] == ["工单服务组"]
+
+    # 没有工单组覆盖的支付运营看不到部署。
+    assert "工单中心" not in _names(client, _login(client, "zhangwei"))
+    # 客服专员有工单组，能在统一视图看到部署。
+    assert "工单中心" in _names(client, _login(client, "wangfang"))
+
+    # 管理端原有的部署区块会自己展示部署，可用 exclude_sources 避免重复。
+    excluded = client.get("/api/v1/services/visible?exclude_sources=deployment",
+                          headers=admin).json()
+    assert all(item["source"] != "deployment" for item in excluded["services"])
+    assert excluded["counts"]["total"] == admin_data["counts"]["total"] - 1
+
+
+def test_deployment_group_api_permissions_and_validation(unified, config):
+    from agent_base.service_store import ServiceStore
+    client = unified
+    admin = _login(client, "admin", ADMIN_PASSWORD)
+    store = ServiceStore(config.data)
+    if store.deployment("ticket-center") is None:
+        store.create_deployment("ticket-center", service_id="ticket-center", mode="external",
+                                config={"title": "工单中心"})
+    gov = client.app.state.governance
+    agent_group = next(item for item in gov.list_groups() if item["kind"] == "agent")
+    denied = client.put("/api/v1/deployments/ticket-center/groups",
+                        headers=_login(client, "zhangwei"),
+                        json={"group_ids": []})
+    assert denied.status_code == 403
+    invalid = client.put("/api/v1/deployments/ticket-center/groups", headers=admin,
+                         json={"group_ids": [agent_group["id"]]})
+    assert invalid.status_code == 400
+    missing = client.put("/api/v1/deployments/not-there/groups", headers=admin,
+                         json={"group_ids": []})
+    assert missing.status_code == 404

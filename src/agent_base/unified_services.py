@@ -88,7 +88,8 @@ def _registry_card(identity: Identity, service: dict, *,
         "domain_name": domain_names.get(service.get("domain_id"), ""),
         "group_ids": group_ids,
         "group_names": [group_names.get(group_id, group_id) for group_id in group_ids],
-        "tools": [tool["name"] for tool in service.get("tools") or []],
+        "tools": [tool["name"] if isinstance(tool, dict) else tool
+                  for tool in service.get("tools") or []],
         "transport": service.get("transport"),
         "status": service.get("status") or "active",
         "health": (bool(latest["healthy"]) if latest is not None else None),
@@ -98,15 +99,50 @@ def _registry_card(identity: Identity, service: dict, *,
     }
 
 
+def _deployment_cards(identity: Identity, config, governance,
+                      group_names: dict[str, str], domain_names: dict[str, str]) -> list[dict]:
+    """托管部署：只有管理员或服务组覆盖者可见；未分组部署默认仅管理员。"""
+    from .service_store import ServiceStore
+    coverage = set((identity.group_coverage or {}).get("service", frozenset()))
+    admin = identity.platform_admin or identity.is_bootstrap
+    cards = []
+    for deployment in ServiceStore(config.data).deployments():
+        group_ids = governance.store.deployment_group_ids(deployment["id"])
+        if not admin and not (set(group_ids) & coverage):
+            continue
+        data = deployment.get("config") or {}
+        state = deployment.get("observed_state") or deployment.get("desired_state") or "unknown"
+        cards.append({
+            "id": "deployment:" + deployment["id"],
+            "type": "mcp",
+            "source": "deployment",
+            "title": data.get("title") or deployment["id"],
+            "description": data.get("description") or f"{deployment['mode']} 部署",
+            "domain_id": data.get("domain_id"),
+            "domain_name": domain_names.get(data.get("domain_id"), ""),
+            "group_ids": group_ids,
+            "group_names": [group_names.get(group_id, group_id) for group_id in group_ids],
+            "tools": list(data.get("tools") or []),
+            "transport": deployment["mode"],
+            "status": state,
+            "health": state in {"healthy", "running"},
+            "checked_at": deployment.get("observed_at"),
+            "visibility_reason": "admin" if admin else "group",
+            "href": None,
+        })
+    return cards
+
+
 def register(app: FastAPI, config) -> None:
     if not unified_services_enabled():
         return
 
     @app.get("/api/v1/services/visible")
-    def visible_services(identity: Identity = Depends(get_identity)):
+    def visible_services(exclude_sources: str = "", identity: Identity = Depends(get_identity)):
         if identity.user_type == "service":
             return {"enabled": True, "services": [], "counts": {"total": 0, "knowledge": 0, "mcp": 0},
                     "generated_at": time.time()}
+        excluded = {item.strip() for item in exclude_sources.split(",") if item.strip()}
         governance = app.state.governance
         groups = {group["id"]: group["name"] for group in governance.list_groups()}
         domains = {domain["id"]: domain["name"] for domain in governance.list_domains()}
@@ -114,6 +150,8 @@ def register(app: FastAPI, config) -> None:
         for service in ServiceRegistry(governance.store).visible(identity):
             cards.append(_registry_card(identity, service,
                                         group_names=groups, domain_names=domains))
+        if "deployment" not in excluded:
+            cards.extend(_deployment_cards(identity, config, governance, groups, domains))
         cards.sort(key=lambda card: (0 if card["type"] == "knowledge" else 1,
                                      card["title"].lower()))
         return {

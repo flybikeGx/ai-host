@@ -59,6 +59,7 @@ def register(app, config: Config, api):
 
     def services_list():
         names = _agent_names(catalog)
+        governance = getattr(app.state, "governance", None)
         metrics = {}
         dashboard = getattr(app.state, "dashboard", None)
         if dashboard is not None:
@@ -72,6 +73,8 @@ def register(app, config: Config, api):
         for deployment in stores.deployments():
             item = catalog.describe(deployment)
             row = metrics.get(deployment["id"], {})
+            item["group_ids"] = (governance.store.deployment_group_ids(deployment["id"])
+                                 if governance is not None else [])
             item.update(title=deployment["config"].get("title", ""),
                         endpoint_kind="builtin" if managed.is_builtin(deployment)
                         else "external" if deployment["mode"] == "external" else "managed",
