@@ -122,6 +122,8 @@ def create_app(config, *, background=True):
     app.state.repositories = repositories
     from .governance.web import register as register_governance
     register_governance(app, config)
+    from .unified_services import register as register_unified_services
+    register_unified_services(app, config)
     conversations.governance_store = app.state.governance.store
     from .chat_migration import migrate_chat
     migrate_chat(repositories.store, app.state.governance.store)

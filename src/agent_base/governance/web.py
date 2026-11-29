@@ -233,6 +233,8 @@ def register(app: FastAPI, config):
                                        for service_id, names in (identity.service_permissions or {}).items()}
         user["group_coverage"] = {kind: sorted(ids)
                                   for kind, ids in (identity.group_coverage or {}).items()}
+        from ..unified_services import unified_services_enabled
+        user["unified_services"] = unified_services_enabled()
         return user
 
     @app.get("/api/v1/permissions")

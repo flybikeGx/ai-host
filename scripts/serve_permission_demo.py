@@ -18,6 +18,7 @@
 from __future__ import annotations
 
 import argparse
+import atexit
 import json
 import os
 import shutil
@@ -64,6 +65,8 @@ def main(argv=None) -> int:
 
     config_path = _write_config(target)
     os.environ.setdefault("AGENT_BASE_ADMIN_PASSWORD", "demo-admin-pw")
+    # P0 统一服务视图：演示环境先打开，生产保持默认关闭。
+    os.environ.setdefault("AGENT_BASE_UNIFIED_SERVICES", "1")
 
     from agent_base.config import Config
     from agent_base.web import create_app
@@ -72,6 +75,30 @@ def main(argv=None) -> int:
     config = Config.load(config_path)
     app = create_app(config, background=False)
     summary = ensure_demo(app.state.governance)
+
+    # 让知识库卡片显示真实健康状态；进程随演示服务退出而停止。
+    try:
+        from first_party.knowledge.backend.service import KnowledgeService
+        knowledge = KnowledgeService(config)
+        knowledge.ensure(explicit=True)
+        atexit.register(knowledge.stop)
+        from first_party.knowledge.backend.knowledge import Knowledge
+        store = Knowledge(config)
+        if not store.namespaces():
+            namespace = store.save_namespace({
+                "slug": "ops", "name": "运维知识", "description": "演示项目：发布与故障响应"})
+            store.publish(namespace["id"], {
+                "title": "上线发布流程",
+                "summary": "从准备、发布到回滚的标准流程。",
+                "body_markdown": "## 准备\n\n- 确认变更单与回滚方案\n\n## 发布\n\n- 灰度 10% → 50% → 100%\n\n## 回滚\n\n- 指标异常时立即回滚上一版本",
+                "topic_path": "发布", "slug": "release-process", "tags": ["演示", "发布"]})
+            store.publish(namespace["id"], {
+                "title": "故障响应手册",
+                "summary": "发现、止损、复盘的三段式响应。",
+                "body_markdown": "## 发现\n\n确认影响面与告警。\n\n## 止损\n\n先恢复，再定位。\n\n## 复盘\n\n记录时间线与改进项。",
+                "topic_path": "稳定性", "slug": "incident-response", "tags": ["演示", "稳定性"]})
+    except Exception as error:  # 演示环境允许知识服务不可用，不影响服务目录
+        print(f"知识库 MCP 未启动：{error}", file=sys.stderr)
 
     import uvicorn
     print(f"权限治理演示环境：http://{args.host}:{args.port}/login", flush=True)

@@ -3,7 +3,7 @@ import os
 import secrets
 import difflib
 
-from fastapi import Body,Depends,Request
+from fastapi import Body,Depends,HTTPException,Request
 from fastapi.responses import JSONResponse
 
 from .knowledge import Knowledge,KnowledgeError
@@ -36,8 +36,18 @@ def register(app,config):
         except KnowledgeError:raise KnowledgeError('请使用 agent-base open 建立本机管理连接，或在连接设置中填写已配置的管理 Token',401)
 
     def reader(request:Request):
+        """Read-only knowledge is available to every signed-in member.
+
+        Write access still goes through ``administrator``; this only keeps the
+        documented "只读浏览" state usable without granting workspace admin.
+        """
         browser=getattr(app.state,'browser_auth',None)
-        if os.environ.get('AGENT_BASE_WEB_TOKEN') or (browser and (browser.required() or request.cookies.get('agent_base_session'))):administrator(request)
+        if os.environ.get('AGENT_BASE_WEB_TOKEN'):
+            administrator(request);return
+        if browser and (browser.required() or request.cookies.get('agent_base_session')):
+            if browser.identity(request) is None:
+                raise KnowledgeError('登录已过期，请重新登录',401)
+            return
 
     @app.post('/api/knowledge/connect')
     def connect(request:Request,body:dict=Body(...)):
@@ -50,7 +60,7 @@ def register(app,config):
     @app.get('/api/knowledge/status')
     def status(request:Request):
         try:administrator(request);writable=True
-        except KnowledgeError:writable=False
+        except (KnowledgeError,HTTPException):writable=False
         return {'can_write':writable,'stats':store.stats(),'service':{k:v for k,v in KnowledgeService(config).status().items() if k!='endpoint'}}
 
     reads=[Depends(reader)];writes=[Depends(administrator)]

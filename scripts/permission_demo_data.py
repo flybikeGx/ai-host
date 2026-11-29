@@ -40,19 +40,20 @@ ROLES = [
     {
         "name": "支付运营",
         "description": "支付业务成员：任务/资源读写 + 支付服务组使用",
-        "permissions": ["task.read", "task.write", "task.run", "resource.read", "file.read"],
+        "permissions": ["task.read", "task.write", "task.run", "resource.read", "file.read",
+                        "agent.read", "agent.run"],
         "groups": ["支付服务组"],
     },
     {
         "name": "报表分析师",
         "description": "数据平台成员：只读任务/资源 + 报表组与跨域组",
-        "permissions": ["task.read", "resource.read", "file.read"],
+        "permissions": ["task.read", "resource.read", "file.read", "agent.read", "agent.run"],
         "groups": ["报表服务组", "跨域共享组"],
     },
     {
         "name": "客服专员",
         "description": "客服成员：支付服务组使用，另按服务直授例外开通通知中心",
-        "permissions": ["task.read", "file.read"],
+        "permissions": ["task.read", "file.read", "agent.read"],
         "groups": ["支付服务组"],
     },
 ]

@@ -1,6 +1,7 @@
 import React,{useCallback,useEffect,useMemo,useRef,useState} from 'react';
 import {Activity,CircleAlert,ChevronRight,CirclePlay,CircleStop,ClipboardList,KeyRound,LoaderCircle,Menu,Pause,Play,RefreshCw,RefreshCcw,Radio,Server,ShieldCheck,TriangleAlert,Wrench,X} from 'lucide-react';
 import {api} from '../../first_party/_shared/frontend/api.js';
+import ServiceCatalogView from '../../first_party/_shared/frontend/ServiceCatalogView.jsx';
 import './services.css';
 
 const STATE={running:'按期望运行',stopped:'已主动停止',removed:'已标记删除',published:'已发布',unpublished:'仅安装未发布',withdrawn:'已撤销发布',healthy:'健康',degraded:'降级',unhealthy:'异常',unknown:'未知',starting:'启动中',not_verified:'未验证',protocol_verified:'协议已验证',business_verified:'业务已验证',never_run:'从未运行',stale:'心跳过期',failed:'失败',disabled:'未启用'};
@@ -96,7 +97,7 @@ function Detail({detail,agents,act,busy,onClose,onError,refresh,actionError,onDi
   </aside>;
 }
 
-export default function ServicesPage({token,onError,onOpenNav}){
+function AdminServicesPage({token,onError,onOpenNav,identity}){
   const [data,setData]=useState(null),[error,setError]=useState(''),[auto,setAuto]=useState(true),[refreshing,setRefreshing]=useState(false),[selected,setSelected]=useState(null),[detail,setDetail]=useState(null),[busy,setBusy]=useState(null),[actionError,setActionError]=useState('');
   const detailEpoch=useRef(0);
   const closeDetail=()=>{detailEpoch.current+=1;setSelected(null);setDetail(null);setActionError('')};
@@ -136,9 +137,32 @@ export default function ServicesPage({token,onError,onOpenNav}){
         <details className="svc-inline-actions"><summary><Wrench size={13}/>快捷操作</summary><Actions item={item} busy={busy} act={(name,body)=>perform(item,name,body)}/></details>
       </article>)}</section>
       {!data.services.length&&<section className="svc-empty"><Server size={22}/><h3>还没有共享服务部署</h3><p>Admin 可以通过管理工具准备并应用安装计划；MCP-only repo 需要 Installation.md 的 v3 清单。</p></section>}
+      {identity?.unifiedServices&&<section className="svc-registry-section">
+        <ServiceCatalogView token={token} compact defaultType="all"
+          description="注册服务与知识库服务的只读视图；权限由角色组/直授过滤，运维操作仍在上方部署卡片中。"/>
+      </section>}
       <footer className="svc-footer"><span><ClipboardList size={13}/>外部服务只做登记、探测与路由停用，不由平台启动或重启。</span><span>采样 {stamp(data.sampled_at)}</span></footer>
       </>}
     </div>
     {detail&&<div className="svc-detail-overlay" onClick={event=>{if(event.target===event.currentTarget)closeDetail()}}><Detail detail={detail} agents={agents} act={(name,body)=>perform(detail,name,body)} busy={busy} onClose={closeDetail} actionError={actionError} onDismissError={()=>setActionError('')} onError={message=>{if(message?.status===401)onError(message);else setError(String(message?.message||message))}} refresh={async()=>{const epoch=detailEpoch.current;const next=await api(`services/${detail.deployment_id}`,{token});if(epoch===detailEpoch.current)setDetail(next);await load();}}/></div>}
   </main>;
+}
+
+
+function ReadOnlyServices({token,onOpenNav}){
+  return <main className="main-panel svc-panel-wrap">
+    <header className="topbar">
+      <button className="icon-button mobile-only" aria-label="打开侧栏" onClick={onOpenNav}><Menu size={20}/></button>
+      <div className="conversation-heading"><div className="breadcrumb">运行中心<ChevronRight size={12}/><span>共享服务</span></div><div className="title-row"><h1>共享服务</h1></div></div>
+    </header>
+    <div className="svc-scroll">
+      <ServiceCatalogView token={token} defaultType="all"
+        description="只读视图：只显示当前账号有权访问的知识库与 MCP 服务；部署、发布和绑定操作仅管理员可见。"/>
+    </div>
+  </main>;
+}
+
+export default function ServicesPage(props){
+  if(!props.identity?.canManage)return <ReadOnlyServices token={props.token} onOpenNav={props.onOpenNav}/>;
+  return <AdminServicesPage {...props}/>;
 }
