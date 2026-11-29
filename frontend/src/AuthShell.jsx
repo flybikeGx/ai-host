@@ -30,6 +30,7 @@ function pageIdentity(me,domainId){
   return {
     me,user:me?.user||null,domains,domain,domainId:domain?.id||'',
     permissions,platformAdmin:!!me?.platform_admin,
+    unifiedServices:!!me?.unified_services,
     chatAccess:domains.some(item=>(item.permissions||[]).includes('agent.read')),
     can:permission=>permissions.has(permission),
   };
@@ -196,6 +197,8 @@ export default function AuthShell({children}){
   const canManage=!!session?.can_manage_workspace||!!identity?.platformAdmin;
   const canAdmin=!!identity&&(!!identity.platformAdmin||identity.can('user.manage')||identity.can('role.manage')||identity.can('service.manage')||identity.can('audit.read'));
   const chatAccess=!!identity?.chatAccess;
+  const serviceAccess=!!identity?.domains?.some(domain=>(domain.permissions||[]).includes('service.read'));
+  const workspaceAccess=canManage||canAdmin||chatAccess||serviceAccess;
 
   useEffect(()=>{
     if(!session)return;
@@ -211,14 +214,26 @@ export default function AuthShell({children}){
     }
   },[session,path,canManage]);
 
-  // Chat is the only surface C6 wires to the user system. Users who can only
-  // chat stay there instead of hitting 403 responses on global admin pages;
-  // the admin governance surface is an exception for platform/domain admins
-  // and auditors.
+  // Users without the full workspace still get the surfaces they can read:
+  // chat (agent.read), shared services (service.read) and mounted package
+  // pages. Anything else falls back to the first available surface.
   useEffect(()=>{
     if(!session?.authenticated||!identity||path==='/login')return;
-    if(chatAccess&&!canManage&&!canAdmin&&path!=='/chat'){history.replaceState(null,'','/chat');setPath('/chat');dispatchEvent(new PopStateEvent('popstate'));}
-  },[session?.authenticated,identity,path,chatAccess,canManage,canAdmin]);
+    if(canManage||canAdmin)return;
+    const packagePage=['/knowledge','/files','/info'].includes(path);
+    const allowed=packagePage||(path==='/chat'&&chatAccess)||(path==='/services'&&serviceAccess);
+    if(allowed)return;
+    const home=chatAccess?'/chat':serviceAccess?'/services':'/knowledge';
+    history.replaceState(null,'',home);setPath(home);dispatchEvent(new PopStateEvent('popstate'));
+  },[session?.authenticated,identity,path,chatAccess,serviceAccess,canManage,canAdmin]);
+
+  // The login return path defaults to /dashboard; members without workspace
+  // management should land on the first surface they can actually read.
+  useEffect(()=>{
+    if(!session?.authenticated||!identity||canManage||path!=='/dashboard')return;
+    const home=chatAccess?'/chat':serviceAccess?'/services':'/knowledge';
+    history.replaceState(null,'',home);setPath(home);dispatchEvent(new PopStateEvent('popstate'));
+  },[session?.authenticated,identity,path,canManage,chatAccess,serviceAccess]);
 
   const logout=async()=>{try{await api('auth/logout',{method:'POST'});selectDomain('');setDomainId('');setToken('');tokenRef.current='';setMe(null);setNeedsConnection(false);setNotice('你已退出登录。');await refresh();history.replaceState(null,'','/login');setPath('/login');}catch{setFailure('退出未完成，请重试。');}};
 
@@ -229,9 +244,9 @@ export default function AuthShell({children}){
   if(!identity){
     // Local hybrid bootstrap without a token: render the shell so the token
     // entry is reachable. It carries no permissions until /me accepts it.
-    const pending={me:null,user:null,domains:[],domain:null,domainId:'',permissions:new Set(),platformAdmin:false,chatAccess:false,can:()=>false,canManage:false,setDomain:applyDomain,refresh:()=>refresh().catch(()=>{})};
+    const pending={me:null,user:null,domains:[],domain:null,domainId:'',permissions:new Set(),platformAdmin:false,unifiedServices:false,chatAccess:false,can:()=>false,canManage:false,setDomain:applyDomain,refresh:()=>refresh().catch(()=>{})};
     return children({session,onLogout:logout,notice,clearNotice:()=>setNotice(''),token,connect,autoConnect:true,identity:pending});
   }
-  if(!canManage&&!chatAccess)return <AccountHome session={session} onLogout={logout}/>;
+  if(!workspaceAccess)return <AccountHome session={session} onLogout={logout}/>;
   return children({session,onLogout:logout,notice,clearNotice:()=>setNotice(''),token,connect,autoConnect:false,identity:{...identity,canManage,setDomain:applyDomain,refresh:()=>refresh().catch(()=>{})}});
 }

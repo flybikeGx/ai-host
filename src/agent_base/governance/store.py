@@ -147,6 +147,10 @@ CREATE TABLE IF NOT EXISTS service_groups (
     service_id TEXT NOT NULL, group_id TEXT NOT NULL,
     PRIMARY KEY(service_id, group_id)
 );
+CREATE TABLE IF NOT EXISTS deployment_groups (
+    deployment_id TEXT NOT NULL, group_id TEXT NOT NULL,
+    PRIMARY KEY (deployment_id, group_id)
+);
 CREATE TABLE IF NOT EXISTS service_tools (
     id TEXT PRIMARY KEY, service_id TEXT NOT NULL, name TEXT NOT NULL,
     description TEXT NOT NULL DEFAULT '', input_schema TEXT NOT NULL DEFAULT '{}',
@@ -166,6 +170,7 @@ CREATE INDEX IF NOT EXISTS audit_at ON audit_log(at);
 CREATE INDEX IF NOT EXISTS services_domain ON services(domain_id);
 CREATE INDEX IF NOT EXISTS service_tools_service ON service_tools(service_id);
 CREATE INDEX IF NOT EXISTS service_groups_group ON service_groups(group_id);
+CREATE INDEX IF NOT EXISTS deployment_groups_group ON deployment_groups(group_id);
 CREATE INDEX IF NOT EXISTS service_checks_service ON service_checks(service_id);
 """
 
@@ -945,6 +950,35 @@ class ControlStore:
         for name, effect in rows:
             result[effect].add(name)
         return result
+
+    # ---- 托管部署的分组（权限只加不减，未分组默认仅管理员可见） ----
+    def deployment_group_ids(self, deployment_id: str) -> list[str]:
+        with self.connection() as conn:
+            rows = conn.execute(
+                "SELECT group_id FROM deployment_groups WHERE deployment_id=? ORDER BY group_id",
+                (deployment_id,)).fetchall()
+        return [row[0] for row in rows]
+
+    def deployment_groups(self) -> list[dict]:
+        with self.connection() as conn:
+            rows = conn.execute(
+                "SELECT deployment_id, group_id FROM deployment_groups"
+                " ORDER BY deployment_id, group_id").fetchall()
+        return [{"deployment_id": row[0], "group_id": row[1]} for row in rows]
+
+    def set_deployment_groups(self, deployment_id: str, group_ids: list[str]) -> list[str]:
+        """全量替换一个托管部署的服务组归属。"""
+        desired = list(dict.fromkeys(group_ids))
+        for group_id in desired:
+            group = self.get_group(group_id)
+            if group["kind"] != "service":
+                raise ValueError("托管部署只能加入 service 组")
+        with self.connection() as conn:
+            conn.execute("DELETE FROM deployment_groups WHERE deployment_id=?", (deployment_id,))
+            for group_id in desired:
+                conn.execute("INSERT INTO deployment_groups(deployment_id, group_id) VALUES(?,?)",
+                             (deployment_id, group_id))
+        return self.deployment_group_ids(deployment_id)
 
     # ---- 服务注册 ----
     def _service_group_ids(self, conn, service_id: str) -> list[str]:

@@ -15,6 +15,9 @@ from agent_base.repositories import Repositories
 from agent_base.web import create_app
 
 project = Path(__file__).resolve().parents[1]
+# P0 unified service view is enabled in the isolated browser fixture so the
+# read-only shared-services page and knowledge service tab are covered.
+os.environ.setdefault("AGENT_BASE_UNIFIED_SERVICES", "1")
 root = project / ".agent-base/ui-fixture"
 root.mkdir(parents=True, exist_ok=True)
 # A previous fixture whose web server was force-killed can leave detached
@@ -112,6 +115,12 @@ try:
         gov.bootstrap(admin_password='fixture-browser-password')
         if gov.store.get_user_by_username('member') is None:
             gov.create_user('member', password='fixture-member-password', display_name='测试成员')
+        viewer = gov.store.get_user_by_username('service-viewer')
+        if viewer is None:
+            viewer = gov.create_user('service-viewer', password='fixture-viewer-password',
+                                     display_name='服务只读成员')
+        viewer_role = gov.store.get_role_by_name('viewer')
+        gov.set_user_roles(viewer['id'], [viewer_role['id']])
         return {'ready': True}
 
     @app.post('/fixture/auth/reset')

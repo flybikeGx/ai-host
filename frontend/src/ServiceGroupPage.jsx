@@ -3,7 +3,7 @@ import {Check,LoaderCircle,Plus,RefreshCw,Server,Trash2} from 'lucide-react';
 import {api} from '../../first_party/_shared/frontend/api.js';
 import ConfirmDialog from './ConfirmDialog';
 
-const kindText={service:'服务组',agent:'Agent 组'};
+const kindText={service:'服务组',deployment:'托管部署',agent:'Agent 组'};
 
 function agentName(agent){
   return agent.manifest?.package?.name||agent.repo_id||agent.id;
@@ -24,7 +24,7 @@ function ServiceGroupRow({service,columns,saving,subtitle,onRequestSave}){
   const current=new Set(service.group_ids||[]);
   const dirty=draft.size!==current.size||[...draft].some(id=>!current.has(id));
   const toggle=group=>setDraft(value=>{
-    if(group.domain_id!==null&&group.domain_id!==service.domain_id)return value;
+    if(!service.allow_all_domains&&group.domain_id!==null&&group.domain_id!==service.domain_id)return value;
     const next=new Set(value);
     next.has(group.id)?next.delete(group.id):next.add(group.id);
     return next;
@@ -46,7 +46,7 @@ function ServiceGroupRow({service,columns,saving,subtitle,onRequestSave}){
       </div>
     </th>
     {columns.map(group=>{
-      const compatible=group.domain_id===null||group.domain_id===service.domain_id;
+      const compatible=!!service.allow_all_domains||group.domain_id===null||group.domain_id===service.domain_id;
       const checked=draft.has(group.id);
       return <td key={group.id} className={'matrix-cell'+(checked?' on':'')}>
         <button type="button" role="checkbox" aria-checked={checked}
@@ -64,6 +64,7 @@ function ServiceGroupRow({service,columns,saving,subtitle,onRequestSave}){
 export default function ServiceGroupPage({identity,notice}){
   const [kind,setKind]=useState('service');
   const [services,setServices]=useState([]);
+  const [deployments,setDeployments]=useState([]);
   const [agents,setAgents]=useState([]);
   const [groups,setGroups]=useState([]);
   const [domains,setDomains]=useState([]);
@@ -83,10 +84,21 @@ export default function ServiceGroupPage({identity,notice}){
   const load=async()=>{
     setError('');
     try{
-      const [serviceList,agentList,groupList,domainList]=await Promise.all([
+      const [serviceList,agentList,groupList,domainList,servicePage]=await Promise.all([
         api('v1/registry/services'),api('v1/agents'),api('v1/groups'),api('v1/domains'),
+        api('services').catch(()=>({services:[]})),
       ]);
       setServices(serviceList);
+      setDeployments((servicePage.services||[]).map(item=>({
+        id:'deployment:'+item.deployment_id,
+        deployment_id:item.deployment_id,
+        name:item.title||item.service_id||item.deployment_id,
+        group_ids:item.group_ids||[],
+        domain_id:null,
+        allow_all_domains:true,
+        transport:item.endpoint_kind||item.mode||'managed',
+        status:item.observed_state||item.desired_state||'unknown',
+      })));
       setAgents(agentList.filter(agent=>agent.status==='ready'));
       setGroups(groupList);
       setDomains(domainList);
@@ -96,18 +108,24 @@ export default function ServiceGroupPage({identity,notice}){
   useEffect(()=>{load();},[]);
 
   const domainName=id=>id?domains.find(domain=>domain.id===id)?.name||id:'跨域';
-  const visibleGroups=useMemo(()=>groups.filter(group=>group.kind===kind),[groups,kind]);
+  const groupKind=kind==='agent'?'agent':'service';
+  const visibleGroups=useMemo(()=>groups.filter(group=>group.kind===groupKind),[groups,groupKind]);
   // 列 = 当前类型下的全部分组；域是否匹配放到单元格上判断，避免“没有服务时分组列消失”。
   const serviceColumns=visibleGroups;
-  const groupsFor=row=>groups.filter(group=>group.kind===kind
+  const groupsFor=row=>groups.filter(group=>group.kind===groupKind
     &&(group.domain_id===null||group.domain_id===row.domain_id));
 
   const saveGroups=async()=>{
     if(!pending)return;
     setSaveBusy(true);setError('');
     try{
-      await api(`v1/registry/services/${pending.service.id}`,{method:'PATCH',
-        body:{group_ids:[...pending.draft]}});
+      if(pending.kind==='deployment'){
+        await api(`v1/deployments/${pending.service.deployment_id}/groups`,{method:'PUT',
+          body:{group_ids:[...pending.draft]}});
+      }else{
+        await api(`v1/registry/services/${pending.service.id}`,{method:'PATCH',
+          body:{group_ids:[...pending.draft]}});
+      }
       notice?.(`已更新「${pending.service.name}」的分组`);
       setPending(null);await load();
     }catch(e){setError(e.message||'保存分组失败');setPending(null);}
@@ -134,10 +152,10 @@ export default function ServiceGroupPage({identity,notice}){
   const createGroup=async()=>{
     if(!name.trim())return;
     try{
-      await api('v1/groups',{method:'POST',body:{kind,name:name.trim(),
+      await api('v1/groups',{method:'POST',body:{kind:groupKind,name:name.trim(),
         ...(showDomains&&!cross?{domain_id:groupDomain||domains[0]?.id}:{domain_id:domains[0]?.id})}});
       setName('');setCross(false);
-      notice?.(`${kindText[kind]}「${name.trim()}」已创建`);load();
+      notice?.(`${kindText[groupKind]}「${name.trim()}」已创建`);load();
     }catch(e){setError(e.message||'创建失败');}
   };
 
@@ -154,16 +172,16 @@ export default function ServiceGroupPage({identity,notice}){
 
   return <section className="admin-panel">
     <h2><Server size={16}/>服务与分组</h2>
-    <p className="admin-hint">服务：每一行是一个服务，每一列是一个组；勾选只是草稿，点该行「保存」并确认后才生效。
-      Agent 目前只能属于一个组。组开关在「权限治理」里授予使用权限。</p>
+    <p className="admin-hint">注册服务 / 托管部署：每一行是一个服务，每一列是一个服务组；勾选只是草稿，点该行「保存」并确认后才生效。
+      未分组的托管部署默认仅管理员可见。Agent 目前只能属于一个组。组开关在「权限治理」里授予使用权限。</p>
     {error&&<div className="error-banner page-level" role="alert"><span>{error}</span></div>}
-    <nav className="admin-tabs">{['service','agent'].map(value=><button key={value}
+    <nav className="admin-tabs">{(['service','deployment','agent']).map(value=><button key={value}
       className={kind===value?'active':''} onClick={()=>setKind(value)}>{kindText[value]}</button>)}</nav>
     <div className="admin-grid">
       <div className="admin-card">
-        {kind==='service'
+        {kind!=='agent'
           ? <>
-              <h3>服务 <span>{services.length}</span></h3>
+              <h3>{kind==='deployment'?'托管部署':'服务'} <span>{kind==='deployment'?deployments.length:services.length}</span></h3>
               <div className="matrix-scroll">
                 <table className="matrix-table">
                   <thead>
@@ -177,11 +195,11 @@ export default function ServiceGroupPage({identity,notice}){
                     </tr>
                   </thead>
                   <tbody>
-                    {services.map(service=><ServiceGroupRow key={service.id} service={service}
+                    {(kind==='deployment'?deployments:services).map(service=><ServiceGroupRow key={service.id} service={service}
                       columns={serviceColumns} saving={savingId===service.id}
-                      subtitle={`${showDomains?domainName(service.domain_id)+' · ':''}${service.transport} · ${service.status}`}
-                      onRequestSave={(target,diff)=>setPending({service:target,...diff})}/>)}
-                    {!services.length&&<tr><td colSpan={Math.max(2,serviceColumns.length+1)} className="muted">暂无已注册服务</td></tr>}
+                      subtitle={`${showDomains&&kind!=='deployment'?domainName(service.domain_id)+' · ':''}${service.transport} · ${service.status}`}
+                      onRequestSave={(target,diff)=>setPending({service:target,kind,...diff})}/>)}
+                    {!((kind==='deployment')?deployments:services).length&&<tr><td colSpan={Math.max(2,serviceColumns.length+1)} className="muted">{kind==='deployment'?'暂无托管部署':'暂无已注册服务'}</td></tr>}
                   </tbody>
                 </table>
               </div>
@@ -212,7 +230,7 @@ export default function ServiceGroupPage({identity,notice}){
             </>}
       </div>
       <div className="admin-card admin-actions">
-        <h3>{kindText[kind]} <span>{visibleGroups.length}</span></h3>
+        <h3>{kindText[groupKind]} <span>{visibleGroups.length}</span></h3>
         <ul className="admin-member-list">
           {visibleGroups.map(group=><li key={group.id}>
             <span><strong>{group.name}</strong>
@@ -222,8 +240,8 @@ export default function ServiceGroupPage({identity,notice}){
           </li>)}
           {!visibleGroups.length&&<li className="muted">暂无分组</li>}
         </ul>
-        <h3>新建{kindText[kind]}</h3>
-        <label>名称<input value={name} onChange={event=>setName(event.target.value)} placeholder={`${kindText[kind]}名称`}/></label>
+        <h3>新建{kindText[groupKind]}</h3>
+        <label>名称<input value={name} onChange={event=>setName(event.target.value)} placeholder={`${kindText[groupKind]}名称`}/></label>
         {showDomains&&<>
           <label>归属域<select value={cross?'':(groupDomain||domains[0]?.id||'')} disabled={cross}
             onChange={event=>setGroupDomain(event.target.value)}>
@@ -250,7 +268,7 @@ export default function ServiceGroupPage({identity,notice}){
       body={<p>从「{pendingAgent.agent.group_id?groups.find(g=>g.id===pendingAgent.agent.group_id)?.name||'未知组':'未分组'}」
         改为「{pendingAgent.value?groups.find(g=>g.id===pendingAgent.value)?.name||'未知组':'未分组'}」。</p>}
       confirmLabel="确认调整" onCancel={()=>setPendingAgent(null)} onConfirm={saveAgentGroup}/>}
-    {pendingDelete&&<ConfirmDialog title={`删除${kindText[kind]}「${pendingDelete.name}」`}
+    {pendingDelete&&<ConfirmDialog title={`删除${kindText[groupKind]}「${pendingDelete.name}」`}
       body={<p>组内资源会回到未分组；靠该组获得的角色权限将立即失效。此操作不可撤销。</p>}
       confirmLabel="删除" danger onCancel={()=>setPendingDelete(null)} onConfirm={removeGroup}/>}
   </section>;
