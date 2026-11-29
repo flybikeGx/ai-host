@@ -138,7 +138,7 @@ function AdminServicesPage({token,onError,onOpenNav,identity}){
       </article>)}</section>
       {!data.services.length&&<section className="svc-empty"><Server size={22}/><h3>还没有共享服务部署</h3><p>Admin 可以通过管理工具准备并应用安装计划；MCP-only repo 需要 Installation.md 的 v3 清单。</p></section>}
       {identity?.unifiedServices&&<section className="svc-registry-section">
-        <ServiceCatalogView token={token} compact defaultType="all" excludeSources={['deployment']}
+        <ServiceCatalogView token={token} identity={identity} compact defaultType="all" excludeSources={['deployment']}
           description="注册服务与知识库服务的只读视图；权限由角色组/直授过滤，托管部署见上方部署卡片。"/>
       </section>}
       <footer className="svc-footer"><span><ClipboardList size={13}/>外部服务只做登记、探测与路由停用，不由平台启动或重启。</span><span>采样 {stamp(data.sampled_at)}</span></footer>
@@ -149,20 +149,20 @@ function AdminServicesPage({token,onError,onOpenNav,identity}){
 }
 
 
-function ReadOnlyServices({token,onOpenNav}){
+function ReadOnlyServices({token,identity,onOpenNav}){
   return <main className="main-panel svc-panel-wrap">
     <header className="topbar">
       <button className="icon-button mobile-only" aria-label="打开侧栏" onClick={onOpenNav}><Menu size={20}/></button>
       <div className="conversation-heading"><div className="breadcrumb">运行中心<ChevronRight size={12}/><span>共享服务</span></div><div className="title-row"><h1>共享服务</h1></div></div>
     </header>
     <div className="svc-scroll">
-      <ServiceCatalogView token={token} defaultType="all"
+      <ServiceCatalogView token={token} identity={identity} defaultType="all"
         description="只读视图：只显示当前账号有权访问的知识库与 MCP 服务；部署、发布和绑定操作仅管理员可见。"/>
     </div>
   </main>;
 }
 
 export default function ServicesPage(props){
-  if(!props.identity?.canManage)return <ReadOnlyServices token={props.token} onOpenNav={props.onOpenNav}/>;
+  if(!props.identity?.canManage)return <ReadOnlyServices token={props.token} identity={props.identity} onOpenNav={props.onOpenNav}/>;
   return <AdminServicesPage {...props}/>;
 }

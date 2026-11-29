@@ -1,5 +1,5 @@
 import React,{useCallback,useEffect,useMemo,useState} from 'react';
-import {BookOpen,LoaderCircle,RefreshCw,Search,Server,Wrench} from 'lucide-react';
+import {BookOpen,CheckCircle2,CircleAlert,LoaderCircle,RefreshCw,Search,Server,Wrench,X} from 'lucide-react';
 import {api} from './api.js';
 import './service-catalog.css';
 
@@ -15,8 +15,9 @@ function statusClass(status){
     status==='down'||status==='unhealthy'?'bad':status==='disabled'?'muted':'';
 }
 
-function ServiceCard({item}){
+function ServiceCard({item,checkState,checking,canCall,onCheck,onCall}){
   const tools=item.tools||[];
+  const result=checkState||null;
   return <article className="sc-card">
     <header className="sc-card-head">
       <div className="sc-card-title">
@@ -37,8 +38,21 @@ function ServiceCard({item}){
     </div>}
     <footer className="sc-card-footer">
       <span className="sc-why">{whyText[item.visibility_reason]||item.visibility_reason}</span>
-      {item.href?<a className="sc-open" href={item.href}>打开<ChevronRightIcon/></a>:<span className="sc-readonly">只读</span>}
+      <div className="sc-actions">
+        {item.source==='registry'&&<button className="sc-action" disabled={checking} onClick={()=>onCheck(item)}>
+          {checking?<LoaderCircle size={12} className="spin"/>:null}{checking?'检查中':'健康检查'}
+        </button>}
+        {item.source==='registry'&&canCall&&tools.length>0&&<button className="sc-action primary" onClick={()=>onCall(item)}>试调用</button>}
+        {item.href&&<a className="sc-open" href={item.href}>打开<ChevronRightIcon/></a>}
+        {!item.href&&item.source!=='registry'&&<span className="sc-readonly">只读</span>}
+      </div>
     </footer>
+    {result&&<div className={classes('sc-check',result.healthy?'ok':'bad')} role="status">
+      {result.healthy?<CheckCircle2 size={12}/>:<CircleAlert size={12}/>}
+      <span>{result.healthy?'健康':'异常'}{typeof result.latency_ms==='number'?` · ${Math.round(result.latency_ms)}ms`:''}</span>
+      {result.error&&<code>{result.error}</code>}
+      {Array.isArray(result.tools)&&result.tools.length>0&&<em>{result.tools.length} 个工具</em>}
+    </div>}
   </article>;
 }
 
@@ -46,13 +60,42 @@ function ChevronRightIcon(){
   return <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true"><path d="m9 18 6-6-6-6"/></svg>;
 }
 
-export default function ServiceCatalogView({token,defaultType='all',compact=false,description='',excludeSources=[]}){
+function CallDialog({dialog,onClose,onChange,onSubmit}){
+  const {item,tool,args,result,error,busy}=dialog;
+  return <div className="sc-modal-overlay" role="presentation" onClick={event=>{if(event.target===event.currentTarget)onClose()}}>
+    <section className="sc-modal" role="dialog" aria-modal="true" aria-label={`试调用 ${item.title}`}>
+      <header className="sc-modal-head">
+        <div><span className="sc-eyebrow">TOOL CALL</span><h3>试调用 · {item.title}</h3><p>通过中央网关调用；权限、分组与审计仍由服务端判定。</p></div>
+        <button className="sc-modal-close" aria-label="关闭试调用" onClick={onClose}><X size={16}/></button>
+      </header>
+      <label className="sc-field">工具
+        <select value={tool} onChange={event=>onChange({tool:event.target.value})} aria-label="试调用工具">
+          {(item.tools||[]).map(name=><option key={name} value={name}>{name}</option>)}
+        </select>
+      </label>
+      <label className="sc-field">参数 JSON
+        <textarea value={args} onChange={event=>onChange({args:event.target.value})} rows={5} spellCheck={false} aria-label="试调用参数"/>
+      </label>
+      {error&&<div className="sc-error" role="alert">{error}</div>}
+      {result&&<pre className="sc-result" aria-label="试调用结果">{JSON.stringify(result,null,2)}</pre>}
+      <footer className="sc-modal-actions">
+        <button className="sc-action" onClick={onClose}>关闭</button>
+        <button className="sc-action primary" disabled={busy} onClick={onSubmit}>{busy?<LoaderCircle size={13} className="spin"/>:'调用'}</button>
+      </footer>
+    </section>
+  </div>;
+}
+
+export default function ServiceCatalogView({token,identity,defaultType='all',compact=false,description='',excludeSources=[]}){
   const [data,setData]=useState(null);
   const [error,setError]=useState('');
   const [busy,setBusy]=useState(false);
   const [type,setType]=useState(defaultType);
   const [query,setQuery]=useState('');
   const [group,setGroup]=useState('');
+  const [checking,setChecking]=useState('');
+  const [checks,setChecks]=useState({});
+  const [dialog,setDialog]=useState(null);
 
   const excluded=excludeSources.join(',');
   const load=useCallback(async()=>{
@@ -82,6 +125,33 @@ export default function ServiceCatalogView({token,defaultType='all',compact=fals
     return [item.title,item.description,...(item.tools||[]),...(item.group_names||[])]
       .filter(Boolean).some(value=>String(value).toLowerCase().includes(keyword));
   }),[services,type,group,query]);
+
+  const canCall=!!identity&&(!!identity.platformAdmin||!!identity.can?.('tool.execute'));
+  const check=async item=>{
+    setChecking(item.id);
+    try{
+      const result=await api(`v1/registry/services/${item.id}/check`,{token,method:'POST',body:{}});
+      setChecks(current=>({...current,[item.id]:result}));
+    }catch(e){
+      setChecks(current=>({...current,[item.id]:{healthy:false,error:e.message||'健康检查失败'}}));
+    }finally{setChecking('');}
+  };
+  const openCall=item=>setDialog({item,tool:(item.tools||[])[0]||'',args:'{}',result:null,error:'',busy:false});
+  const submitCall=async()=>{
+    let argumentsValue;
+    try{argumentsValue=JSON.parse(dialog.args||'{}');}catch{setDialog(current=>({...current,error:'参数必须是合法 JSON'}));return;}
+    if(!argumentsValue||Array.isArray(argumentsValue)||typeof argumentsValue!=='object'){
+      setDialog(current=>({...current,error:'参数必须是 JSON 对象'}));return;
+    }
+    setDialog(current=>({...current,busy:true,error:'',result:null}));
+    try{
+      const result=await api('v1/gateway/call',{token,method:'POST',body:{
+        service_id:dialog.item.id,tool:dialog.tool,arguments:argumentsValue}});
+      setDialog(current=>({...current,busy:false,result}));
+    }catch(e){
+      setDialog(current=>({...current,busy:false,error:e.message||'调用失败'}));
+    }
+  };
 
   if(data&&data.enabled===false)return null;
   if(!data)return <div className="sc-loading"><LoaderCircle size={20} className="spin"/>{error||'正在读取服务…'}</div>;
@@ -114,7 +184,11 @@ export default function ServiceCatalogView({token,defaultType='all',compact=fals
       </select>}
     </div>
     {error&&<div className="sc-error" role="alert">{error}</div>}
-    {filtered.length?<div className="sc-grid">{filtered.map(item=><ServiceCard key={item.type+':'+item.id} item={item}/>)}</div>:
+    {filtered.length?<div className="sc-grid">{filtered.map(item=><ServiceCard key={item.type+':'+item.id} item={item}
+      checkState={checks[item.id]} checking={checking===item.id} canCall={canCall}
+      onCheck={check} onCall={openCall}/>)}</div>:
       <div className="sc-empty"><Server size={24}/><h3>当前筛选下没有可见服务</h3><p>换一个类型/分组，或联系管理员授予服务组权限。</p></div>}
+    {dialog&&<CallDialog dialog={dialog} onClose={()=>setDialog(null)}
+      onChange={patch=>setDialog(current=>({...current,...patch}))} onSubmit={submitCall}/>}
   </section>;
 }
