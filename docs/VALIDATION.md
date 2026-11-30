@@ -408,3 +408,8 @@ API `/api/info/*` 与平铺页面 `/info`、manifest 驱动的安装/启停与�
 - 已知边界：本分支的 `scripts/ci.py` real-e2e 验证信息台能力；`gitee/main` 上的多用户聊天 real-e2e
   需在合并该分支时恢复。信息台 `installation.default: available`，需显式
   `agent-base mcp install info-board`。
+
+## 2026-11-30 工作台反馈
+
+- 在 Gitee 主线基线上验证了普通账号提交、同源写入、输入校验、SQLite 写入和重试去重。
+- Playwright 验证了手机侧栏入口。首次写入后模拟响应失败，浏览器保留正文并复用提交 ID，重试后显示成功。该用例也覆盖浏览器缺少 `crypto.randomUUID` 时的提交。

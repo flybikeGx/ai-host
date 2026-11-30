@@ -29,6 +29,10 @@ Enter 发送，Shift+Enter 换行。工具卡片可展开真实参数与结果�
 
 网页普通对话不自动执行 entrypoint 或独立 completion 检查；成功标记 `conversation_only`。要交付可验证的后台结果，请让 Admin 提交 Run，见 [运行契约](RepoContract.md)。
 
+## 提交反馈
+
+点击左下角的「一键反馈」，填写问题或建议后提交。反馈保存在服务端 `runs.sqlite` 的 `feedback` 表中。
+
 ## 常见问题
 
 - **刷新后还在运行？** 正常，浏览器只订阅事件；需要停止请点停止按钮。

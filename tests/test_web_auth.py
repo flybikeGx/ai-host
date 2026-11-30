@@ -1,5 +1,6 @@
 """Browser account login, server-side logout and workspace privilege boundary."""
 import time
+from uuid import uuid4
 
 import pytest
 from fastapi.testclient import TestClient
@@ -20,6 +21,27 @@ def signed_app(config, monkeypatch):
 
 def login(client, username="admin", password="fixture-browser-password"):
     return client.post("/api/auth/login", json={"username": username, "password": password})
+
+
+def test_feedback_uses_page_identity_and_persists_retries_once(signed_app):
+    client, app = signed_app
+    body = {"id": str(uuid4()), "text": "  建议增加消息搜索。  "}
+    assert client.post("/api/feedback", json=body).status_code == 401
+    app.state.governance.create_user("member", password="fixture-member-password")
+    assert login(client, "member", "fixture-member-password").status_code == 200
+    assert not client.get("/api/auth/session").json()["can_manage_workspace"]
+    assert client.post("/api/feedback", json={**body, "text": "  "}).status_code == 422
+    assert client.post("/api/feedback", json={**body, "text": "字" * 2001}).status_code == 422
+    assert client.post("/api/feedback", json=body, headers={"Origin": "https://other.invalid"}).status_code == 403
+    assert client.post("/api/feedback", json=body).status_code == 201
+    assert client.post("/api/feedback", json=body).json() == {"id": body["id"]}
+    assert client.post("/api/feedback", json={**body, "text": "另一条建议"}).status_code == 409
+
+    with app.state.scheduler.store.connection() as conn:
+        rows = conn.execute("SELECT id, text, created FROM feedback").fetchall()
+    assert len(rows) == 1
+    assert (rows[0]["id"], rows[0]["text"]) == (body["id"], body["text"].strip())
+    assert rows[0]["created"] > 0
 
 
 def test_browser_login_restore_and_legacy_api(signed_app):

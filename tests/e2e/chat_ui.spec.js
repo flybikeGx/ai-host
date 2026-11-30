@@ -20,8 +20,8 @@ test('C6 AIHO-19 developer can open chat UI',async({page})=>{
   await expect(page.getByRole('heading',{name:'选择一个 Agent，开始新对话'})).toBeVisible({timeout:3000});
   await expect(page.getByRole('button',{name:/与 Default Agent 新建对话/})).toBeVisible({timeout:3000});
   await page.getByRole('button',{name:/与 Default Agent 新建对话/}).click();
-  await expect(page.locator('textarea')).toBeVisible({timeout:3000});
   const composer=page.getByRole('textbox',{name:'消息',exact:true});
+  await expect(composer).toBeVisible({timeout:3000});
   await expect(composer).toHaveJSProperty('readOnly',false);
   await expect(page.getByRole('button',{name:'发送消息',exact:true})).toBeVisible();
   await expect(page.getByRole('button',{name:'停止回复',exact:true})).toHaveCount(0);

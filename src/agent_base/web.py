@@ -68,6 +68,12 @@ class ChatUpdate(BaseModel):
     archived: bool | None = None
 
 
+class FeedbackInput(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+    id: str = Field(min_length=1, max_length=128, pattern=r"^[a-zA-Z0-9-]+$")
+    text: str = Field(min_length=1, max_length=2000)
+
+
 class ScheduleInput(BaseModel):
     model_config = ConfigDict(extra="forbid")
     agent_id: str
@@ -238,6 +244,14 @@ def create_app(config, *, background=True):
     @app.get("/api/dashboard", dependencies=api)
     def dashboard_snapshot():
         return dashboard.snapshot()
+
+    @app.post("/api/feedback", status_code=201)
+    def submit_feedback(body: FeedbackInput, identity: Identity = Depends(get_page_identity)):
+        if identity.user_type == "service":
+            raise ChatForbidden("服务账号不能提交网页反馈", code="service_account_forbidden")
+        if not scheduler.store.save_feedback(body.id, body.text):
+            raise HTTPException(409, "提交编号已用于其他反馈")
+        return {"id": body.id}
 
     @app.get("/api/conversations")
     def chat_list(archived: bool = False, domain_id: str | None = None, scope: str = "own",

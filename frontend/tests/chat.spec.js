@@ -1,6 +1,40 @@
 import {test,expect} from '@playwright/test';
 import {newClientKey} from '../../first_party/_shared/frontend/api.js';
 
+test('sidebar feedback submits from the mobile menu and retries the same entry', async ({page}) => {
+  await page.setViewportSize({width: 390, height: 720});
+  await page.addInitScript(() => Object.defineProperty(Crypto.prototype, 'randomUUID', {value: undefined}));
+  await page.goto('/chat');
+  await page.getByRole('button', {name: '打开侧栏'}).click();
+  const entry = page.getByRole('button', {name: '一键反馈'});
+  await entry.click();
+  const dialog = page.getByRole('dialog', {name: '一键反馈'});
+  const content = dialog.getByRole('textbox', {name: '反馈内容'});
+  const submit = dialog.getByRole('button', {name: '提交反馈'});
+  await expect(content).toBeFocused();
+  await expect(submit).toBeDisabled();
+
+  const ids = [];
+  await page.route('**/api/feedback', async route => {
+    ids.push(route.request().postDataJSON().id);
+    const response = await route.fetch();
+    expect(response.status()).toBe(201);
+    await route.fulfill(ids.length === 1 ? {status: 503} : {response});
+  });
+  await content.fill('希望增加消息搜索。');
+  await submit.click();
+  await expect(dialog.getByRole('alert')).toHaveText('提交失败，请重试。');
+  await expect(content).toHaveValue('希望增加消息搜索。');
+  await submit.click();
+  await expect(dialog.getByRole('status')).toHaveText('已收到你的反馈。');
+  expect(ids).toEqual([ids[0], ids[0]]);
+  await dialog.getByRole('button', {name: '完成'}).click();
+  await expect(dialog).toBeHidden();
+  await expect(entry).toBeFocused();
+  await entry.click();
+  await expect(content).toHaveValue('');
+});
+
 test('client keys detect crypto capabilities and remain unique without crypto',()=>{
   expect(newClientKey({randomUUID:()=> '5e4f13a2-5f4b-4f0b-b94f-c9ce23de3a53'})).toBe('5e4f13a2-5f4b-4f0b-b94f-c9ce23de3a53');
   const random={getRandomValues(bytes){for(let index=0;index<bytes.length;index+=1)bytes[index]=index;return bytes;}};

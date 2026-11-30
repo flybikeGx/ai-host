@@ -34,6 +34,9 @@ class Store:
                 CREATE TABLE IF NOT EXISTS chat_sessions (
                     name TEXT PRIMARY KEY, native_id TEXT
                 );
+                CREATE TABLE IF NOT EXISTS feedback (
+                    id TEXT PRIMARY KEY, text TEXT NOT NULL, created REAL NOT NULL
+                );
                 CREATE TABLE IF NOT EXISTS works (
                     id TEXT PRIMARY KEY, created REAL NOT NULL, definition TEXT NOT NULL,
                     next_due REAL, enabled INTEGER NOT NULL DEFAULT 1
@@ -176,3 +179,12 @@ class Store:
     def save_chat_id(self, name: str, native_id: str):
         with self.connection() as conn:
             conn.execute("INSERT INTO chat_sessions VALUES(?,?) ON CONFLICT(name) DO UPDATE SET native_id=excluded.native_id", (name, native_id))
+
+    def save_feedback(self, feedback_id: str, text: str) -> bool:
+        with self.connection() as conn:
+            conn.execute(
+                "INSERT INTO feedback(id,text,created) VALUES(?,?,?) ON CONFLICT(id) DO NOTHING",
+                (feedback_id, text, time.time()),
+            )
+            saved = conn.execute("SELECT text FROM feedback WHERE id=?", (feedback_id,)).fetchone()
+        return saved["text"] == text
