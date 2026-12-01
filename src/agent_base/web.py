@@ -95,7 +95,7 @@ def create_app(config, *, background=True):
     from .conversations import (Conversations, ConversationBusy, ChatError, ChatForbidden,
                                 ChatInvalid, ChatQuota, StreamLimiter)
     conversations = Conversations(config)
-    from .identity import Identity, get_page_identity, page_permission
+    from .identity import Identity, get_page_identity, page_platform_admin
     from .schedules import Schedules
     schedules = Schedules(scheduler)
     from .dashboard import Dashboard
@@ -234,7 +234,7 @@ def create_app(config, *, background=True):
             raise ChatForbidden("缺少权限：agent.read", code="permission_denied")
         return conversations.targets(identity, default_domain_id=default_domain_id())
 
-    @app.get("/api/dashboard", dependencies=[Depends(page_permission("resource.read"))])
+    @app.get("/api/dashboard", dependencies=[Depends(page_platform_admin)])
     def dashboard_snapshot():
         return dashboard.snapshot()
 
@@ -417,11 +417,11 @@ def create_app(config, *, background=True):
                 app.state.chat_streams.release(stream_key)
         return StreamingResponse(stream(), media_type="text/event-stream", headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
 
-    @app.get("/api/repos", dependencies=[Depends(page_permission("resource.write"))])
+    @app.get("/api/repos", dependencies=[Depends(page_platform_admin)])
     def repos():
         return repositories.list()
 
-    @app.post("/api/repos/install", dependencies=[Depends(page_permission("resource.write"))], status_code=201)
+    @app.post("/api/repos/install", dependencies=[Depends(page_platform_admin)], status_code=201)
     def install_repo(body: RepoInput, request: Request):
         from .chat_migration import default_domain
         # Keep existing repos authorization; resolve page identity only when
@@ -439,15 +439,15 @@ def create_app(config, *, background=True):
                 domain_id = domain[0] if domain else None
         return repositories.install(body.origin, body.ref, domain_id=domain_id)
 
-    @app.post("/api/repos/{installation_id}/start", dependencies=[Depends(page_permission("resource.write"))])
+    @app.post("/api/repos/{installation_id}/start", dependencies=[Depends(page_platform_admin)])
     def start_repo(installation_id: str):
         return repositories.start(installation_id)
 
-    @app.post("/api/repos/{installation_id}/stop", dependencies=[Depends(page_permission("resource.write"))])
+    @app.post("/api/repos/{installation_id}/stop", dependencies=[Depends(page_platform_admin)])
     def stop_repo(installation_id: str):
         return repositories.stop(installation_id)
 
-    @app.get("/api/repos/{installation_id}", dependencies=[Depends(page_permission("resource.write"))])
+    @app.get("/api/repos/{installation_id}", dependencies=[Depends(page_platform_admin)])
     def repo(installation_id: str):
         item = repositories.get(installation_id)
         return {**item, "health": repositories.health(item)}
@@ -460,71 +460,71 @@ def create_app(config, *, background=True):
     def index():
         return HTML
 
-    @app.get("/api/works", dependencies=[Depends(page_permission("task.read"))])
+    @app.get("/api/works", dependencies=[Depends(page_platform_admin)])
     def works():
         return scheduler.works()
 
-    @app.post("/api/works", dependencies=[Depends(page_permission("task.write"))], status_code=201)
+    @app.post("/api/works", dependencies=[Depends(page_platform_admin)], status_code=201)
     def register(body: WorkInput):
         return scheduler.register(**body.model_dump())
 
-    @app.post("/api/works/{name}/trigger", dependencies=[Depends(page_permission("task.run"))], status_code=202)
+    @app.post("/api/works/{name}/trigger", dependencies=[Depends(page_platform_admin)], status_code=202)
     def trigger(name: str, body: Activation, idempotency_key: str | None = Header(default=None)):
         return scheduler.trigger(name, source="web", key=idempotency_key, payload=body.payload)
 
-    @app.post("/api/works/{name}/pause", dependencies=[Depends(page_permission("task.write"))])
+    @app.post("/api/works/{name}/pause", dependencies=[Depends(page_platform_admin)])
     def pause(name: str):
         return scheduler.enable(name, False)
 
-    @app.post("/api/works/{name}/resume", dependencies=[Depends(page_permission("task.write"))])
+    @app.post("/api/works/{name}/resume", dependencies=[Depends(page_platform_admin)])
     def resume(name: str):
         return scheduler.enable(name, True)
 
-    @app.get("/api/schedules/catalog", dependencies=[Depends(page_permission("task.read"))])
+    @app.get("/api/schedules/catalog", dependencies=[Depends(page_platform_admin)])
     def schedule_catalog():
         return schedules.catalog()
 
-    @app.get("/api/schedules", dependencies=[Depends(page_permission("task.read"))])
+    @app.get("/api/schedules", dependencies=[Depends(page_platform_admin)])
     def schedule_list():
         return schedules.list()
 
-    @app.post("/api/schedules/preview", dependencies=[Depends(page_permission("task.write"))])
+    @app.post("/api/schedules/preview", dependencies=[Depends(page_platform_admin)])
     def schedule_preview(body: ScheduleInput):
         return schedules.preview(body.model_dump())
 
-    @app.post("/api/schedules", dependencies=[Depends(page_permission("task.write"))], status_code=201)
+    @app.post("/api/schedules", dependencies=[Depends(page_platform_admin)], status_code=201)
     def schedule_create(body: ScheduleInput):
         return schedules.create(body.model_dump())
 
-    @app.post("/api/schedules/{name}/pause", dependencies=[Depends(page_permission("task.write"))])
+    @app.post("/api/schedules/{name}/pause", dependencies=[Depends(page_platform_admin)])
     def schedule_pause(name: str):
         return schedules.enable(name, False)
 
-    @app.post("/api/schedules/{name}/resume", dependencies=[Depends(page_permission("task.write"))])
+    @app.post("/api/schedules/{name}/resume", dependencies=[Depends(page_platform_admin)])
     def schedule_resume(name: str):
         return schedules.enable(name, True)
 
-    @app.get("/api/schedules/{name}/runs", dependencies=[Depends(page_permission("task.read"))])
+    @app.get("/api/schedules/{name}/runs", dependencies=[Depends(page_platform_admin)])
     def schedule_runs(name: str):
         return schedules.runs(name)
 
-    @app.get("/api/works/{name}/triggers", dependencies=[Depends(page_permission("task.read"))])
+    @app.get("/api/works/{name}/triggers", dependencies=[Depends(page_platform_admin)])
     def triggers(name: str):
         return scheduler.triggers(name)
 
-    @app.get("/api/runs", dependencies=[Depends(page_permission("task.read"))])
+    @app.get("/api/runs", dependencies=[Depends(page_platform_admin)])
     def runs():
         return [public(job) for job in scheduler.service.list(100)]
 
-    @app.get("/api/runs/{run_id}", dependencies=[Depends(page_permission("task.read"))])
+    @app.get("/api/runs/{run_id}", dependencies=[Depends(page_platform_admin)])
     def run(run_id: str):
         return public(scheduler.service.get(run_id))
 
-    @app.get("/api/runs/{run_id}/events", dependencies=[Depends(page_permission("task.read"))])
+    @app.get("/api/runs/{run_id}/events", dependencies=[Depends(page_platform_admin)])
     def events(run_id: str, after: int = 0):
         return scheduler.store.events(run_id, after)
 
-    @app.get("/api/runs/{run_id}/report", dependencies=[Depends(page_permission("task.read"))])
+    @app.get("/api/runs/{run_id}/report", dependencies=[Depends(page_platform_admin)])
     def report(run_id: str):
         job = scheduler.service.get(run_id)
         from .reports import write_run_report
@@ -533,7 +533,7 @@ def create_app(config, *, background=True):
             raise HTTPException(409, "只有已结束的仓库任务有执行报告；对话和仅安装不生成报告")
         return json.loads(path.read_text(encoding="utf-8"))
 
-    @app.post("/api/runs/{run_id}/cancel", dependencies=[Depends(page_permission("agent.cancel"))])
+    @app.post("/api/runs/{run_id}/cancel", dependencies=[Depends(page_platform_admin)])
     def cancel(run_id: str):
         return public(scheduler.service.cancel(run_id))
 

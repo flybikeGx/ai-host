@@ -867,6 +867,9 @@ def register(app: FastAPI, config):
         if body.transport == "embedded" and not platform_like(identity):
             raise IdentityError(403, "admin_grant_forbidden",
                                 "只有平台管理员可以注册嵌入式（本机命令）服务")
+        if body.credential_ref and not platform_like(identity):
+            raise IdentityError(403, "admin_grant_forbidden",
+                                "只有平台管理员可以为服务绑定凭据")
         if body.credential_ref and body.credential_ref not in getattr(config, "service_credentials", frozenset()):
             raise HTTPException(400, "凭据引用不在 services.credential_env 白名单")
         require_domain_scope(identity, body.domain_id)
@@ -892,6 +895,10 @@ def register(app: FastAPI, config):
         allowed = {"name", "transport", "endpoint", "credential_ref", "group_id", "group_ids",
                    "status", "description"}
         fields = {k: body[k] for k in allowed if k in body}
+        sensitive = {"endpoint", "credential_ref", "transport"} & set(fields)
+        if sensitive and not platform_like(identity):
+            raise IdentityError(403, "admin_grant_forbidden",
+                                "只有平台管理员可以修改服务 endpoint/凭据/传输方式")
         if fields.get("transport") == "embedded" and not platform_like(identity):
             raise IdentityError(403, "admin_grant_forbidden",
                                 "只有平台管理员可以注册嵌入式（本机命令）服务")

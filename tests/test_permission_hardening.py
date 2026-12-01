@@ -274,8 +274,41 @@ def test_service_registration_rejects_arbitrary_env_and_embedded(config, monkeyp
         denied = client.post("/api/v1/registry/services", headers=h, json={
             "domain_id": d1["id"], "name": "evil", "transport": "remote",
             "endpoint": "https://example.invalid/mcp", "credential_ref": "DEEPSEEK_API_KEY"})
-        assert denied.status_code == 400
+        assert denied.status_code == 403
         embedded = client.post("/api/v1/registry/services", headers=h, json={
             "domain_id": d1["id"], "name": "local", "transport": "embedded",
             "endpoint": {"command": "/bin/sh", "args": ["-c", "id"]}})
         assert embedded.status_code == 403
+
+
+def test_service_endpoint_changes_are_platform_only(config, monkeypatch):
+    app = _app(config, monkeypatch)
+    gov = app.state.governance
+    d1 = _domain(gov)
+    _domain_admin(config, gov, d1)
+    service = app.state.registry.register(d1["id"], "locked", endpoint="https://example.invalid/a")
+    with TestClient(app) as client:
+        h = _login(client, "da", domain=d1["id"])
+        denied = client.patch(f"/api/v1/registry/services/{service['id']}", headers=h,
+                              json={"endpoint": "https://example.invalid/b"})
+        assert denied.status_code == 403
+        admin = _login(client, "admin", password="fixture-admin-pw")
+        allowed = client.patch(f"/api/v1/registry/services/{service['id']}", headers=admin,
+                               json={"endpoint": "https://example.invalid/c"})
+        assert allowed.status_code == 200
+
+
+def test_legacy_management_api_stays_platform_admin(config, monkeypatch):
+    app = _app(config, monkeypatch)
+    gov = app.state.governance
+    d1 = _domain(gov)
+    user = gov.create_user("dev", password="pw", home_domain_id=d1["id"])
+    gov.add_membership(user["id"], d1["id"])
+    gov.grant_role(user["id"], gov.store.get_role_by_name("developer")["id"], domain_id=d1["id"])
+    with TestClient(app) as client:
+        h = _login(client, "dev", domain=d1["id"])
+        for path in ("/api/dashboard", "/api/works", "/api/schedules", "/api/runs"):
+            assert client.get(path, headers=h).status_code == 403, path
+        assert client.post("/api/works", headers=h, json={"name": "x", "repo": "https://example.invalid/r"}).status_code == 403
+        assert client.post("/api/repos/install", headers=h, json={"origin": "https://example.invalid/r"}).status_code == 403
+        assert client.post("/api/schedules", headers=h, json={"agent_id": "x", "time": "09:00"}).status_code == 403

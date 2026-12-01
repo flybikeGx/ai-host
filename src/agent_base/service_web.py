@@ -12,7 +12,7 @@ from fastapi import Body, Depends
 
 from .config import Config
 from .service_catalog import ServiceCatalog
-from .identity import page_permission
+from .identity import page_platform_admin
 
 
 def _guardian_state(config: Config) -> dict:
@@ -118,38 +118,38 @@ def register(app, config: Config):
                 "operations": stores.operations(deployment_id=deployment_id, limit=10),
                 "logs": logs, "metrics": _metrics(app, deployment_id)}
 
-    @app.get("/api/services", dependencies=[Depends(page_permission("service.manage"))])
+    @app.get("/api/services", dependencies=[Depends(page_platform_admin)])
     def list_services():
         return services_list()
 
-    @app.get("/api/services/agents", dependencies=[Depends(page_permission("service.manage"))])
+    @app.get("/api/services/agents", dependencies=[Depends(page_platform_admin)])
     def agents():
         return stores.agent_identities()
 
-    @app.get("/api/services/{deployment_id}", dependencies=[Depends(page_permission("service.manage"))])
+    @app.get("/api/services/{deployment_id}", dependencies=[Depends(page_platform_admin)])
     def detail(deployment_id: str):
         return service_detail(deployment_id)
 
-    @app.post("/api/services/{deployment_id}/publish", dependencies=[Depends(page_permission("service.manage"))])
+    @app.post("/api/services/{deployment_id}/publish", dependencies=[Depends(page_platform_admin)])
     def publish(deployment_id: str):
         catalog._deployment(deployment_id)
         return catalog.publish(deployment_id)
 
-    @app.post("/api/services/{deployment_id}/withdraw", dependencies=[Depends(page_permission("service.manage"))])
+    @app.post("/api/services/{deployment_id}/withdraw", dependencies=[Depends(page_platform_admin)])
     def withdraw(deployment_id: str, body: dict | None = Body(default=None)):
         return catalog.withdraw(deployment_id, reason=(body or {}).get("reason", "web-admin"))
 
-    @app.post("/api/services/{deployment_id}/start", dependencies=[Depends(page_permission("service.manage"))])
+    @app.post("/api/services/{deployment_id}/start", dependencies=[Depends(page_platform_admin)])
     def start(deployment_id: str):
         result = managed.start(deployment_id, reason="web-admin")
         return {"accepted": True, "deployment": result}
 
-    @app.post("/api/services/{deployment_id}/stop", dependencies=[Depends(page_permission("service.manage"))])
+    @app.post("/api/services/{deployment_id}/stop", dependencies=[Depends(page_platform_admin)])
     def stop(deployment_id: str, body: dict | None = Body(default=None)):
         result = managed.stop(deployment_id, reason=(body or {}).get("reason", "web-admin"))
         return {"accepted": True, "deployment": result}
 
-    @app.post("/api/services/{deployment_id}/restart", dependencies=[Depends(page_permission("service.manage"))])
+    @app.post("/api/services/{deployment_id}/restart", dependencies=[Depends(page_platform_admin)])
     def restart(deployment_id: str, body: dict | None = Body(default=None)):
         deployment = catalog._deployment(deployment_id)
         if deployment["maintenance"]:
@@ -157,12 +157,12 @@ def register(app, config: Config):
         result = managed.restart(deployment_id, reason=(body or {}).get("reason", "web-admin"))
         return {"accepted": True, "deployment": result}
 
-    @app.post("/api/services/{deployment_id}/probe", dependencies=[Depends(page_permission("service.manage"))])
+    @app.post("/api/services/{deployment_id}/probe", dependencies=[Depends(page_platform_admin)])
     def probe(deployment_id: str):
         from .service_supervisor import probe_deployment
         return probe_deployment(config, deployment_id)
 
-    @app.post("/api/services/{deployment_id}/maintenance", dependencies=[Depends(page_permission("service.manage"))])
+    @app.post("/api/services/{deployment_id}/maintenance", dependencies=[Depends(page_platform_admin)])
     def maintenance(deployment_id: str, body: dict = Body(...)):
         if "enabled" not in body:
             raise ValueError("需要 enabled")
@@ -170,7 +170,7 @@ def register(app, config: Config):
         stores.update_deployment(deployment_id, maintenance=1 if body["enabled"] else 0)
         return {"accepted": True, "maintenance": bool(body["enabled"])}
 
-    @app.post("/api/services/{deployment_id}/bind", dependencies=[Depends(page_permission("service.manage"))])
+    @app.post("/api/services/{deployment_id}/bind", dependencies=[Depends(page_platform_admin)])
     def bind(deployment_id: str, body: dict = Body(...)):
         agent_id = body.get("agent_id")
         if not agent_id and body.get("repo_source"):
@@ -187,10 +187,10 @@ def register(app, config: Config):
                             contract=body.get("contract"), scope=body.get("scope"),
                             expected_revision=body.get("expected_revision"))
 
-    @app.post("/api/services/bindings/{binding_id}/disable", dependencies=[Depends(page_permission("service.manage"))])
+    @app.post("/api/services/bindings/{binding_id}/disable", dependencies=[Depends(page_platform_admin)])
     def unbind(binding_id: str):
         return catalog.unbind(binding_id)
 
-    @app.get("/api/services/{deployment_id}/log", dependencies=[Depends(page_permission("service.manage"))])
+    @app.get("/api/services/{deployment_id}/log", dependencies=[Depends(page_platform_admin)])
     def log(deployment_id: str, name: str = "gateway.log", tail_bytes: int = 12000):
         return managed.read_log(deployment_id, name, tail_bytes=min(max(tail_bytes, 100), 65536))

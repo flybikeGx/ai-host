@@ -4,8 +4,10 @@
 治理控制面的服务目录，``transport=embedded|remote`` 双模，供中央网关路由与健康检查使用，
 数据落在控制面库 ``control.sqlite``（见 GOVERNANCE_DESIGN.md §7.3 / S-3）。
 
-凭据注入（S-10）：``credential_ref`` 只存环境变量名，值在调用时从进程环境解析，
-绝不落库明文；remote 注入 ``Authorization: Bearer``，embedded 注入子进程环境变量。
+凭据注入（S-10）：``credential_ref`` 是**单个服务**的环境变量绑定，只存变量名，
+值在调用时从进程环境解析，绝不落库明文；只有平台管理员可以注册/修改该绑定，
+且变量名必须出现在 ``[services].credential_env`` 白名单。remote 注入
+``Authorization: Bearer``，embedded 注入子进程环境变量。
 """
 from __future__ import annotations
 
