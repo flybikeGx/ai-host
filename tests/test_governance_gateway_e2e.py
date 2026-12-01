@@ -190,6 +190,8 @@ def test_gateway_relay_injects_trace_into_knowledge_envelope(config, monkeypatch
             svc = client.post("/api/v1/registry/services", headers=h,
                               json={"domain_id": domain_id, "name": "kb-relay", "transport": "remote",
                                     "endpoint": f"http://127.0.0.1:{port}/mcp"}).json()
+            assert client.put(f"/api/v1/registry/services/{svc['id']}/tools", headers=h,
+                              json={"tools": [{"name": "knowledge_catalog"}]}).status_code == 200
 
             resp = client.post(f"/api/v1/gateway/services/{svc['id']}/mcp", headers=h,
                                json={"jsonrpc": "2.0", "id": 1, "method": "tools/call",

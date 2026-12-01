@@ -12,9 +12,9 @@ import httpx
 import pytest
 from fastapi.testclient import TestClient
 
-from agent_base.browser_login import BrowserLoginManager
-from agent_base.mocks.oss import create_app
-from agent_base.oidc import pkce_challenge, pkce_verifier
+from agent_base.sso.browser_login import BrowserLoginManager
+from agent_base.sso.mock_oss import create_app
+from agent_base.sso.oidc import pkce_challenge, pkce_verifier
 
 CALLBACK = "http://127.0.0.1:8765/api/auth/oss/browser/callback"
 

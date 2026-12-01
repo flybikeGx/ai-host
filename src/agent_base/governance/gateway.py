@@ -113,6 +113,7 @@ class Gateway:
         tools = []
         if request.method == "POST" and body:
             body, tools = self._inspect_envelope(body, trace_id)
+            catalog = {tool["name"] for tool in self.registry.store.list_tools(service_id)}
             for tool in tools:
                 allowed = (access.can("tool.execute", service) if access is not None
                            else self.gov.authorize(user_id, "tool.execute",
@@ -121,6 +122,10 @@ class Gateway:
                     self._audit(service, user_id, trace_id, "gateway.relay",
                                 {"tool": tool, "decision": "deny"})
                     raise PermissionError("缺少权限：tool.execute")
+                if tool not in catalog:
+                    self._audit(service, user_id, trace_id, "gateway.relay",
+                                {"tool": tool, "decision": "deny", "reason": "tool_not_found"})
+                    raise ValueError(f"工具不在服务目录：{tool}")
         self._audit(service, user_id, trace_id, "gateway.relay",
                     {"method": request.method, "tools": tools, "decision": "allow"})
 

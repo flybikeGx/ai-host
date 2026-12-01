@@ -38,6 +38,13 @@ python3 scripts/bootstrap.py
 
 安装不会自动完成业务任务；网页普通对话不自动执行仓库入口。需要独立产物检查时，提交后台 Run。
 
+## 内外网同步边界
+
+企业 SSO / OIDC 登录（协议原语、浏览器登录、`[oss]` 配置解析、演示 Provider）全部集中在
+`src/agent_base/sso/`。内外网同步时**保持该目录不覆盖**，其余代码只依赖它导出的稳定接口；
+内网若使用不同 OIDC（例如 RS256/JWKS、不同门户地址），可整体替换该目录而不改主流程。
+详见 `src/agent_base/sso/README.md`。
+
 ## 常用文档
 
 - [文档导航](docs/README.md)：按目标查找指南。

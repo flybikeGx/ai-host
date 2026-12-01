@@ -22,7 +22,6 @@ import importlib
 import json
 import logging
 import mimetypes
-import os
 import secrets
 import time
 from pathlib import Path
@@ -32,7 +31,8 @@ from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
 from pydantic import BaseModel, ConfigDict, Field
 
-from .mcp_packages import McpPackage, PackageError, PackageRegistry, default_registry
+from .mcp_packages import (McpPackage, PackageError, PackageRegistry, default_registry,
+                            package_allows)
 from .mcp_runtime import PackageRuntime, SPECIALIZED_ADAPTERS
 
 CAPABILITY_TTL = 900
@@ -99,27 +99,12 @@ class CapabilityStore:
             self._tokens.pop(key, None)
 
 
-def _authenticated_actor(app: FastAPI, request: Request) -> str:
-    """Resolve the human actor for host pages (matches workspace auth semantics)."""
-    token = os.environ.get("AGENT_BASE_WEB_TOKEN")
-    if token and secrets.compare_digest(request.headers.get("authorization", ""), "Bearer " + token):
-        return "local-admin"
-    browser = getattr(app.state, "browser_auth", None)
-    if browser and (browser.required() or request.cookies.get("agent_base_session")):
-        claims = browser.identity(request)
-        if claims is None:
-            auth = request.headers.get("authorization", "")
-            if auth.startswith("Bearer "):
-                try:
-                    claims = app.state.governance.decode(auth[7:])
-                except (ValueError, TypeError):
-                    claims = None
-        if claims is None:
-            raise HTTPException(401, "请先登录后再访问 MCP 页面")
-        return str(claims["sub"])
-    if token:
-        raise HTTPException(401, "需要登录或 Bearer token")
-    return "local-admin"
+def _page_identity(app: FastAPI, request: Request):
+    """Resolve the real Identity (including status/disabled checks) for a package page."""
+    resolver = getattr(app.state, "identity_resolver", None)
+    if resolver is None:
+        raise HTTPException(503, "身份服务未初始化")
+    return resolver.resolve_page(request)
 
 
 def _static_host_html(package: McpPackage, capability: str) -> str:
@@ -210,7 +195,10 @@ def register(app: FastAPI, config, *, static: Path) -> PackageRegistry:
         package = _enabled_static_package(config, package_id)
         if package.route != f"/apps/{package_id}":
             raise HTTPException(404, "页面不存在")
-        actor = _authenticated_actor(app, request)
+        identity = _page_identity(app, request)
+        if not package_allows(identity, package):
+            raise HTTPException(403, "当前账号没有该 MCP 页面权限")
+        actor = identity.user_id or "local-admin"
         capability = capabilities.issue(
             package_id=package.id,
             actor=actor,
@@ -271,7 +259,20 @@ def register(app: FastAPI, config, *, static: Path) -> PackageRegistry:
     @app.post("/api/mcp/ui/{package_id}/tool")
     async def static_iframe_tool(package_id: str, body: CapabilityToolCall, request: Request):
         package = _enabled_static_package(config, package_id)
-        capabilities.verify(request.headers.get("x-mcp-capability", ""), package_id=package.id)
+        cap = capabilities.verify(request.headers.get("x-mcp-capability", ""), package_id=package.id)
+        actor = cap.get("actor")
+        if actor and actor != "local-admin":
+            try:
+                user = app.state.governance.store.get_user(actor)
+            except ValueError:
+                raise HTTPException(401, "能力票据对应账号已失效") from None
+            if user.get("status") != "active":
+                raise HTTPException(401, "账号不可用")
+            required = set(package.frontend.get("requires", []))
+            if required:
+                granted = set(app.state.governance.effective_permissions(actor, None))
+                if not required.issubset(granted):
+                    raise HTTPException(403, "账号已失去该 MCP 包权限")
         allowed_tools = set(package.manifest["permissions"].get("service_tools", []))
         if body.tool not in allowed_tools:
             raise HTTPException(403, f"工具不在包声明范围内：{body.tool}")
@@ -302,11 +303,17 @@ def _register_spa_page(app: FastAPI, config, package: McpPackage, static: Path) 
     route = package.frontend["route"]
 
     @app.get(route, response_class=HTMLResponse)
-    def page():
+    def page(request: Request):
         # Enforced on the server so hiding the sidebar is never the boundary.
         current = default_registry(config.data)
         found = current.packages.get(package.id)
         if found is None or not current.installation(found).enabled:
+            raise HTTPException(404, "页面不存在")
+        try:
+            identity = _page_identity(app, request)
+        except HTTPException:
+            identity = None  # let the SPA render the login page
+        if identity is not None and not package_allows(identity, package):
             raise HTTPException(404, "页面不存在")
         if not (static / "index.html").is_file():
             raise HTTPException(503, "请先在 frontend 目录执行 npm ci && npm run build")

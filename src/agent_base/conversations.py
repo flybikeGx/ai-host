@@ -129,12 +129,13 @@ class Conversations:
             if identity is not None:
                 if identity.user_type == "service":
                     continue
+                target_domain = self._target_domain(item, default_domain_id)
+                if target_domain != identity.current_domain:
+                    continue
                 if access is not None:
-                    resource = {**item, "domain_id": self._target_domain(item, default_domain_id)}
+                    resource = {**item, "domain_id": target_domain}
                     if not access.can("agent.read", resource):
                         continue
-                elif self._target_domain(item, default_domain_id) != identity.current_domain:
-                    continue
             manifest = item["manifest"]
             result.append({"id": item["id"], "name": manifest.get("package", {}).get("name", item["repo_id"]), "kind": "repo",
                 "description": manifest.get("task", {}).get("default", "已安装仓库 Agent"), "namespace": item["namespace"],
@@ -145,6 +146,38 @@ class Conversations:
     @staticmethod
     def _target_domain(item, default_domain_id):
         return item.get("domain_id") or default_domain_id
+
+    def _authorize_target(self, target, identity, *, permission="agent.run",
+                          default_domain_id=None):
+        """Revalidate the target on every run, not only when the chat was created.
+
+        The Admin Agent is platform-admin only. Repo Agents are checked against the
+        caller's resource permissions and current domain so revoking an Agent group
+        or moving a user between domains takes effect on the next message.
+        """
+        if identity is None or identity.platform_admin or identity.is_bootstrap:
+            return
+        if target == "admin":
+            raise ChatForbidden("只有平台管理员可以使用 Admin Agent",
+                                code="permission_denied")
+        try:
+            item = self.repositories.get(target)
+        except ValueError:
+            raise ChatNotFound("Agent 不存在", code="agent_not_found") from None
+        if item.get("status") != "ready" or not item.get("enabled"):
+            raise ChatInvalid("Agent 不存在或已停用，请先在管理页面启动资源",
+                              code="invalid_request")
+        target_domain = self._target_domain(item, default_domain_id)
+        if target_domain != identity.current_domain:
+            raise ChatForbidden("Agent 不属于当前域", code="domain_forbidden")
+        resource = {**item, "domain_id": target_domain}
+        if self.governance_store is not None:
+            allowed = ResourceAccess(self.governance_store, identity,
+                                     kind="agent").can(permission, resource)
+        else:
+            allowed = identity.can(permission)
+        if not allowed:
+            raise ChatForbidden(f"缺少权限：{permission}", code="permission_denied")
 
     def create(self, target="admin", *, title=None, model=None, effort=None,
                identity=None, default_domain_id=None):
@@ -168,6 +201,9 @@ class Conversations:
             if identity is not None:
                 raise ChatInvalid("Agent 不存在或已停用，请先在管理页面启动资源", code="invalid_request")
             raise ValueError("Agent 不存在或已停用，请先在管理页面启动资源")
+        if identity is not None:
+            self._authorize_target(selected["id"], identity,
+                                   default_domain_id=default_domain_id)
         runtime = {**self.config.runtime}
         if model:
             runtime["model"] = model
@@ -353,7 +389,7 @@ class Conversations:
                 conn.execute("UPDATE conversations SET archived=?,updated=? WHERE id=?", (int(archived), time.time(), chat_id))
         return self.get(chat_id)
 
-    def send(self, chat_id, text, client_key, identity=None):
+    def send(self, chat_id, text, client_key, identity=None, default_domain_id=None):
         """Accept one turn after ownership, lifecycle and quota checks.
 
         The per-user active-turn count and the insert share one
@@ -362,6 +398,8 @@ class Conversations:
         """
         if identity is not None:
             chat = self.owned(chat_id, identity)  # object 404 before body 400
+            self._authorize_target(chat["target"], identity,
+                                   default_domain_id=default_domain_id)
         else:
             chat = self.get(chat_id)
         if not isinstance(text, str) or not text.strip() or len(text.encode()) > 64 * 1024:

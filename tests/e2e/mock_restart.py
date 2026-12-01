@@ -16,7 +16,7 @@ CALLBACK = 'http://127.0.0.1:8765/api/auth/oss/browser/callback'
 def start():
     with socket.socket() as sock:
         sock.bind(('127.0.0.1',0)); port=sock.getsockname()[1]
-    child=subprocess.Popen([sys.executable,'-m','uvicorn','agent_base.mocks.oss:create_app','--factory','--port',str(port),'--log-level','critical'],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
+    child=subprocess.Popen([sys.executable,'-m','uvicorn','agent_base.sso.mock_oss:create_app','--factory','--port',str(port),'--log-level','critical'],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
     url=f'http://127.0.0.1:{port}'
     try:
         for _ in range(100):
@@ -35,7 +35,7 @@ def stop(child):
 
 def access_token(url):
     """完整 OIDC 授权码 + PKCE 流程，返回该 worker 签发的 access_token。"""
-    from agent_base.oidc import pkce_verifier, pkce_challenge
+    from agent_base.sso.oidc import pkce_verifier, pkce_challenge
     verifier = pkce_verifier()
     params = {'client_id':'agent-base','redirect_uri':CALLBACK,'response_type':'code',
               'scope':'openid profile','state':'state-abcdefgh','nonce':'nonce-xyz',

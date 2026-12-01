@@ -38,7 +38,7 @@ frontend:
   route: /info
   navigation: {label: 信息台, icon: newspaper, order: 40}
   entry: frontend/src/index.jsx
-  requires: [info.read]
+  requires: []  # 登录成员可读；写由 MCP 工具/管理员控制
   standalone: false
 
 installation:

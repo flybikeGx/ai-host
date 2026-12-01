@@ -94,7 +94,8 @@ def test_user_roles_self_edit_and_admin_guard(config, monkeypatch):
         gov.grant_role(manager["id"], roles["domain_admin"]["id"], domain_id=domain["id"])
         manager_h = _headers(client, "manager", "manager-pw", domain["id"])
         target = client.post("/api/v1/users", headers=admin,
-                             json={"username": "promote-me", "password": "target-pw"}).json()
+                             json={"username": "promote-me", "password": "target-pw",
+                                   "home_domain_id": domain["id"]}).json()
 
         denied = client.put(f"/api/v1/users/{target['id']}/roles", headers=manager_h,
                             json={"role_ids": [roles["platform_admin"]["id"]]})

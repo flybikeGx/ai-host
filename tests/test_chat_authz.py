@@ -56,24 +56,26 @@ def chat(config, monkeypatch):
     admin = gov.store.get_user_by_username("admin")
     gov.store.update_user(admin["id"], home_domain_id=default["id"])
     users["admin"] = admin
+    install_agent(config, "history-agent", default["id"], "History Agent")
+    install_agent(config, "history-other", other["id"], "History Other")
     state = dict(app=app, gov=gov, users=users, default=default, other=other,
                  admin_password=ADMIN_PASSWORD)
     state.update(
-        alice_chat=make_chat(config, "alice-chat", users["alice"]["id"], default["id"], "alice"),
-        bob_chat=make_chat(config, "bob-chat", users["bob"]["id"], default["id"], "bob"),
-        carol_chat=make_chat(config, "carol-chat", users["carol"]["id"], other["id"], "carol"),
-        reader_chat=make_chat(config, "reader-chat", reader["id"], default["id"], "reader"),
-        viewer_chat=make_chat(config, "viewer-chat", viewer["id"], default["id"], "viewer"),
-        multi_default_chat=make_chat(config, "multi-default-chat", multi["id"], default["id"], "multi-default"),
-        multi_other_chat=make_chat(config, "multi-other-chat", multi["id"], other["id"], "multi-other"),
-        orphan_chat=make_chat(config, "orphan-chat", None, default["id"], "orphan"),
+        alice_chat=make_chat(config, "alice-chat", users["alice"]["id"], default["id"], "alice", "history-agent"),
+        bob_chat=make_chat(config, "bob-chat", users["bob"]["id"], default["id"], "bob", "history-agent"),
+        carol_chat=make_chat(config, "carol-chat", users["carol"]["id"], other["id"], "carol", "history-other"),
+        reader_chat=make_chat(config, "reader-chat", reader["id"], default["id"], "reader", "history-agent"),
+        viewer_chat=make_chat(config, "viewer-chat", viewer["id"], default["id"], "viewer", "history-agent"),
+        multi_default_chat=make_chat(config, "multi-default-chat", multi["id"], default["id"], "multi-default", "history-agent"),
+        multi_other_chat=make_chat(config, "multi-other-chat", multi["id"], other["id"], "multi-other", "history-other"),
+        orphan_chat=make_chat(config, "orphan-chat", None, default["id"], "orphan", "history-agent"),
     )
     with TestClient(app) as client:
         state["client"] = client
         yield state
 
 
-def make_chat(config, chat_id, owner, domain, label):
+def make_chat(config, chat_id, owner, domain, label, target="history-agent"):
     now = time.time()
     chats = Conversations(config)
     (config.data / "conversations" / chat_id / "workspace/artifacts").mkdir(parents=True)
@@ -82,7 +84,7 @@ def make_chat(config, chat_id, owner, domain, label):
         conn.execute(
             "INSERT INTO conversations(id,title,target,spec,created,updated,owner_user_id,domain_id)"
             " VALUES(?,?,?,?,?,?,?,?)",
-            (chat_id, chat_id, "admin", json.dumps({"runtime": {}, "auto_title": False}), now, now, owner, domain))
+            (chat_id, chat_id, target, json.dumps({"runtime": {}, "auto_title": False}), now, now, owner, domain))
     return chat_id
 
 
@@ -321,7 +323,7 @@ def test_viewer_and_service_accounts_cannot_write(chat, config):
     for method, suffix, body in WRITE_CALLS:
         response = getattr(client, method)(f"/api/conversations/{chat['viewer_chat']}{suffix}", json=body)
         assert response.status_code == 403 and response.json()["code"] == "permission_denied", (suffix, response.text)
-    assert client.post("/api/conversations", json={"target": "admin", "title": "viewer"}).status_code == 403
+    assert client.post("/api/conversations", json={"target": "admin", "title": "viewer"}).status_code == 404
 
     service_token = chat["gov"].login_with_api_key(chat["users"]["service"]["api_key"])["token"]
     headers = {"Authorization": "Bearer " + service_token}
@@ -382,7 +384,7 @@ def test_repo_runs_carry_conversation_owner_and_domain(chat, config, repositorie
     assert created.status_code == 201, created.text
     sent = client.post(f"/api/conversations/{created.json()['id']}/messages",
                        json={"text": "run example", "client_key": "repo-1"})
-    assert sent.status_code == 202, sent.text
+    assert sent.status_code == 202
     turn = sent.json()
     assert turn["run_id"]
     spec = Conversations(config).store.get(turn["run_id"])["spec"]

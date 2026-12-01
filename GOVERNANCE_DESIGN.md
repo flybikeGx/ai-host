@@ -216,7 +216,7 @@ flowchart TB
 
   **已实现（2026-11-18，2026-11-28 重做为纯 OIDC）**——落地为标准 OIDC 授权码 + PKCE(S256) 浏览器登录：平台不碰密码，用户跳转 OIDC 授权服务端完成认证，依赖方用 `id_token`（验 iss/aud/nonce）+ `userinfo` 直接取得工号/部门/区域，再按工号映射/建号、签发平台 JWT；不再回查 CodeAgent CLI。
   - 文件：`browser_login.py`（`BrowserLoginManager`：发现文档 + PKCE code 交换 + id_token 校验 + userinfo 取身份，按 `state` 隔离）、`web_auth.py`（`/api/auth/oss/browser/start|callback|status` 浏览器会话流程）、`governance/service.py::login_with_identity`（`get_user_by_w3account` → 首次 `_auto_provision` 建低权 `viewer` → 审计 → 签发 JWT）、`governance/store.py`（`users.huawei_w3account` 唯一索引列 + `get_user_by_w3account`）、`config.py`（`[oss] endpoint` 为 OIDC 授权服务端，或环境变量 `AGENT_BASE_OSS_ENDPOINT`）。
-  - 验证：`mocks/oss.py` 提供本地模拟 OIDC Provider（`/.well-known` 发现 + JWKS、`/auth/authorize`、`/auth/token`、`/auth/userinfo`、`/health`），`python -m agent_base oss-mock --port 8890` 启动，`agent-base oss-check` 端到端自检；演示工号 `w000001/w000002/w000003`（密码 `demo-pass-1/2/3`）。
+  - 验证：`src/agent_base/sso/mock_oss.py` 提供本地模拟 OIDC Provider（`/.well-known` 发现 + JWKS、`/auth/authorize`、`/auth/token`、`/auth/userinfo`、`/health`），`python -m agent_base oss-mock --port 8890` 启动，`agent-base oss-check` 端到端自检；演示工号 `w000001/w000002/w000003`（密码 `demo-pass-1/2/3`）。
   - 语义：首次自动建号为域内 `viewer`；停用/锁定复用既有账号状态；「管理员复核提权」走 I-3 的 grant 接口（本次未新增独立复核流）。
 - **I-5** 实例注册 / 发现：`workspace_id ↔ domain_id ↔ 实例` 绑定 + 实例元数据（内部 endpoint、健康、引擎版本、配额）；agent-base 侧把固定 workspace_id 写入实例元数据、拒绝切换 data root（`USER_ISOLATION_DESIGN.md §5.1`）。
 - **I-6** 身份注入：治理层验 JWT 后向实例传可信身份 `(user_id, workspace_id, role/scope, 有效期)`，实例二次校验；实例间独立服务 token，用户 token 不透传 CLI/MCP。

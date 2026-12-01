@@ -80,3 +80,19 @@ class ResourceAccess:
         if self.coverage:
             return any(group_id in self.coverage for group_id in group_ids)
         return resource.get("domain_id") in self.identity.domains
+
+    def can_on_group(self, permission: str, group: dict) -> bool:
+        """分组本身的读取门：组内角色权限 ∪ 全局权限（按覆盖/域收窄）。
+
+        与 ``can`` 不同，分组没有 ``domain_id`` 之外的资源归属；跨域组
+        (``domain_id IS NULL``) 对持有全局权限的成员可见。
+        """
+        group_id = group.get("id")
+        if group_id and permission in self.group_permissions.get(group_id, frozenset()):
+            return True
+        if not self.identity.can(permission):
+            return False
+        if self.coverage:
+            return bool(group_id) and group_id in self.coverage
+        domain_id = group.get("domain_id")
+        return domain_id is None or domain_id in self.identity.domains

@@ -35,6 +35,17 @@ def quota(config, monkeypatch):
         gov.add_membership(user["id"], default["id"])
         gov.grant_role(user["id"], gov.store.get_role_by_name("developer")["id"], domain_id=default["id"])
         users[name] = user
+    # A repo Agent gives send a real target; the Admin Agent is platform-only.
+    root = config.data / "repos" / "quota-agent"
+    root.mkdir(parents=True, exist_ok=True)
+    with Conversations(config).store.connection() as conn:
+        conn.execute(
+            "INSERT INTO repo_installations(id,repo_id,origin,commit_sha,root,manifest,status,created,enabled,domain_id)"
+            " VALUES(?,?,?,?,?,?,?,?,?,?)",
+            ("quota-agent", "quota-agent", "fixture", "0" * 40, str(root),
+             json.dumps({"package": {"name": "Quota Agent"}, "skills": [],
+                         "mcp": {"servers": []}, "task": {"default": "x"}}),
+             "ready", time.time(), 1, default["id"]))
     with TestClient(app) as client:
         yield dict(app=app, gov=gov, client=client, users=users, default=default)
 
@@ -49,7 +60,7 @@ def login(client, username):
 
 
 def new_chat(config, chat_id, owner, domain):
-    """A conversation row owned by a real fixture user (target admin = no Run)."""
+    """A conversation row owned by a real fixture user, targeting a repo Agent."""
     now = time.time()
     chats = Conversations(config)
     (config.data / "conversations" / chat_id).mkdir(parents=True, exist_ok=True)
@@ -57,7 +68,7 @@ def new_chat(config, chat_id, owner, domain):
         conn.execute(
             "INSERT INTO conversations(id,title,target,spec,created,updated,owner_user_id,domain_id)"
             " VALUES(?,?,?,?,?,?,?,?)",
-            (chat_id, chat_id, "admin", json.dumps({"runtime": {}, "auto_title": False}),
+            (chat_id, chat_id, "quota-agent", json.dumps({"runtime": {}, "auto_title": False}),
              now, now, owner, domain))
     return chat_id
 

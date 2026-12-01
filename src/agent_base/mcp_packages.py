@@ -132,7 +132,8 @@ class McpPackage:
             return None
         navigation = frontend["navigation"]
         return {"id": self.id, "route": frontend["route"], "label": navigation["label"],
-                "icon": navigation["icon"], "order": navigation["order"]}
+                "icon": navigation["icon"], "order": navigation["order"],
+                "requires": list(frontend.get("requires", []))}
 
     def static_navigation(self) -> dict | None:
         frontend = self.frontend
@@ -140,7 +141,8 @@ class McpPackage:
             return None
         navigation = frontend["navigation"]
         return {"id": self.id, "route": frontend["route"], "label": navigation["label"],
-                "icon": navigation["icon"], "order": navigation["order"], "mount": "static-iframe"}
+                "icon": navigation["icon"], "order": navigation["order"], "mount": "static-iframe",
+                "requires": list(frontend.get("requires", []))}
 
 
 @dataclass(frozen=True)
@@ -681,6 +683,20 @@ class PackageRegistry:
     def summary(self) -> dict:
         return {"root": str(self.root), "count": len(self.packages),
                 "skipped": skipped(self.root), "packages": self.statuses()}
+
+
+def package_allows(identity, package: McpPackage) -> bool:
+    """Platform-side gate for a package page/capability.
+
+    ``frontend.requires`` must be workspace permission names.  Packages that are
+    readable by every signed-in member use an empty list; package-local API
+    scopes stay in ``permissions.api`` and are the package's own responsibility.
+    """
+    if identity is None or getattr(identity, "platform_admin", False) or getattr(identity, "is_bootstrap", False):
+        return True
+    frontend = package.frontend or {}
+    requires = list(frontend.get("requires", []))
+    return all(identity.can(permission) for permission in requires)
 
 
 def default_registry(data_root: Path) -> PackageRegistry:

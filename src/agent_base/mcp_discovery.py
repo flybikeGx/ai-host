@@ -15,9 +15,11 @@ import re
 import time
 from pathlib import Path
 
+from fastapi import Depends
 from pydantic import BaseModel, ConfigDict, Field
 
 from .config import Config
+from .identity import page_permission
 
 AGENTS = ("dsh", "opencode", "claude-code")
 GRANT_MIN_SECONDS = 60
@@ -434,18 +436,18 @@ class MCPDiscovery:
         return bindings[0]
 
 
-def register(app, config: Config, api):
+def register(app, config: Config):
     discovery = MCPDiscovery(config)
 
-    @app.get("/api/mcp", dependencies=api)
+    @app.get("/api/mcp", dependencies=[Depends(page_permission("service.manage"))])
     def mcp_inventory():
         return discovery.inventory()
 
-    @app.get("/api/mcp/config", dependencies=api)
+    @app.get("/api/mcp/config", dependencies=[Depends(page_permission("service.manage"))])
     def mcp_agent_config(agent: str):
         return discovery.agent_config(agent)
 
-    @app.post("/api/mcp/grants", dependencies=api, status_code=201)
+    @app.post("/api/mcp/grants", dependencies=[Depends(page_permission("service.manage"))], status_code=201)
     def mcp_grant(body: GrantInput):
         return discovery.issue_grant(target=body.target, seconds=body.seconds,
                                      agent_id=body.agent_id, alias=body.alias)

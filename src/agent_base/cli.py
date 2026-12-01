@@ -42,8 +42,8 @@ def oss_self_check():
     import httpx
     import uvicorn
 
-    from .browser_login import BrowserLoginManager
-    from .mocks.oss import create_app
+    from .sso.browser_login import BrowserLoginManager
+    from .sso.mock_oss import create_app
 
     sock = socket.socket()
     sock.bind(("127.0.0.1", 0))
@@ -465,7 +465,7 @@ def main():
             return
         if args.action == "oss-mock":
             import uvicorn
-            from .mocks.oss import create_app
+            from .sso.mock_oss import create_app
             uvicorn.run(create_app(client_id=args.client_id, client_secret=args.client_secret,
                                    redirect_uris=args.redirect_uri or None),
                         host="127.0.0.1", port=args.port)

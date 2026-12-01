@@ -48,7 +48,7 @@ frontend:
   route: /knowledge
   navigation: {label: 知识库, icon: book-open, order: 30}
   entry: frontend/src/index.jsx
-  requires: [knowledge.read]
+  requires: []  # 登录成员可读；写由 MCP 工具/管理员控制
   standalone: false
 
 installation:

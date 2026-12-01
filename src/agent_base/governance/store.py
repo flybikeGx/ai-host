@@ -329,9 +329,14 @@ class ControlStore:
         return [dict(r) for r in rows]
 
     def list_users_page(self, *, limit: int = 50, offset: int = 0, q: str = "",
-                        domain_id: str | None = None, role_id: str | None = None
+                        domain_id: str | None = None, role_id: str | None = None,
+                        domain_ids: list[str] | None = None
                         ) -> tuple[list[dict], int]:
-        """分页 + 姓名/工号搜索 + 域/角色过滤；每项带角色与域成员，供成员授权页使用。"""
+        """分页 + 姓名/工号搜索 + 域/角色过滤；每项带角色与域成员，供成员授权页使用。
+
+        ``domain_ids`` 是调用者可见域的上界（非平台管理员使用）；``domain_id``
+        是额外筛选条件。两者同时存在时取交集。
+        """
         clauses: list[str] = []
         params: list = []
         keyword = q.strip()
@@ -343,6 +348,15 @@ class ControlStore:
             clauses.append("EXISTS (SELECT 1 FROM user_domains ud"
                            " WHERE ud.user_id=u.id AND ud.domain_id=? AND ud.status='active')")
             params.append(domain_id)
+        if domain_ids is not None:
+            if not domain_ids:
+                clauses.append("1=0")
+            else:
+                marks = ",".join("?" * len(domain_ids))
+                clauses.append("EXISTS (SELECT 1 FROM user_domains ud"
+                               f" WHERE ud.user_id=u.id AND ud.status='active'"
+                               f" AND ud.domain_id IN ({marks}))")
+                params.extend(domain_ids)
         if role_id:
             clauses.append("EXISTS (SELECT 1 FROM user_roles ur"
                            " WHERE ur.user_id=u.id AND ur.role_id=? AND ur.is_active=1)")
@@ -1157,12 +1171,20 @@ class ControlStore:
                    level=level, detail=detail or {})
 
     def list_audit(self, *, domain_id: str | None = None, user_id: str | None = None,
-                   trace_id: str | None = None, limit: int = 100) -> list[dict]:
+                   trace_id: str | None = None, limit: int = 100,
+                   domain_ids: list[str] | None = None) -> list[dict]:
         clause, args = [], []
         for key, value in (("domain_id", domain_id), ("user_id", user_id), ("trace_id", trace_id)):
             if value is not None:
                 clause.append(f"{key}=?")
                 args.append(value)
+        if domain_ids is not None:
+            if not domain_ids:
+                clause.append("1=0")
+            else:
+                marks = ",".join("?" * len(domain_ids))
+                clause.append(f"domain_id IN ({marks})")
+                args.extend(domain_ids)
         where = (" WHERE " + " AND ".join(clause)) if clause else ""
         args.append(limit)
         with self.connection() as conn:

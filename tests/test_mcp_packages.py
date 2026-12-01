@@ -43,7 +43,8 @@ def test_template_package_is_valid():
     assert package.data_dir == "example-package"
     assert package.default_installation == "available"
     assert package.navigation() == {"id": "example-package", "route": "/example",
-                                    "label": "示例包", "icon": "box", "order": 90}
+                                    "label": "示例包", "icon": "box", "order": 90,
+                                    "requires": ["example.read"]}
     assert package.manifest["service"]["health"]["expected_tools"] == ["echo"]
 
 

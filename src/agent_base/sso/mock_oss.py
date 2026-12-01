@@ -23,7 +23,7 @@ from dataclasses import dataclass, field
 from fastapi import FastAPI, Form, Header, HTTPException, Request
 from fastapi.responses import HTMLResponse, RedirectResponse
 
-from ..oidc import jwk_oct, pkce_challenge, sign_hs256
+from .oidc import jwk_oct, pkce_challenge, sign_hs256
 
 # 演示目录：工号 -> 密码/部门/区域（仅验证用，非真实账号）。
 DIRECTORY = {

@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import os
-import secrets
 import threading
 import asyncio
 import json
@@ -96,7 +95,7 @@ def create_app(config, *, background=True):
     from .conversations import (Conversations, ConversationBusy, ChatError, ChatForbidden,
                                 ChatInvalid, ChatQuota, StreamLimiter)
     conversations = Conversations(config)
-    from .identity import Identity, get_page_identity
+    from .identity import Identity, get_page_identity, page_permission
     from .schedules import Schedules
     schedules = Schedules(scheduler)
     from .dashboard import Dashboard
@@ -172,9 +171,12 @@ def create_app(config, *, background=True):
             raise ChatForbidden("只有平台管理员可以使用只读范围", code="scope_denied")
         return scope == "all"
 
-    def require_chat(identity: Identity, permission: str) -> None:
+    def reject_service_chat(identity: Identity) -> None:
         if identity.user_type == "service":
             raise ChatForbidden("服务账号不能使用页面对话接口", code="service_account_forbidden")
+
+    def require_chat(identity: Identity, permission: str) -> None:
+        reject_service_chat(identity)
         if not identity.can(permission):
             raise ChatForbidden(f"缺少权限：{permission}", code="permission_denied")
 
@@ -201,23 +203,10 @@ def create_app(config, *, background=True):
     def chat_domain(chat_id: str):
         return conversations.get(chat_id).get("domain_id")
 
-    def authorize(request: Request, authorization: str | None = Header(default=None)):
-        if app.state.identity_resolver.mode == "jwt" and token and secrets.compare_digest(authorization or "", "Bearer " + token):
-            from .identity import IdentityError
-            raise IdentityError(401, "token_invalid", "不接受共享令牌")
-        if app.state.identity_resolver.mode == "hybrid" and token and secrets.compare_digest(authorization or "", "Bearer " + token):
-            return  # Existing CLI/API management credentials remain supported.
-        browser = app.state.browser_auth
-        if browser.required() or request.cookies.get("agent_base_session"):
-            browser.require_workspace(request)
-        elif token or app.state.identity_resolver.mode == "jwt":
-            raise HTTPException(401, "需要登录或 Bearer token")
-
-    api = [Depends(authorize)]
     from .service_web import register as register_services
-    register_services(app, config, api)
+    register_services(app, config)
     from .mcp_discovery import register as register_mcp_discovery
-    register_mcp_discovery(app, config, api)
+    register_mcp_discovery(app, config)
     static = Path(__file__).parent / "static" / "chat"
     # Package manifests own page routes and navigation; the SPA reads the same
     # data from /api/mcp/packages so hiding a package is server-enforced.
@@ -238,10 +227,14 @@ def create_app(config, *, background=True):
 
     @app.get("/api/chat/targets")
     def chat_targets(identity: Identity = Depends(get_page_identity)):
-        require_chat(identity, "agent.read")
+        reject_service_chat(identity)
+        resource_grant = any("agent.read" in names
+                             for names in (identity.group_permissions or {}).values())
+        if not identity.can("agent.read") and not resource_grant:
+            raise ChatForbidden("缺少权限：agent.read", code="permission_denied")
         return conversations.targets(identity, default_domain_id=default_domain_id())
 
-    @app.get("/api/dashboard", dependencies=api)
+    @app.get("/api/dashboard", dependencies=[Depends(page_permission("resource.read"))])
     def dashboard_snapshot():
         return dashboard.snapshot()
 
@@ -269,7 +262,7 @@ def create_app(config, *, background=True):
     @app.post("/api/conversations", status_code=201)
     def chat_create(body: ChatInput, scope: str | None = None,
                     identity: Identity = Depends(get_page_identity)):
-        require_chat(identity, "agent.run")
+        reject_service_chat(identity)
         reject_write_scope(scope)
         result = conversations.create(identity=identity, default_domain_id=default_domain_id(),
                                       **body.model_dump())
@@ -342,7 +335,8 @@ def create_app(config, *, background=True):
                   identity: Identity = Depends(get_page_identity)):
         require_chat(identity, "task.write")
         reject_write_scope(scope)
-        result = conversations.send(chat_id, body.text, body.client_key, identity=identity)
+        result = conversations.send(chat_id, body.text, body.client_key, identity=identity,
+                                    default_domain_id=default_domain_id())
         if not result.get("duplicate"):
             chat_audit.write(
                 app.state.governance.store, identity, "chat.send",
@@ -423,11 +417,11 @@ def create_app(config, *, background=True):
                 app.state.chat_streams.release(stream_key)
         return StreamingResponse(stream(), media_type="text/event-stream", headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
 
-    @app.get("/api/repos", dependencies=api)
+    @app.get("/api/repos", dependencies=[Depends(page_permission("resource.write"))])
     def repos():
         return repositories.list()
 
-    @app.post("/api/repos/install", dependencies=api, status_code=201)
+    @app.post("/api/repos/install", dependencies=[Depends(page_permission("resource.write"))], status_code=201)
     def install_repo(body: RepoInput, request: Request):
         from .chat_migration import default_domain
         # Keep existing repos authorization; resolve page identity only when
@@ -445,15 +439,15 @@ def create_app(config, *, background=True):
                 domain_id = domain[0] if domain else None
         return repositories.install(body.origin, body.ref, domain_id=domain_id)
 
-    @app.post("/api/repos/{installation_id}/start", dependencies=api)
+    @app.post("/api/repos/{installation_id}/start", dependencies=[Depends(page_permission("resource.write"))])
     def start_repo(installation_id: str):
         return repositories.start(installation_id)
 
-    @app.post("/api/repos/{installation_id}/stop", dependencies=api)
+    @app.post("/api/repos/{installation_id}/stop", dependencies=[Depends(page_permission("resource.write"))])
     def stop_repo(installation_id: str):
         return repositories.stop(installation_id)
 
-    @app.get("/api/repos/{installation_id}", dependencies=api)
+    @app.get("/api/repos/{installation_id}", dependencies=[Depends(page_permission("resource.write"))])
     def repo(installation_id: str):
         item = repositories.get(installation_id)
         return {**item, "health": repositories.health(item)}
@@ -466,71 +460,71 @@ def create_app(config, *, background=True):
     def index():
         return HTML
 
-    @app.get("/api/works", dependencies=api)
+    @app.get("/api/works", dependencies=[Depends(page_permission("task.read"))])
     def works():
         return scheduler.works()
 
-    @app.post("/api/works", dependencies=api, status_code=201)
+    @app.post("/api/works", dependencies=[Depends(page_permission("task.write"))], status_code=201)
     def register(body: WorkInput):
         return scheduler.register(**body.model_dump())
 
-    @app.post("/api/works/{name}/trigger", dependencies=api, status_code=202)
+    @app.post("/api/works/{name}/trigger", dependencies=[Depends(page_permission("task.run"))], status_code=202)
     def trigger(name: str, body: Activation, idempotency_key: str | None = Header(default=None)):
         return scheduler.trigger(name, source="web", key=idempotency_key, payload=body.payload)
 
-    @app.post("/api/works/{name}/pause", dependencies=api)
+    @app.post("/api/works/{name}/pause", dependencies=[Depends(page_permission("task.write"))])
     def pause(name: str):
         return scheduler.enable(name, False)
 
-    @app.post("/api/works/{name}/resume", dependencies=api)
+    @app.post("/api/works/{name}/resume", dependencies=[Depends(page_permission("task.write"))])
     def resume(name: str):
         return scheduler.enable(name, True)
 
-    @app.get("/api/schedules/catalog", dependencies=api)
+    @app.get("/api/schedules/catalog", dependencies=[Depends(page_permission("task.read"))])
     def schedule_catalog():
         return schedules.catalog()
 
-    @app.get("/api/schedules", dependencies=api)
+    @app.get("/api/schedules", dependencies=[Depends(page_permission("task.read"))])
     def schedule_list():
         return schedules.list()
 
-    @app.post("/api/schedules/preview", dependencies=api)
+    @app.post("/api/schedules/preview", dependencies=[Depends(page_permission("task.write"))])
     def schedule_preview(body: ScheduleInput):
         return schedules.preview(body.model_dump())
 
-    @app.post("/api/schedules", dependencies=api, status_code=201)
+    @app.post("/api/schedules", dependencies=[Depends(page_permission("task.write"))], status_code=201)
     def schedule_create(body: ScheduleInput):
         return schedules.create(body.model_dump())
 
-    @app.post("/api/schedules/{name}/pause", dependencies=api)
+    @app.post("/api/schedules/{name}/pause", dependencies=[Depends(page_permission("task.write"))])
     def schedule_pause(name: str):
         return schedules.enable(name, False)
 
-    @app.post("/api/schedules/{name}/resume", dependencies=api)
+    @app.post("/api/schedules/{name}/resume", dependencies=[Depends(page_permission("task.write"))])
     def schedule_resume(name: str):
         return schedules.enable(name, True)
 
-    @app.get("/api/schedules/{name}/runs", dependencies=api)
+    @app.get("/api/schedules/{name}/runs", dependencies=[Depends(page_permission("task.read"))])
     def schedule_runs(name: str):
         return schedules.runs(name)
 
-    @app.get("/api/works/{name}/triggers", dependencies=api)
+    @app.get("/api/works/{name}/triggers", dependencies=[Depends(page_permission("task.read"))])
     def triggers(name: str):
         return scheduler.triggers(name)
 
-    @app.get("/api/runs", dependencies=api)
+    @app.get("/api/runs", dependencies=[Depends(page_permission("task.read"))])
     def runs():
         return [public(job) for job in scheduler.service.list(100)]
 
-    @app.get("/api/runs/{run_id}", dependencies=api)
+    @app.get("/api/runs/{run_id}", dependencies=[Depends(page_permission("task.read"))])
     def run(run_id: str):
         return public(scheduler.service.get(run_id))
 
-    @app.get("/api/runs/{run_id}/events", dependencies=api)
+    @app.get("/api/runs/{run_id}/events", dependencies=[Depends(page_permission("task.read"))])
     def events(run_id: str, after: int = 0):
         return scheduler.store.events(run_id, after)
 
-    @app.get("/api/runs/{run_id}/report", dependencies=api)
+    @app.get("/api/runs/{run_id}/report", dependencies=[Depends(page_permission("task.read"))])
     def report(run_id: str):
         job = scheduler.service.get(run_id)
         from .reports import write_run_report
@@ -539,7 +533,7 @@ def create_app(config, *, background=True):
             raise HTTPException(409, "只有已结束的仓库任务有执行报告；对话和仅安装不生成报告")
         return json.loads(path.read_text(encoding="utf-8"))
 
-    @app.post("/api/runs/{run_id}/cancel", dependencies=api)
+    @app.post("/api/runs/{run_id}/cancel", dependencies=[Depends(page_permission("agent.cancel"))])
     def cancel(run_id: str):
         return public(scheduler.service.cancel(run_id))
 

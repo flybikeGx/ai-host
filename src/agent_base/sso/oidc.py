@@ -1,6 +1,6 @@
 """OIDC / PKCE / JWT 原语（仅标准库）。
 
-模拟 OSS 服务（``mocks/oss.py``，充当 OpenID Provider）与浏览器登录客户端
+模拟 OSS 服务（``mock_oss.py``，充当 OpenID Provider）与浏览器登录客户端
 （``browser_login.py``，充当 Relying Party）共用：PKCE(S256) challenge、HS256
 紧凑 JWT 签名与校验、对称密钥的 JWK 表示。真实华为 IDaaS 用 RS256 非对称签名，
 这里用 HS256 是因为模拟端与平台端共享同一演示密钥、且仓库约定不引入新依赖；

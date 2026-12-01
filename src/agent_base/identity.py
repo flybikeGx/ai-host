@@ -12,7 +12,7 @@ import time
 from collections.abc import Mapping
 from dataclasses import dataclass, replace
 
-from fastapi import HTTPException, Request
+from fastapi import Depends, HTTPException, Request
 from fastapi.responses import JSONResponse
 
 from .governance.store import BUILTIN_PERMISSIONS
@@ -234,6 +234,24 @@ def get_page_identity(request: Request) -> Identity:
 
 def get_bearer_identity(request: Request) -> Identity:
     return request.app.state.identity_resolver.resolve(request, bearer_only=True)
+
+
+def page_permission(permission: str):
+    """Dependency for legacy ``/api/*`` routes: login + one explicit permission.
+
+    The old workspace used a single "all 22 permissions" gate.  Route-level
+    permissions let non-platform administrators use the surfaces their roles
+    actually grant (service.manage, task.write, ...) without reintroducing the
+    all-or-nothing behaviour.
+    """
+    def dependency(identity: Identity = Depends(get_page_identity)) -> Identity:
+        if identity.user_type == "service":
+            raise IdentityError(403, "service_account_forbidden",
+                                "服务账号不能使用页面管理接口")
+        if not identity.can(permission):
+            raise IdentityError(403, "permission_denied", f"缺少权限：{permission}")
+        return identity
+    return dependency
 
 
 def register(app, config):

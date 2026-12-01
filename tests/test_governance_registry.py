@@ -247,6 +247,8 @@ def test_http_relay_forwards_strips_user_token_injects_trace(config, monkeypatch
                               json={"domain_id": domain_id, "name": "echo-relay", "transport": "remote",
                                     "endpoint": f"http://127.0.0.1:{port}/mcp"})
             service_id = svc.json()["id"]
+            assert client.put(f"/api/v1/registry/services/{service_id}/tools", headers=h,
+                              json={"tools": [{"name": "echo"}]}).status_code == 200
 
             resp = client.post(f"/api/v1/gateway/services/{service_id}/mcp", headers=h,
                                json={"jsonrpc": "2.0", "id": 1, "method": "tools/call",
