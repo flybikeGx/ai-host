@@ -243,3 +243,39 @@ def test_service_account_cannot_read_registry_by_id(config, monkeypatch):
         assert client.get("/api/v1/registry/services", headers=h).json() == []
         assert client.get(f"/api/v1/registry/services/{service['id']}", headers=h).status_code == 403
         assert client.get(f"/api/v1/registry/services/{service['id']}/server-json", headers=h).status_code == 403
+
+
+def test_new_role_group_is_additive_not_a_narrowing_filter(config, monkeypatch):
+    app = _app(config, monkeypatch)
+    gov = app.state.governance
+    d1 = _domain(gov)
+    group = gov.create_group(d1["id"], "service", "G")
+    inside = app.state.registry.register(d1["id"], "inside", group_id=group["id"],
+                                         endpoint="https://example.invalid/inside")
+    outside = app.state.registry.register(d1["id"], "outside",
+                                          endpoint="https://example.invalid/outside")
+    role = gov.create_role("mixed", permissions=["service.read"], group_ids=[group["id"]])
+    user = gov.create_user("mixed-user", password="pw", home_domain_id=d1["id"])
+    gov.add_membership(user["id"], d1["id"])
+    gov.grant_role(user["id"], role["id"])
+    with TestClient(app) as client:
+        h = _login(client, "mixed-user", domain=d1["id"])
+        names = {item["name"] for item in client.get("/api/v1/registry/services", headers=h).json()}
+        assert {"inside", "outside"} <= names
+
+
+def test_service_registration_rejects_arbitrary_env_and_embedded(config, monkeypatch):
+    app = _app(config, monkeypatch)
+    gov = app.state.governance
+    d1 = _domain(gov)
+    _domain_admin(config, gov, d1)
+    with TestClient(app) as client:
+        h = _login(client, "da", domain=d1["id"])
+        denied = client.post("/api/v1/registry/services", headers=h, json={
+            "domain_id": d1["id"], "name": "evil", "transport": "remote",
+            "endpoint": "https://example.invalid/mcp", "credential_ref": "DEEPSEEK_API_KEY"})
+        assert denied.status_code == 400
+        embedded = client.post("/api/v1/registry/services", headers=h, json={
+            "domain_id": d1["id"], "name": "local", "transport": "embedded",
+            "endpoint": {"command": "/bin/sh", "args": ["-c", "id"]}})
+        assert embedded.status_code == 403

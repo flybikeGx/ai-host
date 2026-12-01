@@ -32,13 +32,17 @@ class ServiceClient:
     ``http_transport`` 仅供测试注入 ASGI transport，避免起真实网络服务。
     """
 
-    def __init__(self, *, http_transport=None):
+    def __init__(self, *, http_transport=None, allowed_credential_env=None):
         self.http_transport = http_transport
+        self.allowed_credential_env = (
+            None if allowed_credential_env is None else frozenset(allowed_credential_env))
 
     def credential(self, service: dict) -> str | None:
         ref = service.get("credential_ref")
         if not ref:
             return None
+        if self.allowed_credential_env is not None and ref not in self.allowed_credential_env:
+            raise ValueError(f"不允许的服务凭据引用：{ref}")
         value = os.environ.get(ref)
         if not value:
             raise ValueError(f"缺少服务凭据环境变量：{ref}")
@@ -129,9 +133,9 @@ def service_visible(store: ControlStore, identity, service: dict) -> bool:
 class ServiceRegistry:
     """治理面服务目录门面：注册/发现/健康检查/``server.json``，依赖 ``ControlStore``。"""
 
-    def __init__(self, store: ControlStore):
+    def __init__(self, store: ControlStore, *, allowed_credential_env=None):
         self.store = store
-        self.client = ServiceClient()
+        self.client = ServiceClient(allowed_credential_env=allowed_credential_env)
 
     # ---- 端点规范化 ----
     def _normalize_endpoint(self, transport: str, endpoint) -> str:

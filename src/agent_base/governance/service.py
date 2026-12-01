@@ -5,6 +5,7 @@ web/cli 层在调用前先做权限判定（身份在网关/中间件校验）�
 """
 from __future__ import annotations
 
+import logging
 import os
 import secrets
 import time
@@ -47,6 +48,12 @@ class Governance:
         self.config = config
         self.store = ControlStore(config.data)
         self._secret = _load_secret(config.data)
+        legacy = self.store.legacy_permission_report()
+        counts = {key: len(value) for key, value in legacy.items() if value}
+        if counts:
+            logging.getLogger(__name__).warning(
+                "检测到旧权限模型残留 %s；请先运行 scripts/migrate_permission_legacy.py 做 dry-run/迁移",
+                counts)
 
     # ---- 引导 ----
     def bootstrap(self, admin_password: str | None = None) -> dict:

@@ -50,7 +50,7 @@ class ResourceAccess:
         user_id = getattr(identity, "user_id", None)
         group_permissions = getattr(identity, "group_permissions", None)
         service_permissions = getattr(identity, "service_permissions", None)
-        coverage = getattr(identity, "group_coverage", None)
+        coverage = getattr(identity, "legacy_coverage", None)
         self.group_permissions = (
             group_permissions if group_permissions is not None
             else (store.role_group_permission_names(user_id) if user_id else {}))
@@ -59,7 +59,7 @@ class ResourceAccess:
             else (store.service_permission_names(user_id) if user_id else {}))
         if coverage is None:
             self.coverage = frozenset(
-                store.coverage_group_ids(user_id, kind) if user_id else ())
+                store.legacy_coverage_group_ids(user_id, kind) if user_id else ())
         else:
             self.coverage = frozenset(coverage.get(kind, frozenset()))
 

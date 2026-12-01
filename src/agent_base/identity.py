@@ -41,6 +41,8 @@ class Identity:
     group_permissions: Mapping[str, frozenset[str]] | None = None
     service_permissions: Mapping[str, frozenset[str]] | None = None
     group_coverage: Mapping[str, frozenset[str]] | None = None
+    # 只有旧授权记录参与「有组覆盖即收窄」；新角色组开关是纯加法。
+    legacy_coverage: Mapping[str, frozenset[str]] | None = None
 
     @property
     def is_bootstrap(self) -> bool:
@@ -58,9 +60,10 @@ class Identity:
             return True
         if not self.can(permission):
             return False
-        if self.group_coverage is None:
+        narrowing = self.legacy_coverage if self.legacy_coverage is not None else self.group_coverage
+        if narrowing is None:
             return True
-        coverage = self.group_coverage.get(kind, frozenset())
+        coverage = narrowing.get(kind, frozenset())
         if coverage:
             return bool(group_id) and group_id in coverage
         return resource.get("domain_id") in self.domains
@@ -198,7 +201,7 @@ class IdentityResolver:
         domain = resolve_domain(request.headers.get("x-domain-id"), page=page, bootstrap=bootstrap,
                                 domains=domains, home_domain_id=home, enabled_domains=enabled)
         permissions = frozenset(BUILTIN_PERMISSIONS if bootstrap else gov.effective_permissions(user["id"], domain))
-        group_permissions = service_permissions = group_coverage = None
+        group_permissions = service_permissions = group_coverage = legacy_coverage = None
         if not bootstrap:
             user_id = user["id"]
             group_permissions = {
@@ -210,10 +213,14 @@ class IdentityResolver:
             group_coverage = {
                 kind: frozenset(gov.store.coverage_group_ids(user_id, kind))
                 for kind in ("service", "agent")}
+            legacy_coverage = {
+                kind: frozenset(gov.store.legacy_coverage_group_ids(user_id, kind))
+                for kind in ("service", "agent")}
         request.state.identity_trace_id = claims.get("jti") if claims else None
         return Identity(user["id"] if user else None, user["username"] if user else None,
                         "bootstrap" if bootstrap else user["user_type"], admin, home, domains, domain,
-                        permissions, mode, group_permissions, service_permissions, group_coverage)
+                        permissions, mode, group_permissions, service_permissions, group_coverage,
+                        legacy_coverage)
 
     @staticmethod
     def _loopback(request: Request) -> bool:

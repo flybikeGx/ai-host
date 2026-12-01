@@ -612,6 +612,41 @@ class ControlStore:
                 " ORDER BY u.username, p.name").fetchall()
         return [dict(row) for row in rows]
 
+    def legacy_permission_report(self) -> dict:
+        """旧权限模型残留：迁移前 dry-run 使用；不自动修改数据。"""
+        with self.connection() as conn:
+            domain_grants = [dict(row) for row in conn.execute(
+                "SELECT ur.id, u.username, r.name AS role_name, ur.domain_id"
+                " FROM user_roles ur JOIN users u ON u.id=ur.user_id"
+                " JOIN roles r ON r.id=ur.role_id"
+                " WHERE ur.is_active=1 AND ur.domain_id IS NOT NULL"
+                " ORDER BY u.username, r.name").fetchall()]
+            group_role_grants = [dict(row) for row in conn.execute(
+                "SELECT ur.id, u.username, r.name AS role_name, ur.group_id"
+                " FROM user_roles ur JOIN users u ON u.id=ur.user_id"
+                " JOIN roles r ON r.id=ur.role_id"
+                " WHERE ur.is_active=1 AND ur.group_id IS NOT NULL"
+                " ORDER BY u.username, r.name").fetchall()]
+            group_direct = [dict(row) for row in conn.execute(
+                "SELECT up.id, u.username, p.name AS permission, up.domain_id, up.group_id"
+                " FROM user_permissions up JOIN users u ON u.id=up.user_id"
+                " JOIN permissions p ON p.id=up.permission_id"
+                " WHERE up.is_active=1 AND up.effect='allow' AND up.group_id IS NOT NULL"
+                " ORDER BY u.username, p.name").fetchall()]
+            duplicates = [dict(row) for row in conn.execute(
+                "SELECT u.username, r.name AS role_name, COUNT(*) AS count"
+                " FROM user_roles ur JOIN users u ON u.id=ur.user_id"
+                " JOIN roles r ON r.id=ur.role_id"
+                " WHERE ur.is_active=1 GROUP BY ur.user_id, ur.role_id"
+                " HAVING COUNT(*) > 1 ORDER BY u.username, r.name").fetchall()]
+        return {
+            "legacy_domain_role_grants": domain_grants,
+            "legacy_group_role_grants": group_role_grants,
+            "legacy_group_direct_grants": group_direct,
+            "duplicate_active_role_grants": duplicates,
+            "deny_direct_grants": self.legacy_deny_grants(),
+        }
+
     def role_usage(self, role_id: str) -> dict:
         """角色的引用计数：活跃用户授权与 SSO 映射。删除前必须为 0。"""
         with self.connection() as conn:
@@ -746,10 +781,10 @@ class ControlStore:
         return result
 
     def coverage_group_ids(self, user_id: str, kind: str | None = None) -> set[str]:
-        """用户「被组覆盖」的分组集合，用于旧语义下的可见性收窄。
+        """用户拥有/覆盖的全部分组（角色组开关 ∪ 旧授权组），供 UI 聚合与部署可见性。
 
-        来源只有角色/旧授权记录上的 ``group_id``；个人直授只做加法，不参与收窄。
-        ``kind`` 过滤资源类型（service / agent），避免 Agent 组授权收窄服务可见性。
+        注意：RBAC 求值的“收窄”只看 ``legacy_coverage_group_ids``，新角色组开关
+        是纯加法；两者不能混用，否则加一个组会反而让用户失去其他资源。
         """
         now = time.time()
         with self.connection() as conn:
@@ -771,6 +806,23 @@ class ControlStore:
                 " AND (? IS NULL OR g.kind=?)",
                 (user_id, now, kind, kind, user_id, now, kind, kind,
                  user_id, now, kind, kind)).fetchall()
+        return {row[0] for row in rows if row[0]}
+
+    def legacy_coverage_group_ids(self, user_id: str, kind: str | None = None) -> set[str]:
+        """旧授权记录上的组收窄集合；新角色组不参与收窄。"""
+        now = time.time()
+        with self.connection() as conn:
+            rows = conn.execute(
+                "SELECT DISTINCT ur.group_id FROM user_roles ur"
+                " JOIN groups g ON g.id=ur.group_id"
+                " WHERE ur.user_id=? AND ur.is_active=1 AND ur.group_id IS NOT NULL"
+                " AND (ur.expires_at IS NULL OR ur.expires_at>?) AND (? IS NULL OR g.kind=?)"
+                " UNION"
+                " SELECT DISTINCT up.group_id FROM user_permissions up"
+                " JOIN groups g ON g.id=up.group_id"
+                " WHERE up.user_id=? AND up.is_active=1 AND up.group_id IS NOT NULL"
+                " AND (up.expires_at IS NULL OR up.expires_at>?) AND (? IS NULL OR g.kind=?)",
+                (user_id, now, kind, kind, user_id, now, kind, kind)).fetchall()
         return {row[0] for row in rows if row[0]}
 
     # ---- 分组 ----

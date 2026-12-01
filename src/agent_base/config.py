@@ -127,6 +127,8 @@ class Config:
     per_user_max_streams: int = 4
     file_hub: dict = field(default_factory=lambda: {"enabled": True})
     sandbox: dict = field(default_factory=dict)
+    # 允许服务注册引用的环境变量名白名单；空集合 = 不允许任何服务凭据。
+    service_credentials: frozenset[str] = field(default_factory=frozenset)
 
     def web_auth_mode(self) -> str:
         mode = os.environ.get("AGENT_BASE_WEB_AUTH", self.web.get("auth", "hybrid"))
@@ -179,7 +181,9 @@ class Config:
         web["forwarded_allow_ips"] = forwarded_allow_ips
         file_hub = _parse_file_hub(raw.get("file_hub", {}))
         sandbox = _parse_sandbox(raw.get("sandbox", {}))
-        result = cls(path, data, runtime, cap, guardian, oss=oss, web=web, file_hub=file_hub, sandbox=sandbox)
+        service_credentials = _parse_services(raw.get("services", {}))
+        result = cls(path, data, runtime, cap, guardian, oss=oss, web=web, file_hub=file_hub,
+                     sandbox=sandbox, service_credentials=service_credentials)
         result.web_auth_mode()
         result.per_user_max_turns = _web_limit(
             os.environ.get("AGENT_BASE_WEB_PER_USER_TURNS", web.get("per_user_max_turns", 8)),
@@ -247,6 +251,24 @@ def _parse_guardian(raw) -> dict:
             raise ValueError("guardian.timeout_seconds 必须在 60–86400 之间")
         result["timeout_seconds"] = raw["timeout_seconds"]
     return result
+
+
+def _parse_services(raw) -> frozenset[str]:
+    """服务注册可引用的环境变量白名单；默认空，避免随手引用进程里的任意密钥。"""
+    if not isinstance(raw, dict):
+        raise ValueError("services 必须是表")
+    unknown = set(raw) - {"credential_env"}
+    if unknown:
+        raise ValueError(f"services 包含不支持的字段：{sorted(unknown)}")
+    values = raw.get("credential_env", [])
+    if not isinstance(values, list) or not all(isinstance(item, str) for item in values):
+        raise ValueError("services.credential_env 必须是字符串数组")
+    extra = os.environ.get("AGENT_BASE_SERVICE_CREDENTIALS", "")
+    values = list(values) + [item.strip() for item in extra.split(",") if item.strip()]
+    for name in values:
+        if not re.fullmatch(r"[A-Z_a-z][A-Z_a-z0-9]*", name):
+            raise ValueError(f"services.credential_env 非法环境变量名：{name!r}")
+    return frozenset(values)
 
 
 def _parse_sandbox(raw) -> dict:
@@ -385,6 +407,10 @@ def initialize(path: Path, *, engine: str = "dsh", command: str | None = None) -
         '# client_id = "agent-base"\n'
         '# client_secret = "..."  # 可选；本地 mock / 自检留空\n'
         '# redirect_uri = "https://agentbase.internal.example.com/api/auth/oss/browser/callback"  # 必须与 OSS 侧登记白名单一致\n'
+        '\n'
+        '# 服务注册凭据白名单（可选）：只有列出的环境变量可被 credential_ref 引用；默认不允许。\n'
+        '# [services]\n'
+        '# credential_env = ["SERVICE_TOKEN"]\n'
         '\n'
         '# Web 服务（可选）：\n'
         '# [web]\n'

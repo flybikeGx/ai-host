@@ -41,6 +41,9 @@ class Gateway:
         service = self.registry.store.get_service(service_id)
         if service["status"] != "active":
             raise PermissionError("服务不可用")
+        if service["transport"] == "embedded" and identity is not None \
+                and not (identity.platform_admin or identity.is_bootstrap):
+            raise PermissionError("只有平台管理员可以调用嵌入式服务")
         access = (ResourceAccess(self.registry.store, identity, kind="service")
                   if identity is not None else None)
         if access is not None and not access.can("service.read", service):
