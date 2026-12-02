@@ -1,210 +1,290 @@
-"""OIDC 依赖方（Relying Party）：浏览器授权码 + PKCE 登录客户端。
+"""OSS 代理 + client_code 轮询登录客户端（Relying Party 侧）。
 
-对应真实内网链路的 ``browser_login.py``：不再硬编码华为授权地址，而是从
-``{endpoint}/.well-known/openid-configuration`` 发现授权/token 端点；每次登录
-生成独立的 ``state``/``nonce``/PKCE ``verifier``，并按 ``state`` 隔离进行中的
-登录（``BrowserLoginManager`` 是每次登录的状态容器，不是进程级单例）。
+内网链路不再走「平台回调页 + OIDC 授权码 + PKCE」，而是：
 
-流程：``start()`` 返回授权地址 → 用户授权后 OP 302 回跳 redirect_uri（带 code+state）
-→ ``resolve(code, state)`` 用 verifier 换 code、验 id_token，并从 userinfo 取回
-工号/部门/区域，返回可直接建号的身份；不再回查 CodeAgent CLI。
+1. 平台生成 ``client_code``，把 ``{callback_url}?client_code=…`` 作为 ``redirect_url``
+   拼进 SSO 授权页（``authorize_url``）；
+2. 浏览器跳转 SSO 授权页，用户完成认证后 SSO 回跳 CodeAgent CLI 内网固定地址；
+3. 平台用 ``client_code`` 轮询 ``get_token_url`` 拿 token；
+4. 再用 token 调 ``get_user_detail_url`` 取工号/部门/姓名；
+5. 上层 ``login_with_identity`` 建号/映射/发会话，成功后 ``succeed()``。
+
+``OssProxyLoginManager`` 本身无状态：进行中的登录持久化到 ``store``（Web 端注入
+SQLite，CLI 自检/单测注入内存），因此多 worker / 重启后仍能按 ``client_code`` 恢复，
+不再依赖进程级单例的内存字典。
 """
 from __future__ import annotations
 
+import json
 import secrets
+import sqlite3
 import time
 import urllib.parse
+from contextlib import contextmanager
 from dataclasses import dataclass
+from pathlib import Path
 
 import httpx
 
-from .oidc import b64url_decode, pkce_challenge, pkce_verifier, split_jwt, verify_hs256
+from .config import CALLBACK_PATH, GET_TOKEN_PATH, GET_USER_DETAIL_PATH
 
 
-@dataclass
-class PendingLogin:
-    state: str
-    nonce: str
-    verifier: str
-    redirect_uri: str
-    created: float
-    resolved: str | None = None   # 成功后的 user_id
-    error: str | None = None
+class LoginStore:
+    """进行中登录的持久化抽象；实现方负责跨进程/重启存活。"""
+
+    def put(self, client_code: str, created: float) -> None:  # pragma: no cover - 接口
+        raise NotImplementedError
+
+    def get(self, client_code: str) -> dict | None:  # pragma: no cover - 接口
+        raise NotImplementedError
+
+    def update(self, client_code: str, **fields) -> None:  # pragma: no cover - 接口
+        raise NotImplementedError
+
+    def delete(self, client_code: str) -> None:  # pragma: no cover - 接口
+        raise NotImplementedError
+
+    def prune(self, deadline: float) -> None:  # pragma: no cover - 接口
+        raise NotImplementedError
 
 
-class BrowserLoginManager:
-    """按 ``state`` 隔离的浏览器登录管理器。"""
+_PENDING_FIELDS = ("client_code", "created", "status", "user_id", "error", "identity")
 
-    def __init__(self, endpoint: str, *, client_id: str, redirect_uri: str,
-                 client_secret: str | None = None,
-                 discovery_path: str = "/.well-known/openid-configuration",
+
+def _blank(client_code: str, created: float) -> dict:
+    return {"client_code": client_code, "created": created, "status": "pending",
+            "user_id": None, "error": None, "identity": None}
+
+
+class MemoryLoginStore(LoginStore):
+    """单进程内存实现；CLI 自检与单测用。"""
+
+    def __init__(self):
+        self._rows: dict[str, dict] = {}
+
+    def put(self, client_code: str, created: float) -> None:
+        self._rows[client_code] = _blank(client_code, created)
+
+    def get(self, client_code: str) -> dict | None:
+        return self._rows.get(client_code)
+
+    def update(self, client_code: str, **fields) -> None:
+        row = self._rows.get(client_code)
+        if row is not None:
+            row.update(fields)
+
+    def delete(self, client_code: str) -> None:
+        self._rows.pop(client_code, None)
+
+    def prune(self, deadline: float) -> None:
+        for code in [c for c, row in self._rows.items() if row["created"] < deadline]:
+            self._rows.pop(code, None)
+
+
+class SqliteLoginStore(LoginStore):
+    """SQLite 持久化实现；Web 应用注入，规避进程级单例的内存态丢失。"""
+
+    def __init__(self, root: Path):
+        root.mkdir(parents=True, exist_ok=True, mode=0o700)
+        self.db = root / "oss_login.sqlite"
+        with self.connection() as conn:
+            conn.execute("""CREATE TABLE IF NOT EXISTS oss_login_pending(
+                client_code TEXT PRIMARY KEY, created REAL NOT NULL,
+                status TEXT NOT NULL DEFAULT 'pending', user_id TEXT,
+                error TEXT, identity TEXT)""")
+
+    @contextmanager
+    def connection(self):
+        conn = sqlite3.connect(self.db, timeout=30)
+        conn.row_factory = sqlite3.Row
+        try:
+            yield conn
+            conn.commit()
+        except BaseException:
+            conn.rollback()
+            raise
+        finally:
+            conn.close()
+
+    def put(self, client_code: str, created: float) -> None:
+        with self.connection() as conn:
+            conn.execute("INSERT OR REPLACE INTO oss_login_pending(client_code, created, status)"
+                         " VALUES(?,?, 'pending')", (client_code, created))
+
+    def get(self, client_code: str) -> dict | None:
+        with self.connection() as conn:
+            row = conn.execute("SELECT * FROM oss_login_pending WHERE client_code=?",
+                               (client_code,)).fetchone()
+        if row is None:
+            return None
+        record = {key: row[key] for key in _PENDING_FIELDS if key in row.keys()}
+        if record.get("identity"):
+            record["identity"] = json.loads(record["identity"])
+        return record
+
+    def update(self, client_code: str, **fields) -> None:
+        data: dict[str, object] = {}
+        for key, value in fields.items():
+            if key in {"status", "user_id", "error"}:
+                data[key] = value
+            elif key == "identity":
+                data["identity"] = json.dumps(value, ensure_ascii=False) if value is not None else None
+        if not data:
+            return
+        with self.connection() as conn:
+            conn.execute(f"UPDATE oss_login_pending SET {','.join(k + '=?' for k in data)}"
+                         " WHERE client_code=?", (*data.values(), client_code))
+
+    def delete(self, client_code: str) -> None:
+        with self.connection() as conn:
+            conn.execute("DELETE FROM oss_login_pending WHERE client_code=?", (client_code,))
+
+    def prune(self, deadline: float) -> None:
+        with self.connection() as conn:
+            conn.execute("DELETE FROM oss_login_pending WHERE created<?", (deadline,))
+
+
+@dataclass(frozen=True)
+class OssProxyConfig:
+    authorize_url: str
+    callback_url: str
+    get_token_url: str
+    get_user_detail_url: str
+    client_id: str
+    scope: str
+    scope_resource: str
+
+
+def derive_urls(endpoint: str) -> tuple[str, str, str]:
+    """由 CodeAgent CLI 代理基址派生 callback/getToken/getUserDetail 固定路径。"""
+    base = endpoint.rstrip("/")
+    return (f"{base}{CALLBACK_PATH}", f"{base}{GET_TOKEN_PATH}",
+            f"{base}{GET_USER_DETAIL_PATH}")
+
+
+class OssProxyLoginManager:
+    """按 ``client_code`` 隔离的 OSS 代理登录管理器；状态全部落 store。"""
+
+    def __init__(self, *, authorize_url: str, client_id: str, scope: str,
+                 scope_resource: str, callback_url: str, get_token_url: str,
+                 get_user_detail_url: str, store: LoginStore | None = None,
                  http_transport=None, timeout: float = 10.0, ttl: float = 600.0):
-        self.endpoint = endpoint.rstrip("/")
+        self.authorize_url = authorize_url.rstrip("/")
         self.client_id = client_id
-        self.redirect_uri = redirect_uri
-        self.client_secret = client_secret
-        self.discovery_path = discovery_path
+        self.scope = scope
+        self.scope_resource = scope_resource
+        self.callback_url = callback_url.rstrip("/")
+        self.get_token_url = get_token_url
+        self.get_user_detail_url = get_user_detail_url
+        self.store = store or MemoryLoginStore()
         self.http_transport = http_transport
         self.timeout = timeout
         self.ttl = ttl
-        self._pending: dict[str, PendingLogin] = {}
-        self._discovery: dict | None = None
-        self._jwks: dict | None = None
+
+    @classmethod
+    def from_oss(cls, oss: dict, *, store: LoginStore | None = None, http_transport=None) -> "OssProxyLoginManager":
+        callback_url, get_token_url, get_user_detail_url = derive_urls(oss["endpoint"])
+        return cls(
+            authorize_url=oss["authorize_url"], client_id=oss.get("client_id", "agent-base"),
+            scope=oss.get("scope", "1000"), scope_resource=oss.get("scope_resource", "devuc"),
+            callback_url=callback_url, get_token_url=get_token_url,
+            get_user_detail_url=get_user_detail_url, store=store, http_transport=http_transport)
 
     def _client(self) -> httpx.Client:
         return httpx.Client(timeout=self.timeout, trust_env=False, transport=self.http_transport)
 
-    def discovery(self) -> dict:
-        if self._discovery is None:
-            try:
-                with self._client() as client:
-                    response = client.get(f"{self.endpoint}{self.discovery_path}")
-            except httpx.HTTPError as error:
-                raise ValueError(f"OSS 发现文档不可达：{type(error).__name__}") from error
-            if response.status_code != 200:
-                raise ValueError("OSS 发现文档不可用")
-            self._discovery = response.json()
-        return self._discovery
-
-    def _jwks_keys(self) -> list[dict]:
-        if self._jwks is None:
-            uri = self.discovery().get("jwks_uri")
-            if not uri:
-                raise ValueError("发现文档缺少 jwks_uri")
-            with self._client() as client:
-                response = client.get(uri)
-            if response.status_code != 200:
-                raise ValueError("OSS JWKS 不可用")
-            self._jwks = response.json()
-        return self._jwks.get("keys", [])
-
-    def _prune(self):
-        deadline = time.time() - self.ttl
-        for state in [key for key, item in self._pending.items() if item.created < deadline]:
-            self._pending.pop(state, None)
-
     def start(self) -> dict:
-        """发起一次登录，返回 ``{state, authorize_url, redirect_uri}``。"""
-        self._prune()
-        state = secrets.token_urlsafe(24)
-        nonce = secrets.token_urlsafe(24)
-        verifier = pkce_verifier()
-        self._pending[state] = PendingLogin(state=state, nonce=nonce, verifier=verifier,
-                                            redirect_uri=self.redirect_uri, created=time.time())
-        return {"state": state, "authorize_url": self._authorize_url(state, nonce, verifier),
-                "redirect_uri": self.redirect_uri}
+        """发起一次登录，返回 ``{client_code, authorize_url, callback_url}``。"""
+        self.store.prune(time.time() - self.ttl)
+        client_code = secrets.token_urlsafe(24)
+        self.store.put(client_code, time.time())
+        return {"client_code": client_code,
+                "authorize_url": self._authorize_url(client_code),
+                "callback_url": f"{self.callback_url}?client_code={urllib.parse.quote(client_code)}"}
 
-    def _authorize_url(self, state: str, nonce: str, verifier: str) -> str:
-        endpoint = self.discovery().get("authorization_endpoint")
-        if not endpoint:
-            raise ValueError("发现文档缺少 authorization_endpoint")
+    def _authorize_url(self, client_code: str) -> str:
+        redirect_url = f"{self.callback_url}?client_code={urllib.parse.quote(client_code)}"
         params = urllib.parse.urlencode({
             "client_id": self.client_id,
-            "redirect_uri": self.redirect_uri,
+            "redirect_url": redirect_url,
+            "scope": self.scope,
             "response_type": "code",
-            "scope": "openid profile",
-            "state": state,
-            "nonce": nonce,
-            "code_challenge": pkce_challenge(verifier),
-            "code_challenge_method": "S256",
+            "scope_resource": self.scope_resource,
         })
-        return f"{endpoint}?{params}"
+        return f"{self.authorize_url}?{params}"
 
-    def status(self, state: str) -> dict:
-        pending = self._pending.get(state)
+    def status(self, client_code: str) -> dict:
+        pending = self.store.get(client_code)
         if pending is None:
             return {"status": "unknown"}
-        if pending.resolved:
-            return {"status": "authenticated", "user_id": pending.resolved}
-        if pending.error:
-            return {"status": "error", "detail": pending.error}
+        if pending["status"] == "authenticated":
+            return {"status": "authenticated", "user_id": pending["user_id"]}
+        if pending["status"] == "error":
+            return {"status": "error", "detail": pending["error"]}
         return {"status": "pending"}
 
-    def resolve(self, code: str, state: str) -> dict:
-        """用 PKCE verifier 换 code，验 id_token，并从 userinfo 取身份。
+    def exchange(self, client_code: str) -> dict | None:
+        """轮询 getToken → getUserDetail，返回身份；尚未回调完成返回 ``None``。
 
-        返回 ``{sub, w3account, department, region}``：``sub`` 来自 id_token，
-        ``w3account`` 优先取 userinfo 的 ``w3account``（缺省回落 ``sub``），
-        ``department``/``region``/``name`` 取 userinfo 的同名字段（``departmentPath`` 兼容旧环境）。
-        协议失败会记录到该 state 并抛 ``ValueError``；成功则由上层映射/建号并
-        调用 ``succeed()``。
+        失败（未知 client_code / token 无效 / 缺工号）抛 ``ValueError``；成功取到的
+        身份缓存在 store 里，重复轮询不会再次请求 OSS。
         """
-        pending = self._pending.get(state)
+        pending = self.store.get(client_code)
         if pending is None:
-            raise ValueError("未知的登录 state")
-        discovery = self.discovery()
-        token_endpoint = discovery.get("token_endpoint")
-        if not token_endpoint:
-            return self._fail(pending, "发现文档缺少 token_endpoint")
+            raise ValueError("未知的 client_code")
+        if pending["status"] == "authenticated":
+            return pending.get("identity") or {}
+        if pending["status"] == "error":
+            raise ValueError(pending["error"])
+        if pending["created"] + self.ttl < time.time():
+            self.store.update(client_code, status="error", error="登录已超时，请重试")
+            raise ValueError("登录已超时，请重试")
+        if pending.get("identity"):
+            return pending["identity"]
+        token = self._get_token(client_code)
+        if token is None:
+            return None
+        identity = self._get_user_detail(token)
+        self.store.update(client_code, identity=identity)
+        return identity
+
+    def _get_token(self, client_code: str) -> str | None:
         try:
             with self._client() as client:
-                response = client.post(token_endpoint, data={
-                    "client_id": self.client_id, "grant_type": "authorization_code",
-                    "code": code, "redirect_uri": pending.redirect_uri,
-                    "code_verifier": pending.verifier,
-                })
+                response = client.get(self.get_token_url, params={"client_code": client_code})
         except httpx.HTTPError as error:
-            return self._fail(pending, f"OSS token 端点不可达：{type(error).__name__}")
+            raise ValueError(f"OSS getToken 不可达：{type(error).__name__}") from error
+        if response.status_code == 404:
+            return None  # SSO 尚未回跳完成
         if response.status_code != 200:
-            return self._fail(pending, "code 交换失败：授权码无效或已过期")
-        tokens = response.json()
-        if "access_token" not in tokens or "id_token" not in tokens:
-            return self._fail(pending, "token 端点响应缺少 access_token/id_token")
-        try:
-            claims = self._verify_id_token(tokens["id_token"], pending, discovery["issuer"])
-        except ValueError as error:
-            return self._fail(pending, str(error))
-        userinfo = self._userinfo(tokens["access_token"])
-        sub = claims["sub"]
-        attributes = {**claims, **(userinfo or {})}
-        return {"sub": sub,
-                "w3account": attributes.get("w3account") or sub,
-                # 真实内网返回 department；departmentPath 作为旧环境兼容回落。
-                "department": attributes.get("department") or attributes.get("departmentPath") or "",
-                "region": attributes.get("region", ""),
-                "name": attributes.get("name", ""),
-                "attributes": attributes,
-                # 区分「userinfo 取失败」与「取到了但没有部门」。
-                "attributes_available": userinfo is not None}
+            raise ValueError("OSS getToken 失败")
+        payload = response.json()
+        token = payload.get("token") or payload.get("access_token")
+        if not token:
+            raise ValueError("OSS getToken 响应缺少 token")
+        return token
 
-    def _userinfo(self, access_token: str) -> dict | None:
-        """凭 access_token 取回 OIDC userinfo；失败返回 ``None``（区别于空响应）。"""
-        uri = self.discovery().get("userinfo_endpoint")
-        if not uri:
-            return None
+    def _get_user_detail(self, token: str) -> dict:
         try:
             with self._client() as client:
-                response = client.get(uri, headers={"Authorization": f"Bearer {access_token}"})
-        except httpx.HTTPError:
-            return None
+                response = client.post(self.get_user_detail_url, headers={"X-Auth-Token": token})
+        except httpx.HTTPError as error:
+            raise ValueError(f"OSS 服务不可达：{type(error).__name__}") from error
         if response.status_code != 200:
-            return None
-        try:
-            payload = response.json()
-        except ValueError:
-            return None
-        return payload if isinstance(payload, dict) else None
+            raise ValueError("OSS token 无效或已过期")
+        data = (response.json() or {}).get("data") or {}
+        w3account = data.get("w3account")
+        if not w3account:
+            raise ValueError("OSS 身份回查缺少工号")
+        # 修复：真实内网返回 department（不是 departmentPath）。
+        return {"w3account": w3account,
+                "department": data.get("department", ""),
+                "region": data.get("region", ""),
+                "name": data.get("name", ""),
+                "attributes_available": True}
 
-    def _verify_id_token(self, id_token: str, pending: PendingLogin, issuer: str) -> dict:
-        header = split_jwt(id_token)[0]
-        key = next((item for item in self._jwks_keys() if item.get("kid") == header.get("kid")), None)
-        if key is None:
-            raise ValueError("JWKS 缺少匹配的 kid")
-        if key.get("kty") != "oct":
-            raise ValueError("不支持的 JWK 类型")
-        return verify_hs256(id_token, b64url_decode(key["k"]), iss=issuer,
-                            aud=self.client_id, nonce=pending.nonce)
+    def succeed(self, client_code: str, user_id: str):
+        self.store.update(client_code, status="authenticated", user_id=user_id)
 
-    def _fail(self, pending: PendingLogin, detail: str):
-        pending.error = detail
-        raise ValueError(detail)
-
-    def succeed(self, state: str, user_id: str):
-        pending = self._pending.get(state)
-        if pending is not None:
-            pending.resolved = user_id
-
-    def fail(self, state: str, detail: str):
-        pending = self._pending.get(state)
-        if pending is not None:
-            pending.error = detail
+    def fail(self, client_code: str, detail: str):
+        self.store.update(client_code, status="error", error=detail)

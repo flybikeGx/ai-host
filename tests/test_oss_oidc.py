@@ -1,133 +1,105 @@
-"""模拟 OIDC Provider 与 BrowserLoginManager 的 PKCE 授权码流程与约束验证。
+"""OSS 代理 + client_code 轮询流程与约束验证。
 
-覆盖：发现文档、完整 code 交换、PKCE(S256) 必填、redirect_uri 白名单、授权码
-单次使用、错误 code_verifier 拒绝、按 state 隔离。
+覆盖：模拟代理端点（authorize/callback/getToken/getUserDetail）、完整 client_code
+轮询、授权前 pending、未知 client_code 报错、SQLite store 跨实例恢复。
 """
 from __future__ import annotations
 
 import re
-import urllib.parse
+import socket
+import threading
+import time
 
-import httpx
 import pytest
 from fastapi.testclient import TestClient
 
-from agent_base.sso.browser_login import BrowserLoginManager
+from agent_base.sso.browser_login import (MemoryLoginStore, OssProxyLoginManager,
+                                          SqliteLoginStore)
 from agent_base.sso.mock_oss import create_app
-from agent_base.sso.oidc import pkce_challenge, pkce_verifier
 
-CALLBACK = "http://127.0.0.1:8765/api/auth/oss/browser/callback"
-
-
-def _start_authorize(client: TestClient, **overrides):
-    verifier = pkce_verifier()
-    params = {"client_id": "agent-base", "redirect_uri": CALLBACK, "response_type": "code",
-              "scope": "openid profile", "state": "state-abcdefgh", "nonce": "nonce-xyz",
-              "code_challenge": pkce_challenge(verifier), "code_challenge_method": "S256"}
-    params.update(overrides)
-    return client.get("/auth/authorize", params=params, follow_redirects=False), verifier
+CALLBACK = "http://testserver/codAgentPro/oauth/callback"
 
 
-def _login_and_get_code(client: TestClient, authorize_response) -> tuple[str, str]:
-    match = re.search(r'name="login_id" value="([^"]+)"', authorize_response.text)
+def _manager(endpoint: str, *, store=None) -> OssProxyLoginManager:
+    return OssProxyLoginManager(
+        authorize_url=f"{endpoint}/ssoproxysvr/oauth2/authorize", client_id="agent-base",
+        scope="1000", scope_resource="devuc",
+        callback_url=f"{endpoint}/codAgentPro/oauth/callback",
+        get_token_url=f"{endpoint}/codAgentPro/oauth/getToken",
+        get_user_detail_url=f"{endpoint}/codAgentPro/auth/internal/getUserDetail",
+        store=store)
+
+
+def _authorize(client: TestClient, client_code: str = "clientcode-123"):
+    redirect_url = f"{CALLBACK}?client_code={client_code}"
+    page = client.get("/ssoproxysvr/oauth2/authorize", params={
+        "client_id": "agent-base", "redirect_url": redirect_url, "scope": "1000",
+        "response_type": "code", "scope_resource": "devuc"})
+    match = re.search(r'name="login_id" value="([^"]+)"', page.text)
     assert match, "授权页缺少 login_id 隐藏字段"
-    submitted = client.post("/auth/authorize",
+    submitted = client.post("/ssoproxysvr/oauth2/authorize",
                             data={"login_id": match.group(1), "account": "w000001",
                                   "password": "demo-pass-1"}, follow_redirects=False)
     assert submitted.status_code == 302, submitted.text
-    query = urllib.parse.parse_qs(urllib.parse.urlparse(submitted.headers["location"]).query)
-    return query["code"][0], query["state"][0]
+    assert submitted.headers["location"] == redirect_url
 
 
-def _token_data(code: str, verifier: str) -> dict:
-    return {"client_id": "agent-base", "grant_type": "authorization_code",
-            "code": code, "redirect_uri": CALLBACK, "code_verifier": verifier}
-
-
-def test_discovery_and_full_pkce_exchange():
-    app = create_app(redirect_uris=[CALLBACK])
+def test_mock_proxy_endpoints():
+    app = create_app()
     client = TestClient(app)
+    _authorize(client)
 
-    discovery = client.get("/.well-known/openid-configuration").json()
-    assert discovery["issuer"].startswith("http://")
-    assert discovery["authorization_endpoint"].endswith("/auth/authorize")
-    assert discovery["token_endpoint"].endswith("/auth/token")
-    assert discovery["jwks_uri"].endswith("/.well-known/jwks.json")
-    assert discovery["code_challenge_methods_supported"] == ["S256"]
-
-    response, verifier = _start_authorize(client)
-    code, state = _login_and_get_code(client, response)
-    assert state == "state-abcdefgh"
-
-    token_resp = client.post("/auth/token", data=_token_data(code, verifier))
-    assert token_resp.status_code == 200, token_resp.text
-    tokens = token_resp.json()
-    assert tokens["access_token"] and tokens["id_token"]
-    assert tokens["token_type"] == "Bearer"
-
-    detail = client.get("/auth/userinfo", headers={"Authorization": "Bearer " + tokens["access_token"]})
-    assert detail.json()["w3account"] == "w000001"
-    assert detail.json()["department"] == "平台部"
-    assert detail.json()["name"] == "王伟"
+    assert client.get("/codAgentPro/oauth/callback?client_code=clientcode-123").status_code == 200
+    token = client.get("/codAgentPro/oauth/getToken?client_code=clientcode-123").json()["token"]
+    detail = client.post("/codAgentPro/auth/internal/getUserDetail",
+                         headers={"X-Auth-Token": token}).json()["data"]
+    assert detail["w3account"] == "w000001"
+    assert detail["department"] == "平台部"
+    assert detail["name"] == "王伟"
+    assert detail["region"] == "y"
+    # 未授权的 client_code 轮询返回 404（pending）。
+    assert client.get("/codAgentPro/oauth/getToken?client_code=unknown").status_code == 404
 
 
-def test_authorize_rejects_missing_pkce_challenge():
-    app = create_app(redirect_uris=[CALLBACK])
+def test_mock_authorize_rejects_unknown_client_id():
+    app = create_app()
     client = TestClient(app)
-    response, _ = _start_authorize(client, code_challenge="")
-    assert response.status_code == 302
-    assert "error=invalid_request" in response.headers["location"]
+    resp = client.get("/ssoproxysvr/oauth2/authorize", params={
+        "client_id": "wrong", "redirect_url": f"{CALLBACK}?client_code=c",
+        "scope": "1000", "response_type": "code", "scope_resource": "devuc"})
+    assert resp.status_code == 400
 
 
-def test_authorize_rejects_unknown_redirect_uri():
-    app = create_app(redirect_uris=[CALLBACK])
-    client = TestClient(app)
-    response, _ = _start_authorize(client, redirect_uri="http://evil.invalid/callback")
-    assert response.status_code == 400
-
-
-def test_token_rejects_wrong_code_verifier():
-    app = create_app(redirect_uris=[CALLBACK])
-    client = TestClient(app)
-    response, _ = _start_authorize(client)
-    code, _ = _login_and_get_code(client, response)
-    token_resp = client.post("/auth/token", data=_token_data(code, "wrong-verifier-000000000000000000000000"))
-    assert token_resp.status_code == 400
-
-
-def test_authorization_code_single_use():
-    app = create_app(redirect_uris=[CALLBACK])
-    client = TestClient(app)
-    response, verifier = _start_authorize(client)
-    code, _ = _login_and_get_code(client, response)
-    data = _token_data(code, verifier)
-    assert client.post("/auth/token", data=data).status_code == 200
-    assert client.post("/auth/token", data=data).status_code == 400
-
-
-def test_manager_state_isolation():
-    manager = BrowserLoginManager("http://127.0.0.1:1", client_id="agent-base", redirect_uri=CALLBACK)
+def test_manager_state_isolation_and_unknown_client_code():
+    manager = _manager("http://127.0.0.1:1", store=MemoryLoginStore())
     assert manager.status("unknown")["status"] == "unknown"
-    with pytest.raises(ValueError, match="未知的登录 state"):
-        manager.resolve("code", "unknown")
-    manager.fail("unknown", "boom")  # 不存在的 state 上失败是空操作，不崩溃
+    with pytest.raises(ValueError, match="未知的 client_code"):
+        manager.exchange("unknown")
+    manager.fail("unknown", "boom")  # 不存在的 client_code 上失败是空操作，不崩溃
     assert manager.status("unknown")["status"] == "unknown"
+
+
+def test_sqlite_store_survives_manager_restart(tmp_path):
+    store = SqliteLoginStore(tmp_path)
+    started = _manager("http://127.0.0.1:1", store=store).start()
+    client_code = started["client_code"]
+    # 新 manager 实例共享同一 SQLite 文件，仍能读到同一 pending 登录（修复进程级单例）。
+    second = _manager("http://127.0.0.1:1", store=SqliteLoginStore(tmp_path))
+    assert second.status(client_code)["status"] == "pending"
+    second.succeed(client_code, "user-1")
+    assert _manager("http://127.0.0.1:1", store=SqliteLoginStore(tmp_path)).status(client_code) \
+        == {"status": "authenticated", "user_id": "user-1"}
 
 
 def test_manager_full_flow_against_live_mock():
-    import socket
-    import threading
-    import time
-
-    import uvicorn
-
     sock = socket.socket()
     sock.bind(("127.0.0.1", 0))
     port = sock.getsockname()[1]
     sock.close()
     endpoint = f"http://127.0.0.1:{port}"
 
-    app = create_app(redirect_uris=[CALLBACK])
+    import uvicorn
+    app = create_app()
     server = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=port, log_level="error"))
     thread = threading.Thread(target=server.run, daemon=True)
     thread.start()
@@ -137,24 +109,33 @@ def test_manager_full_flow_against_live_mock():
         time.sleep(0.05)
     assert server.started
     try:
-        manager = BrowserLoginManager(endpoint, client_id="agent-base", redirect_uri=CALLBACK)
+        manager = _manager(endpoint)
         started = manager.start()
-        assert started["authorize_url"].startswith(endpoint + "/auth/authorize")
-        assert manager.start()["state"] != started["state"]  # 每次登录独立 state
+        assert started["authorize_url"].startswith(endpoint + "/ssoproxysvr/oauth2/authorize")
+        import urllib.parse
+        parsed = urllib.parse.urlparse(started["authorize_url"])
+        redirect_url = urllib.parse.parse_qs(parsed.query)["redirect_url"][0]
+        assert f"client_code={started['client_code']}" in redirect_url
+        assert manager.start()["client_code"] != started["client_code"]  # 每次独立 client_code
+
+        # 授权前轮询 → pending（getToken 404）
+        assert manager.exchange(started["client_code"]) is None
+
+        import httpx
         with httpx.Client(follow_redirects=False, timeout=10) as client:
             page = client.get(started["authorize_url"])
             match = re.search(r'name="login_id" value="([^"]+)"', page.text)
-            submitted = client.post(f"{endpoint}/auth/authorize",
+            submitted = client.post(f"{endpoint}/ssoproxysvr/oauth2/authorize",
                                     data={"login_id": match.group(1), "account": "w000001",
                                           "password": "demo-pass-1"})
-            query = urllib.parse.parse_qs(urllib.parse.urlparse(submitted.headers["location"]).query)
-        identity = manager.resolve(query["code"][0], query["state"][0])
-        assert identity["sub"] == "w000001"
+            assert submitted.status_code == 302
+
+        identity = manager.exchange(started["client_code"])
         assert identity["w3account"] == "w000001"
         assert identity["department"] == "平台部"
         assert identity["name"] == "王伟"
         assert identity["region"] == "y"
-        assert manager.status(started["state"])["status"] == "pending"  # resolve 不标记完成
+        assert manager.status(started["client_code"])["status"] == "pending"  # exchange 不标记完成
     finally:
         server.should_exit = True
         thread.join(timeout=5)

@@ -1,35 +1,28 @@
-"""SSO 浏览器登录路由；与本地密码登录分离，便于内外网替换本目录。"""
+"""SSO 浏览器登录路由；与本地密码登录分离，便于内外网替换本目录。
+
+OSS 代理 + client_code 轮询链路：平台只有 ``/start``（生成 client_code、返回授权页）
+与 ``/status``（轮询 getToken/getUserDetail → 建号/映射 → 发会话）两个端点；SSO 授权
+后的回跳发生在 CodeAgent CLI 内网固定地址，不再回到平台。
+"""
 from __future__ import annotations
 
 from fastapi import HTTPException, Request
-from fastapi.responses import HTMLResponse, JSONResponse
+from fastapi.responses import JSONResponse
 
-from .browser_login import BrowserLoginManager
-
-
-def _callback_page(ok: bool, detail: str) -> str:
-    title = "登录成功" if ok else "登录失败"
-    message = "登录成功，正在关闭窗口…" if ok else (detail or "登录失败，请返回原页面重试")
-    return f"""<!doctype html>
-<html lang="zh"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>{title}</title>
-<style>body{{font-family:system-ui,sans-serif;display:flex;justify-content:center;align-items:center;min-height:100vh;margin:0;background:#f4f5f7;color:#333}}</style>
-<script>
-try{{window.opener&&window.opener.postMessage({{type:'agent-base-sso',ok:{'true' if ok else 'false'}}},location.origin);}}catch(e){{}}
-setTimeout(function(){{window.close();}},{'800' if ok else '4000'});
-</script>
-<p>{message}</p></html>"""
+from .browser_login import OssProxyLoginManager, SqliteLoginStore
 
 
 def register(app, browser, config) -> None:
-    """注册 SSO 路由；``browser`` 是共享的 BrowserAuth 会话管理器。"""
+    """注册 SSO 路由；``browser`` 是共享的 BrowserAuth 会话管理器。
+
+    ``config`` 为完整 Config：``config.oss`` 提供 OSS 配置，``config.data`` 提供
+    持久化目录。pending 登录写入 SQLite，多 worker/重启后仍可按 client_code 恢复。
+    """
     manager = None
     if config is not None:
         oss = getattr(config, "oss", None) or {}
-        if oss.get("endpoint") and oss.get("redirect_uri"):
-            manager = BrowserLoginManager(
-                oss["endpoint"], client_id=oss.get("client_id", "agent-base"),
-                redirect_uri=oss["redirect_uri"], client_secret=oss.get("client_secret"))
+        if oss.get("endpoint") and oss.get("authorize_url"):
+            manager = OssProxyLoginManager.from_oss(oss, store=SqliteLoginStore(config.data))
     browser.login_manager = manager
 
     def response(value):
@@ -41,35 +34,20 @@ def register(app, browser, config) -> None:
             raise HTTPException(401, "未配置 OSS 浏览器登录")
         return response(browser.login_manager.start())
 
-    @app.get("/api/auth/oss/browser/callback")
-    def browser_callback(code: str = "", state: str = "", error: str = "", error_description: str = ""):
+    @app.get("/api/auth/oss/browser/status")
+    def browser_status(client_code: str, request: Request):
         if browser.login_manager is None:
-            return HTMLResponse(_callback_page(False, "未配置 OSS 浏览器登录"))
-        if error:
-            browser.login_manager.fail(state, error_description or error)
-            return HTMLResponse(_callback_page(False, error_description or error))
+            raise HTTPException(401, "未配置 OSS 浏览器登录")
         try:
-            identity = browser.login_manager.resolve(code, state)
+            identity = browser.login_manager.exchange(client_code)
         except ValueError as exc:
-            return HTMLResponse(_callback_page(False, str(exc)))
+            raise HTTPException(401, str(exc))
+        if identity is None:
+            return response({"status": "pending"})
         try:
             account = browser.gov.login_with_identity(identity)["user"]
         except ValueError as exc:
-            browser.login_manager.fail(state, str(exc))
-            return HTMLResponse(_callback_page(False, str(exc)))
-        if account.get("huawei_w3account") != identity["sub"]:
-            browser.login_manager.fail(state, "OIDC 身份与 id_token 工号不一致")
-            return HTMLResponse(_callback_page(False, "身份与 id_token 不一致"))
-        browser.login_manager.succeed(state, account["id"])
-        return HTMLResponse(_callback_page(True, ""))
-
-    @app.get("/api/auth/oss/browser/status")
-    def browser_status(state: str, request: Request):
-        if browser.login_manager is None:
-            raise HTTPException(401, "未配置 OSS 浏览器登录")
-        result = browser.login_manager.status(state)
-        if result["status"] == "authenticated":
-            return browser.establish(request, result["user_id"])
-        if result["status"] == "error":
-            raise HTTPException(401, result.get("detail") or "登录失败")
-        return response({"status": "pending"})
+            browser.login_manager.fail(client_code, str(exc))
+            raise HTTPException(401, str(exc))
+        browser.login_manager.succeed(client_code, account["id"])
+        return browser.establish(request, account["id"])

@@ -32,17 +32,16 @@ def validate_packages(path=None):
 
 
 def oss_self_check():
-    """本地启动自检：起一个模拟 OIDC 服务，跑完整 PKCE 授权码流程，逐项报 PASS/FAIL。"""
+    """本地启动自检：起一个模拟 OSS 代理服务，跑完整 client_code 轮询流程，逐项报 PASS/FAIL。"""
     import re
     import socket
     import threading
     import time
-    import urllib.parse
 
     import httpx
     import uvicorn
 
-    from .sso.browser_login import BrowserLoginManager
+    from .sso.browser_login import OssProxyLoginManager
     from .sso.mock_oss import create_app
 
     sock = socket.socket()
@@ -50,9 +49,9 @@ def oss_self_check():
     port = sock.getsockname()[1]
     sock.close()
     endpoint = f"http://127.0.0.1:{port}"
-    redirect_uri = "http://127.0.0.1:8765/api/auth/oss/browser/callback"
+    authorize_url = f"{endpoint}/ssoproxysvr/oauth2/authorize"
 
-    app = create_app(redirect_uris=[redirect_uri])
+    app = create_app()
     server = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=port, log_level="error"))
     thread = threading.Thread(target=server.run, daemon=True)
     thread.start()
@@ -65,13 +64,20 @@ def oss_self_check():
     if not server.started:
         return {"ok": False, "checks": [{"name": "mock-start", "ok": False, "detail": "模拟服务启动失败"}]}
     try:
-        manager = BrowserLoginManager(endpoint, client_id="agent-base", redirect_uri=redirect_uri)
-
-        discovery = manager.discovery()
-        checks.append({"name": "discovery", "ok": True, "issuer": discovery.get("issuer")})
+        manager = OssProxyLoginManager(
+            authorize_url=authorize_url, client_id="agent-base", scope="1000",
+            scope_resource="devuc", callback_url=f"{endpoint}/codAgentPro/oauth/callback",
+            get_token_url=f"{endpoint}/codAgentPro/oauth/getToken",
+            get_user_detail_url=f"{endpoint}/codAgentPro/auth/internal/getUserDetail")
 
         started = manager.start()
-        checks.append({"name": "start", "ok": True, "state_prefix": started["state"][:8]})
+        checks.append({"name": "start", "ok": True,
+                       "client_code_prefix": started["client_code"][:8]})
+
+        # 尚未授权时轮询 getToken 返回 404 → 仍为 pending，不报错。
+        if manager.exchange(started["client_code"]) is not None:
+            return {"ok": False, "checks": checks, "detail": "未授权时轮询应返回 pending"}
+        checks.append({"name": "pending-before-auth", "ok": True})
 
         with httpx.Client(follow_redirects=False, timeout=10) as client:
             page = client.get(started["authorize_url"])
@@ -80,26 +86,24 @@ def oss_self_check():
                 return {"ok": False, "checks": checks,
                         "detail": "授权页缺少 login_id 隐藏字段"}
             login_id = match.group(1)
-            submitted = client.post(f"{endpoint}/auth/authorize",
+            submitted = client.post(f"{endpoint}/ssoproxysvr/oauth2/authorize",
                                     data={"login_id": login_id, "account": "w000001",
                                           "password": "demo-pass-1"})
             if submitted.status_code != 302 or "location" not in submitted.headers:
                 return {"ok": False, "checks": checks,
                         "detail": f"授权登录未回跳（status={submitted.status_code}）"}
-            query = urllib.parse.parse_qs(urllib.parse.urlparse(submitted.headers["location"]).query)
-            if "code" not in query or "state" not in query:
-                return {"ok": False, "checks": checks, "detail": "回跳缺少 code/state"}
         checks.append({"name": "authorize", "ok": True})
 
-        identity = manager.resolve(query["code"][0], query["state"][0])
-        checks.append({"name": "token-exchange", "ok": True, "sub": identity["sub"]})
+        identity = manager.exchange(started["client_code"])
+        checks.append({"name": "token-exchange", "ok": identity is not None,
+                       "w3account": identity and identity.get("w3account")})
 
-        match_ok = identity["w3account"] == "w000001" == identity["sub"]
+        match_ok = identity["w3account"] == "w000001" and identity["department"] == "平台部"
         checks.append({"name": "userinfo", "ok": match_ok,
                        "w3account": identity.get("w3account"),
                        "department": identity.get("department")})
         return {"ok": all(item["ok"] for item in checks), "endpoint": endpoint,
-                "redirect_uri": redirect_uri, "checks": checks}
+                "authorize_url": authorize_url, "checks": checks}
     except Exception as error:  # noqa: BLE001 - 自检要兜底成结构化失败
         return {"ok": False, "checks": checks, "detail": f"{type(error).__name__}: {error}"}
     finally:
@@ -279,13 +283,10 @@ def main():
     start.add_argument("--task")
     chat_turn = commands.add_parser("_chat_execute", help=argparse.SUPPRESS)
     chat_turn.add_argument("turn_id")
-    oss_mock = commands.add_parser("oss-mock", help="启动本地模拟 OSS OIDC 统一登录服务（I-4 验证）")
+    oss_mock = commands.add_parser("oss-mock", help="启动本地模拟 OSS 代理统一登录服务（I-4 验证）")
     oss_mock.add_argument("--port", type=int, default=8890)
     oss_mock.add_argument("--client-id", default="agent-base")
-    oss_mock.add_argument("--client-secret", default="oss-mock-demo-secret")
-    oss_mock.add_argument("--redirect-uri", action="append", default=[],
-                          help="允许回跳的白名单地址，可重复；默认含本机 8765 回调")
-    oss_check = commands.add_parser("oss-check", help="本地自检：起模拟 OIDC 服务并跑完整 PKCE 流程")
+    oss_check = commands.add_parser("oss-check", help="本地自检：起模拟 OSS 代理服务并跑完整 client_code 轮询流程")
     sandbox_check = commands.add_parser("sandbox-check", help="本地自检：探测容器运行时并报告执行隔离后端")
     sandbox_check.add_argument("--engine", choices=["auto", "process", "container"])
     sandbox_check.add_argument("--runtime", choices=["auto", "podman", "docker", "nerdctl"])
@@ -466,9 +467,7 @@ def main():
         if args.action == "oss-mock":
             import uvicorn
             from .sso.mock_oss import create_app
-            uvicorn.run(create_app(client_id=args.client_id, client_secret=args.client_secret,
-                                   redirect_uris=args.redirect_uri or None),
-                        host="127.0.0.1", port=args.port)
+            uvicorn.run(create_app(client_id=args.client_id), host="127.0.0.1", port=args.port)
             return
         if args.action == "mcp-mock":
             import uvicorn

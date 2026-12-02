@@ -36,9 +36,9 @@ function pageIdentity(me,domainId){
   };
 }
 
-// 企业内网账号（OSS）登录：标准 OIDC 授权码 + PKCE 浏览器流程。前端只弹窗打开统一
-// 登录页并每 2s 轮询状态；code 交换、id_token 校验、工号回查都在服务端完成。密码不经
-// 平台，会话只存在 HttpOnly cookie 里，不再读取本机 CodeAgent 的 DPAPI 凭据。
+// 企业内网账号（OSS）登录：OSS 代理 + client_code 轮询。前端只弹窗打开 SSO 授权页并
+// 每 2s 用 client_code 轮询状态；getToken/getUserDetail、建号、发会话都在服务端完成。
+// 密码不经平台，会话只存在 HttpOnly cookie 里，不再读取本机 CodeAgent 的 DPAPI 凭据。
 function OssLogin({onLogin,available}){
   const [busy,setBusy]=useState(false),[error,setError]=useState('');
   const timer=useRef(null);
@@ -54,7 +54,7 @@ function OssLogin({onLogin,available}){
       const tick=async()=>{
         attempts+=1;
         try{
-          const status=await api('auth/oss/browser/status?state='+encodeURIComponent(value.state));
+          const status=await api('auth/oss/browser/status?client_code='+encodeURIComponent(value.client_code));
           if(status.authenticated){await onLogin();return;}
           if(attempts>=75){setError('登录超时，请关闭弹窗后重试。');setBusy(false);return;}
         }catch(e){

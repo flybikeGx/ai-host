@@ -87,27 +87,40 @@ def test_identity_login_audits_oidc(config):
     assert audit and audit[0]["detail"]["w3account"] == "w000003"
 
 
-def test_config_parses_oss_oidc_fields(tmp_path):
-    """[oss] 现在只描述 OIDC 授权服务端（endpoint/client_id/client_secret/redirect_uri）。"""
-    config = _oss_config(tmp_path, 'endpoint="https://idaas.example.com/"\n'
-                                   'client_id="agent-base"\nclient_secret="secret"\n'
-                                   'redirect_uri="https://agentbase.example.com/api/auth/oss/browser/callback"\n')
-    assert config.oss == {"endpoint": "https://idaas.example.com",
-                          "client_id": "agent-base",
-                          "client_secret": "secret",
-                          "redirect_uri": "https://agentbase.example.com/api/auth/oss/browser/callback"}
+def test_config_parses_oss_proxy_fields(tmp_path):
+    """[oss] 描述 OSS 代理（endpoint=CodeAgent 基址、authorize_url=SSO 授权页）与授权参数。"""
+    config = _oss_config(tmp_path, 'endpoint="https://codeagentcli.rnd.huawei.com/codAgentPro"\n'
+                                   'authorize_url="https://ssoproxysvr.example.com/ssoproxysvr/oauth2/authorize"\n'
+                                   'client_id="agent-base"\nscope="1000"\nscope_resource="devuc"\n')
+    assert config.oss == {"endpoint": "https://codeagentcli.rnd.huawei.com/codAgentPro",
+                          "authorize_url": "https://ssoproxysvr.example.com/ssoproxysvr/oauth2/authorize",
+                          "client_id": "agent-base", "scope": "1000", "scope_resource": "devuc"}
 
 
 def test_config_oss_minimal_defaults(tmp_path):
-    config = _oss_config(tmp_path, 'endpoint="http://oss.example.com"\n')
-    assert config.oss == {"endpoint": "http://oss.example.com"}
+    config = _oss_config(tmp_path, 'endpoint="http://codeagent.example.com"\n'
+                                   'authorize_url="http://sso.example.com/authorize"\n')
+    assert config.oss == {"endpoint": "http://codeagent.example.com",
+                          "authorize_url": "http://sso.example.com/authorize",
+                          "client_id": "agent-base", "scope": "1000", "scope_resource": "devuc"}
 
 
 @pytest.mark.parametrize("field", [
+    'client_secret="secret"',
+    'redirect_uri="https://agentbase.example.com/api/auth/oss/browser/callback"',
     'get_user_detail_path="/codeAgentPro/auth/internal/getUserDetail"',
     'oidc_endpoint="https://idaas.example.com"',
 ])
-def test_config_oss_rejects_removed_codeagent_fields(tmp_path, field):
-    """CodeAgent CLI 回查字段已删除，配置直接报错而不是静默忽略。"""
+def test_config_oss_rejects_removed_fields(tmp_path, field):
+    """OIDC/CodeAgent 回查旧字段已删除，配置直接报错而不是静默忽略。"""
     with pytest.raises(ValueError, match="不支持的字段"):
-        _oss_config(tmp_path, 'endpoint="http://oss.example.com"\n' + field + "\n")
+        _oss_config(tmp_path, 'endpoint="http://codeagent.example.com"\n'
+                              'authorize_url="http://sso.example.com/authorize"\n' + field + "\n")
+
+
+def test_config_oss_requires_both_endpoints(tmp_path):
+    """只配其中一个端点会报错，避免半配置静默进入不可用状态。"""
+    with pytest.raises(ValueError, match="authorize_url"):
+        _oss_config(tmp_path, 'endpoint="http://codeagent.example.com"\n')
+    with pytest.raises(ValueError, match="endpoint"):
+        _oss_config(tmp_path, 'authorize_url="http://sso.example.com/authorize"\n')

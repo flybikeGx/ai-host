@@ -96,11 +96,11 @@ class Governance:
         return self._issue_session(user)
 
     def login_with_identity(self, identity: dict) -> dict:
-        """企业内网账号（OIDC）身份登录：身份 → 映射/建号 → 签发 JWT。
+        """企业内网账号（OSS 代理）身份登录：身份 → 映射/建号 → 签发 JWT。
 
-        身份已由 OIDC 依赖方（``BrowserLoginManager``）用 id_token + userinfo 校验，
-        这里只做「工号 → 平台账号」映射与审计。首次自动建号为低权 ``viewer``（域内），
-        管理员后续复核提权（I-4）。
+        身份已由 OSS 代理登录客户端（``OssProxyLoginManager``）用 client_code 轮询
+        getToken + getUserDetail 校验，这里只做「工号 → 平台账号」映射与审计。
+        首次自动建号为低权 ``viewer``（域内），管理员后续复核提权（I-4）。
         """
         w3account = identity["w3account"]
         user = self.store.get_user_by_w3account(w3account)

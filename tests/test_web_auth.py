@@ -158,8 +158,9 @@ def test_login_csrf_and_sso_capabilities(signed_app):
 
 
 def test_oss_browser_login_auto_provisions_viewer(signed_app, monkeypatch):
-    """企业内网账号走 OIDC 授权码 + PKCE 浏览器流程：start → 授权回跳 callback →
-    code 交换 + userinfo 取身份 → status 轮询落 HttpOnly 会话；首次建号为低权 viewer。
+    """企业内网账号走 OSS 代理 + client_code 轮询：start 生成 client_code → 前端轮询
+    status（服务端 exchange：getToken + getUserDetail）→ 建号/映射 → 发 HttpOnly 会话；
+    首次建号为低权 viewer。
     """
     client, app = signed_app
 
@@ -167,32 +168,28 @@ def test_oss_browser_login_auto_provisions_viewer(signed_app, monkeypatch):
         def __init__(self):
             self.user_id = None
             self.error = None
+            self.exchange_result = None
 
         def start(self):
-            return {"state": "fixture-state",
+            return {"client_code": "fixture-client-code",
                     "authorize_url": "http://op.example/authorize?client_id=agent-base",
-                    "redirect_uri": "http://127.0.0.1:8765/api/auth/oss/browser/callback"}
+                    "callback_url": "http://127.0.0.1:8890/codAgentPro/oauth/callback?client_code=fixture-client-code"}
 
-        def resolve(self, code, state):
-            if code != "good-code":
-                raise ValueError("code 交换失败：授权码无效")
-            return {"sub": "w000001", "w3account": "w000001",
-                    "department": "平台部/基础设施", "region": "y"}
-
-        def status(self, state):
-            if self.user_id:
-                return {"status": "authenticated", "user_id": self.user_id}
+        def exchange(self, client_code):
+            if client_code != "fixture-client-code":
+                raise ValueError("未知的 client_code")
             if self.error:
-                return {"status": "error", "detail": self.error}
-            return {"status": "pending"}
+                raise ValueError(self.error)
+            return self.exchange_result
 
-        def succeed(self, state, user_id):
+        def succeed(self, client_code, user_id):
             self.user_id = user_id
 
-        def fail(self, state, detail):
+        def fail(self, client_code, detail):
             self.error = detail
 
-    monkeypatch.setattr(app.state.browser_auth, "login_manager", FakeLoginManager())
+    fake = FakeLoginManager()
+    monkeypatch.setattr(app.state.browser_auth, "login_manager", fake)
 
     # OSS 能力在会话状态里可见（前端据此显示浏览器登录入口）
     sso = client.get("/api/auth/session").json()["sso"]
@@ -200,16 +197,16 @@ def test_oss_browser_login_auto_provisions_viewer(signed_app, monkeypatch):
     assert sso["browser_login_available"] is True
 
     started = client.post("/api/auth/oss/browser/start").json()
-    assert started["state"] == "fixture-state" and started["authorize_url"].startswith("http://")
+    assert started["client_code"] == "fixture-client-code"
+    assert started["authorize_url"].startswith("http://")
 
-    # 无效 code -> 回调页展示失败，status 保持 pending，不建立会话
-    assert "code 交换失败" in client.get("/api/auth/oss/browser/callback?code=bad&state=fixture-state").text
-    assert client.get("/api/auth/oss/browser/status?state=fixture-state").json()["status"] == "pending"
+    # 尚未回调完成：exchange 返回 None → status 保持 pending，不建立会话
+    assert client.get("/api/auth/oss/browser/status?client_code=fixture-client-code").json() == {"status": "pending"}
     assert not client.get("/api/auth/session").json()["authenticated"]
 
-    # 有效 code -> 回调完成建号；status 轮询落 HttpOnly 会话
-    assert "登录成功" in client.get("/api/auth/oss/browser/callback?code=good-code&state=fixture-state").text
-    resp = client.get("/api/auth/oss/browser/status?state=fixture-state")
+    # 回调完成：exchange 返回身份 → 建号；status 轮询落 HttpOnly 会话
+    fake.exchange_result = {"w3account": "w000001", "department": "平台部/基础设施", "region": "y"}
+    resp = client.get("/api/auth/oss/browser/status?client_code=fixture-client-code")
     assert resp.status_code == 200 and resp.json() == {"authenticated": True}
     cookie = resp.headers["set-cookie"]
     assert "HttpOnly" in cookie and "SameSite=lax" in cookie and "Max-Age=1200" in cookie
