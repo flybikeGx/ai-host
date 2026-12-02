@@ -30,6 +30,23 @@ def _manager(endpoint: str, *, store=None) -> OssProxyLoginManager:
         store=store)
 
 
+def test_from_oss_derives_codeagent_urls():
+    """Web 应用从 [oss] 配置建 manager 时，按代理基址派生固定路径（生产契约）。"""
+    from agent_base.sso.browser_login import derive_urls
+    oss = {"endpoint": "https://codeagentcli.rnd.huawei.com/codAgentPro",
+           "authorize_url": "https://ssoproxysvr.example.com/ssoproxysvr/oauth2/authorize",
+           "client_id": "agent-base", "scope": "1000", "scope_resource": "devuc"}
+    manager = OssProxyLoginManager.from_oss(oss)
+    assert derive_urls(oss["endpoint"]) == (
+        "https://codeagentcli.rnd.huawei.com/codAgentPro/oauth/callback",
+        "https://codeagentcli.rnd.huawei.com/codAgentPro/oauth/getToken",
+        "https://codeagentcli.rnd.huawei.com/codAgentPro/auth/internal/getUserDetail")
+    assert manager.callback_url.endswith("/codAgentPro/oauth/callback")
+    assert manager.get_token_url.endswith("/codAgentPro/oauth/getToken")
+    assert manager.get_user_detail_url.endswith("/codAgentPro/auth/internal/getUserDetail")
+    assert manager.authorize_url == "https://ssoproxysvr.example.com/ssoproxysvr/oauth2/authorize"
+
+
 def _authorize(client: TestClient, client_code: str = "clientcode-123"):
     redirect_url = f"{CALLBACK}?client_code={client_code}"
     page = client.get("/ssoproxysvr/oauth2/authorize", params={
