@@ -129,7 +129,7 @@ class Identity:
 | `jwt` | 只接受 JWT；共享 token 一律 401（fail-closed）。 |
 
 - 两种模式下 `AGENT_BASE_WEB_TOKEN` 都**不得**映射为具名用户，也不得写入 `conversations.owner_user_id` 为 token 本身。
-- `hybrid` 的引导路径只允许 loopback（`TrustedHostMiddleware` 已限制 localhost / 127.0.0.1 / [::1] / testserver）；不得因反代而把远程序列当成引导。
+- `hybrid` 的引导路径只允许 loopback（`TrustedHostMiddleware` 已限制 localhost / 127.0.0.1 / [::1] / testserver）；不得因反代而把远程序列当成引导。 页面启用账号登录后，无凭证的 loopback 请求只可使用控制面的本机引导，页面 API 要求有效的浏览器会话或显式 Bearer 凭证。
 - 配置键：`web.auth`，环境变量覆盖 `AGENT_BASE_WEB_AUTH`（可选）。非法值 → 启动失败。
 
 ### 3.5 令牌刷新（新增，冻结）

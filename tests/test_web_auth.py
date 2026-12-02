@@ -277,6 +277,9 @@ def test_identity_bootstrap_loopback_and_jwt_mode(config, monkeypatch, caplog):
         default = app.state.governance.store.get_domain_by_code('default')
         assert result['domain'] == default['id']
         assert local.get('/api/v1/me').status_code == 200
+        assert local.get('/api/dashboard').status_code == 401
+        assert login(local, password='fixture-password').status_code == 200
+        assert local.get('/api/dashboard').status_code == 200
     with TestClient(app, client=('192.0.2.3', 1234)) as remote:
         assert remote.get('/api/identity-probe', headers={'Host': 'localhost', 'X-Forwarded-For': '127.0.0.1'}).status_code == 401
     monkeypatch.setenv('AGENT_BASE_WEB_TOKEN', 'fixture-shared')

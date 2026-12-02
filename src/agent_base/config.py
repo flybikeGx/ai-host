@@ -5,6 +5,7 @@ import re
 import shutil
 import tomllib
 from dataclasses import dataclass, field
+from ipaddress import IPv4Address
 from pathlib import Path
 from urllib.parse import urlparse
 
@@ -19,7 +20,7 @@ RESERVED_PROVIDERS = {"deepseek-official", "deepseek-account"}
 PROVIDER_APIS = {"openai-completions", "openai-responses", "anthropic-messages"}
 REASONING_LEVELS = {"off", "minimal", "low", "medium", "high", "xhigh", "max"}
 PROVIDER_FIELDS = {"adapter", "api", "base_url", "api_key_env", "display_name",
-                   "models", "default_context_window", "default_max_tokens"}
+                   "models", "default_context_window", "default_max_tokens", "use_vpn_gateway"}
 MODEL_FIELDS = {"id", "name", "context_window", "max_tokens", "input", "reasoning_efforts"}
 
 
@@ -29,7 +30,7 @@ def _positive_int(value, label: str) -> int:
     return value
 
 
-def parse_providers(raw) -> dict:
+def parse_providers(raw, *, vpn_gateway_ip: str | None = None) -> dict:
     """Validate provider definitions; credentials are env names, never values."""
     if not isinstance(raw, dict):
         raise ValueError("providers 必须是 [providers.<name>] 表")
@@ -51,6 +52,13 @@ def parse_providers(raw) -> dict:
         if api not in PROVIDER_APIS:
             raise ValueError(f"providers.{name}.api 必须是 {sorted(PROVIDER_APIS)} 之一")
         base_url = definition.get("base_url")
+        use_vpn_gateway = definition.get("use_vpn_gateway", False)
+        if not isinstance(use_vpn_gateway, bool):
+            raise ValueError(f"providers.{name}.use_vpn_gateway 必须是布尔值")
+        if use_vpn_gateway:
+            if not vpn_gateway_ip or "base_url" in definition or api not in {"openai-completions", "openai-responses"}:
+                raise ValueError(f"providers.{name}.use_vpn_gateway 需要 runtime.vpn_gateway_ip 和 OpenAI 协议，不能同时配置 base_url")
+            base_url = f"http://{vpn_gateway_ip}:32000/v1"
         if not isinstance(base_url, str) or not base_url.startswith(("http://", "https://")):
             raise ValueError(f"providers.{name}.base_url 必须是 HTTP(S) 端点")
         parsed = urlparse(base_url)
@@ -150,7 +158,15 @@ class Config:
         command = runtime.get("command", [])
         if not isinstance(command, list) or not command or not all(isinstance(x, str) and x for x in command):
             raise ValueError("runtime.command 必须是非空 argv 数组")
-        providers = parse_providers(raw.get("providers", {}))
+        if "vpn_gateway_ip" in runtime:
+            ip = runtime["vpn_gateway_ip"]
+            try:
+                if not isinstance(ip, str):
+                    raise ValueError
+                runtime["vpn_gateway_ip"] = str(IPv4Address(ip))
+            except ValueError:
+                raise ValueError("runtime.vpn_gateway_ip 必须是 IPv4 地址，不含端口") from None
+        providers = parse_providers(raw.get("providers", {}), vpn_gateway_ip=runtime.get("vpn_gateway_ip"))
         runtime["providers"] = providers
         validate_selection(runtime)
         root = Path(raw.get("storage", {}).get("root", ".agent-base")).expanduser()

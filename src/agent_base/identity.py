@@ -126,7 +126,8 @@ class IdentityResolver:
         if self.mode == "hybrid" and not self.shared_token and self.gov.store.list_users():
             logging.getLogger(__name__).warning("本机引导模式，未启用登录")
 
-    def resolve(self, request: Request, *, page: bool = False, bearer_only: bool = False) -> Identity:
+    def resolve(self, request: Request, *, page: bool = False, bearer_only: bool = False,
+                allow_loopback_bootstrap: bool = True) -> Identity:
         gov = self.gov
         authorization = request.headers.get("authorization")
         token = None
@@ -159,7 +160,8 @@ class IdentityResolver:
                 if row and (row["status"] != "active" or row["locked_until"] > time.time()):
                     raise IdentityError(401, "user_disabled", "账号不可用")
                 raise IdentityError(401, "token_invalid", "登录已失效")
-        elif not bearer_only and self.mode == "hybrid" and not self.shared_token and self._loopback(request):
+        elif (not bearer_only and allow_loopback_bootstrap and self.mode == "hybrid"
+              and not self.shared_token and self._loopback(request)):
             bootstrap, mode = True, "bootstrap"
         else:
             raise IdentityError(401, "token_missing", "需要 Bearer token 或登录会话")
@@ -176,17 +178,12 @@ class IdentityResolver:
         return self._finish(request, page=page, bootstrap=bootstrap, mode=mode, user=user, claims=claims)
 
     def resolve_page(self, request: Request) -> Identity:
-        """Page identity, preserving the account-free local workspace (§3.3).
-
-        Once accounts exist, the normal hybrid rules apply (loopback BOOTSTRAP
-        or a real session); before any account is created the local workspace
-        stays anonymous-bootstrap exactly as the pre-governance page did.
-        """
+        """Require a session or explicit credential on pages once browser login is enabled."""
+        login_required = self.app.state.browser_auth.required()
         try:
-            return self.resolve(request, page=True)
+            return self.resolve(request, page=True, allow_loopback_bootstrap=not login_required)
         except IdentityError as error:
-            if (error.code == "token_missing" and self.mode == "hybrid" and not self.shared_token
-                    and not self.app.state.browser_auth.required()):
+            if error.code == "token_missing" and self.mode == "hybrid" and not self.shared_token and not login_required:
                 return self._finish(request, page=True, bootstrap=True, mode="bootstrap",
                                     user=None, claims=None)
             raise

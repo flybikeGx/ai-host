@@ -49,3 +49,5 @@ frontend/dist/
 .ci-reports/
 .ci-browsers/
 /.dsh/
+
+/config/gost-windows.local.yaml

@@ -212,8 +212,18 @@ def dsh_command(runtime: dict, patch: Path, *, session_id: str | None = None, ex
     return [*args, "-"]
 
 
+def base_skill_prompt(runtime: dict) -> str:
+    if not runtime.get("vpn_gateway_ip"):
+        return ""
+    skill = Path(__file__).with_name("skills") / "vpn-proxy-fallback" / "SKILL.md"
+    return "## Agent Base 基础 Skill：VPN 代理回退\n\n" + skill.read_text(encoding="utf-8") + "\n\n"
+
+
 def runtime_environment(runtime: dict, home: Path, *, credential: bool = True) -> dict:
     env = dict(os.environ)
+    env.pop("NAT_RELAY_PROXY", None)
+    if credential and runtime.get("vpn_gateway_ip"):
+        env["NAT_RELAY_PROXY"] = f"{runtime['vpn_gateway_ip']}:31080"
     # Make the package importable in child MCP/runner processes, including before
     # a user has installed the project in editable mode. First-party MCP packages
     # live in the repository root (``first_party``), hence both paths.
