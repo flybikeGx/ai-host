@@ -9,7 +9,7 @@ import yaml
 
 from agent_base.config import Config, validate_provider_selection
 from agent_base.engines import (CREDENTIAL_NAME_MARKER, PROVIDER_CREDENTIAL_ALIAS, PatchLoader, dsh_patch,
-                                 runtime_environment, scrub_environment)
+                                 base_skill_prompt, runtime_environment, scrub_environment)
 
 
 def write_config(tmp_path, *, providers="", provider="deepseek-official", model="fixture-model",
@@ -45,6 +45,25 @@ def test_official_config_without_providers_stays_compatible(tmp_path):
     configuration = Config.load(write_config(tmp_path))
     assert configuration.runtime["provider"] == "deepseek-official"
     assert configuration.runtime["providers"] == {}
+
+
+def test_vpn_gateway_ip_drives_the_provider_and_agent_proxy(tmp_path, monkeypatch):
+    monkeypatch.setenv("NAT_RELAY_PROXY", "ignored.example:1080")
+    provider = GATEWAY.replace('base_url = "https://llm.internal.example/v1"', "use_vpn_gateway = true")
+    file = write_config(tmp_path, providers='vpn_gateway_ip = "192.0.2.20"\n' + provider,
+                        provider="internal-gateway", model="internal-flash")
+    runtime = Config.load(file).runtime
+    assert runtime["providers"]["internal-gateway"]["base_url"] == "http://192.0.2.20:32000/v1"
+    assert runtime_environment(runtime, tmp_path)["NAT_RELAY_PROXY"] == "192.0.2.20:31080"
+    assert "NAT_RELAY_PROXY" not in runtime_environment(runtime, tmp_path, credential=False)
+    assert "ProxyCommand" in base_skill_prompt(runtime)
+    assert base_skill_prompt({}) == ""
+
+
+def test_vpn_provider_requires_a_gateway_ip(tmp_path):
+    provider = GATEWAY.replace('base_url = "https://llm.internal.example/v1"', "use_vpn_gateway = true")
+    with pytest.raises(ValueError, match="runtime.vpn_gateway_ip"):
+        Config.load(write_config(tmp_path, providers=provider))
 
 
 def test_builtin_routes_stay_usable_beside_custom_providers(tmp_path):

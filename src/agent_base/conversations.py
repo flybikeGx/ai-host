@@ -15,7 +15,7 @@ from pathlib import Path
 
 from .config import PROJECT, validate_selection
 from .governance.rbac import ResourceAccess
-from .engines import dsh_command, dsh_patch, parse_dsh_output, runtime_environment
+from .engines import base_skill_prompt, dsh_command, dsh_patch, parse_dsh_output, runtime_environment
 from .package import within
 from .processes import Cancelled, DeadlineExceeded, alive, identity as process_identity, kill_tree, run_process, spawn_options
 from .repositories import Repositories, installation_lock
@@ -595,7 +595,7 @@ class Conversations:
                 prompt = attach_packages(self.config, patch=patch, env=env, actor=actor,
                                          workspace=workspace, deadline=deadline) + prompt
                 prompt_file = root / "prompt.txt"
-                prompt_file.write_text(prompt, encoding="utf-8")
+                prompt_file.write_text(base_skill_prompt(runtime) + prompt, encoding="utf-8")
                 output = root / "runtime.jsonl"
                 cursor = 0
                 heartbeat = 0

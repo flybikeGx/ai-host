@@ -9,7 +9,7 @@ from contextlib import contextmanager
 from pathlib import Path
 
 from .config import Config, PROJECT
-from .engines import dsh_command, dsh_patch, parse_dsh_output, runtime_environment
+from .engines import base_skill_prompt, dsh_command, dsh_patch, parse_dsh_output, runtime_environment
 from .processes import Cancelled, run_process, identity
 from .store import Store
 
@@ -75,7 +75,7 @@ class Admin:
             from .mcp_runtime import attach_packages
             instructions = attach_packages(self.config, patch=patch, env=env, actor="admin",
                                            workspace=self.workspace, deadline=deadline) + instructions
-            task.write_text(instructions + (PROJECT / "AGENTS.md").read_text(encoding="utf-8") + "\n\n用户本轮请求：\n" + text, encoding="utf-8")
+            task.write_text(base_skill_prompt(self.config.runtime) + instructions + (PROJECT / "AGENTS.md").read_text(encoding="utf-8") + "\n\n用户本轮请求：\n" + text, encoding="utf-8")
             stopped = [False]
             old = signal.signal(signal.SIGINT, lambda *_: stopped.__setitem__(0, True))
             def record_process(pid, birth):

@@ -15,7 +15,7 @@ from urllib.parse import urlparse
 
 from .config import Config, validate_selection
 from .engines import (codeagent_command, dsh_command, dsh_patch, parse_dsh_output, provider_credential_names,
-                      runtime_environment, scrub_environment)
+                      base_skill_prompt, runtime_environment, scrub_environment)
 from .package import build_prompt, expand, freeze, instruction_hashes, within, load_package, resolve_task
 from .reports import parse_agent_report, write_run_report
 from .processes import Cancelled, DeadlineExceeded, alive, identity, kill_tree, run_process, spawn_options
@@ -285,9 +285,10 @@ class Service:
             prompt = root / "prompt.txt"
             if spec.get("installation_id"):
                 from .repo_runtime import repo_prompt
-                prompt.write_text(repo_prompt(root / "package", workspace, manifest, task, unattended=True), encoding="utf-8")
+                task_prompt = repo_prompt(root / "package", workspace, manifest, task, unattended=True)
             else:
-                prompt.write_text(build_prompt(root / "package", workspace, manifest, task), encoding="utf-8")
+                task_prompt = build_prompt(root / "package", workspace, manifest, task)
+            prompt.write_text(base_skill_prompt(runtime) + task_prompt, encoding="utf-8")
             (root / "prompt-contract.json").write_text(json.dumps({
                 "report_schema_version": 1, **instruction_hashes(root / "package"),
                 "prompt_sha256": hashlib.sha256(prompt.read_bytes()).hexdigest(),

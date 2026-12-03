@@ -1,0 +1,29 @@
+# Copy to gost-windows.local.yaml. Replace every sample address and the password.
+services:
+  - name: vpn-socks
+    addr: "192.0.2.20:31080" # Windows IP reachable from the Linux Agent
+    admission: agent-source
+    bypass: vpn-destinations
+    listener:
+      type: tcp
+    handler:
+      type: socks5
+      auth:
+        username: "agent"
+        password: "REPLACE_WITH_A_RANDOM_PASSWORD"
+      metadata:
+        bind: false
+        udp: false
+
+admissions:
+  - name: agent-source
+    whitelist: true
+    matchers:
+      - "192.0.2.10/32" # Source address as seen by Windows
+
+bypasses:
+  - name: vpn-destinations
+    whitelist: true
+    matchers:
+      - "10.40.0.0/16"
+      - "172.23.8.0/24"
