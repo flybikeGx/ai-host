@@ -65,16 +65,16 @@ def oss_self_check():
         return {"ok": False, "checks": [{"name": "mock-start", "ok": False, "detail": "模拟服务启动失败"}]}
     try:
         manager = OssProxyLoginManager(
-            authorize_url=authorize_url, client_id="agent-base", scope="1000",
-            scope_resource="devuc", callback_url=f"{endpoint}/codAgentPro/oauth/callback",
-            get_token_url=f"{endpoint}/codAgentPro/oauth/getToken",
-            get_user_detail_url=f"{endpoint}/codAgentPro/auth/internal/getUserDetail")
+            authorize_url=authorize_url, client_id="com.huawei.devmind.codebot.apibot", scope="1000",
+            scope_resource="devuc", callback_url=f"{endpoint}/codeAgentPro/oauth/callback",
+            get_token_url=f"{endpoint}/codeAgentPro/oauth/getToken",
+            get_user_detail_url=f"{endpoint}/codeAgentPro/auth/internal/getUserDetail")
 
         started = manager.start()
         checks.append({"name": "start", "ok": True,
                        "client_code_prefix": started["client_code"][:8]})
 
-        # 尚未授权时轮询 getToken 返回 404 → 仍为 pending，不报错。
+        # 尚未授权时 getToken 返回 200 + access_token=null → 仍为 pending，不报错。
         if manager.exchange(started["client_code"]) is not None:
             return {"ok": False, "checks": checks, "detail": "未授权时轮询应返回 pending"}
         checks.append({"name": "pending-before-auth", "ok": True})
@@ -285,7 +285,7 @@ def main():
     chat_turn.add_argument("turn_id")
     oss_mock = commands.add_parser("oss-mock", help="启动本地模拟 OSS 代理统一登录服务（I-4 验证）")
     oss_mock.add_argument("--port", type=int, default=8890)
-    oss_mock.add_argument("--client-id", default="agent-base")
+    oss_mock.add_argument("--client-id", default="com.huawei.devmind.codebot.apibot")
     oss_check = commands.add_parser("oss-check", help="本地自检：起模拟 OSS 代理服务并跑完整 client_code 轮询流程")
     sandbox_check = commands.add_parser("sandbox-check", help="本地自检：探测容器运行时并报告执行隔离后端")
     sandbox_check.add_argument("--engine", choices=["auto", "process", "container"])

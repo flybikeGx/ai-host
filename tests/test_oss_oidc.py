@@ -14,43 +14,52 @@ import pytest
 from fastapi.testclient import TestClient
 
 from agent_base.sso.browser_login import (MemoryLoginStore, OssProxyLoginManager,
-                                          SqliteLoginStore)
+                                          SqliteLoginStore, derive_urls)
+from agent_base.sso.config import (DEFAULT_AUTHORIZE_URL, DEFAULT_CLIENT_ID,
+                                   normalize_endpoint)
 from agent_base.sso.mock_oss import create_app
 
-CALLBACK = "http://testserver/codAgentPro/oauth/callback"
+CALLBACK = "http://testserver/codeAgentPro/oauth/callback"
 
 
 def _manager(endpoint: str, *, store=None) -> OssProxyLoginManager:
     return OssProxyLoginManager(
-        authorize_url=f"{endpoint}/ssoproxysvr/oauth2/authorize", client_id="agent-base",
+        authorize_url=f"{endpoint}/ssoproxysvr/oauth2/authorize", client_id=DEFAULT_CLIENT_ID,
         scope="1000", scope_resource="devuc",
-        callback_url=f"{endpoint}/codAgentPro/oauth/callback",
-        get_token_url=f"{endpoint}/codAgentPro/oauth/getToken",
-        get_user_detail_url=f"{endpoint}/codAgentPro/auth/internal/getUserDetail",
+        callback_url=f"{endpoint}/codeAgentPro/oauth/callback",
+        get_token_url=f"{endpoint}/codeAgentPro/oauth/getToken",
+        get_user_detail_url=f"{endpoint}/codeAgentPro/auth/internal/getUserDetail",
         store=store)
 
 
 def test_from_oss_derives_codeagent_urls():
     """Web 应用从 [oss] 配置建 manager 时，按代理基址派生固定路径（生产契约）。"""
-    from agent_base.sso.browser_login import derive_urls
     oss = {"endpoint": "https://codeagentcli.rnd.huawei.com/codAgentPro",
            "authorize_url": "https://ssoproxysvr.example.com/ssoproxysvr/oauth2/authorize",
-           "client_id": "agent-base", "scope": "1000", "scope_resource": "devuc"}
+           "client_id": DEFAULT_CLIENT_ID, "scope": "1000", "scope_resource": "devuc"}
     manager = OssProxyLoginManager.from_oss(oss)
     assert derive_urls(oss["endpoint"]) == (
-        "https://codeagentcli.rnd.huawei.com/codAgentPro/oauth/callback",
-        "https://codeagentcli.rnd.huawei.com/codAgentPro/oauth/getToken",
-        "https://codeagentcli.rnd.huawei.com/codAgentPro/auth/internal/getUserDetail")
-    assert manager.callback_url.endswith("/codAgentPro/oauth/callback")
-    assert manager.get_token_url.endswith("/codAgentPro/oauth/getToken")
-    assert manager.get_user_detail_url.endswith("/codAgentPro/auth/internal/getUserDetail")
+        "https://codeagentcli.rnd.huawei.com/codeAgentPro/oauth/callback",
+        "https://codeagentcli.rnd.huawei.com/codeAgentPro/oauth/getToken",
+        "https://codeagentcli.rnd.huawei.com/codeAgentPro/auth/internal/getUserDetail")
+    assert manager.callback_url.endswith("/codeAgentPro/oauth/callback")
+    assert manager.get_token_url.endswith("/codeAgentPro/oauth/getToken")
+    assert manager.get_user_detail_url.endswith("/codeAgentPro/auth/internal/getUserDetail")
     assert manager.authorize_url == "https://ssoproxysvr.example.com/ssoproxysvr/oauth2/authorize"
 
 
+def test_from_oss_endpoint_only_uses_intranet_defaults():
+    """只配 endpoint 也能建 manager：授权页/client_id 用内网默认值。"""
+    manager = OssProxyLoginManager.from_oss({"endpoint": "https://codeagentcli.example.com"})
+    assert manager.callback_url == "https://codeagentcli.example.com/codeAgentPro/oauth/callback"
+    assert manager.authorize_url == DEFAULT_AUTHORIZE_URL
+    assert manager.client_id == DEFAULT_CLIENT_ID
+
+
 def _authorize(client: TestClient, client_code: str = "clientcode-123"):
-    redirect_url = f"{CALLBACK}?client_code={client_code}"
+    redirect_uri = f"{CALLBACK}?client_code={client_code}"
     page = client.get("/ssoproxysvr/oauth2/authorize", params={
-        "client_id": "agent-base", "redirect_url": redirect_url, "scope": "1000",
+        "client_id": DEFAULT_CLIENT_ID, "redirect_uri": redirect_uri, "scope": "1000",
         "response_type": "code", "scope_resource": "devuc"})
     match = re.search(r'name="login_id" value="([^"]+)"', page.text)
     assert match, "授权页缺少 login_id 隐藏字段"
@@ -58,7 +67,7 @@ def _authorize(client: TestClient, client_code: str = "clientcode-123"):
                             data={"login_id": match.group(1), "account": "w000001",
                                   "password": "demo-pass-1"}, follow_redirects=False)
     assert submitted.status_code == 302, submitted.text
-    assert submitted.headers["location"] == redirect_url
+    assert submitted.headers["location"] == redirect_uri
 
 
 def test_mock_proxy_endpoints():
@@ -66,23 +75,101 @@ def test_mock_proxy_endpoints():
     client = TestClient(app)
     _authorize(client)
 
-    assert client.get("/codAgentPro/oauth/callback?client_code=clientcode-123").status_code == 200
-    token = client.get("/codAgentPro/oauth/getToken?client_code=clientcode-123").json()["token"]
-    detail = client.post("/codAgentPro/auth/internal/getUserDetail",
+    assert client.get("/codeAgentPro/oauth/callback?client_code=clientcode-123").status_code == 200
+    # 真实契约：getToken 是 POST JSON；未授权返回 200 + access_token=null，而不是 404。
+    pending = client.post("/codeAgentPro/oauth/getToken", json={"client_code": "unknown"})
+    assert pending.status_code == 200 and pending.json()["access_token"] is None
+    token = client.post("/codeAgentPro/oauth/getToken",
+                        json={"client_code": "clientcode-123"}).json()["access_token"]
+    assert token
+    detail = client.post("/codeAgentPro/auth/internal/getUserDetail",
                          headers={"X-Auth-Token": token}).json()["data"]
     assert detail["w3account"] == "w000001"
     assert detail["department"] == "平台部"
     assert detail["name"] == "王伟"
     assert detail["region"] == "y"
-    # 未授权的 client_code 轮询返回 404（pending）。
-    assert client.get("/codAgentPro/oauth/getToken?client_code=unknown").status_code == 404
+
+
+@pytest.mark.parametrize("endpoint, expected", [
+    ("https://host", "https://host/codeAgentPro"),
+    ("https://host/", "https://host/codeAgentPro"),
+    ("https://host/codeAgentPro", "https://host/codeAgentPro"),
+    ("https://host/codAgentPro", "https://host/codeAgentPro"),  # 历史拼写
+    ("https://host/proxy", "https://host/proxy/codeAgentPro"),
+    ("https://host/proxy/codeAgentPro/", "https://host/proxy/codeAgentPro"),
+])
+def test_normalize_endpoint(endpoint, expected):
+    """endpoint 可只配主机、已带 /codeAgentPro 或写成 codAgentPro，统一归一。"""
+    assert normalize_endpoint(endpoint) == expected
+
+
+def test_request_uses_system_proxy_then_direct_with_enterprise_ca(monkeypatch, tmp_path):
+    """非 loopback 先用系统代理；代理失败再直连并带 REQUESTS_CA_BUNDLE/SSL_CERT_FILE。"""
+    import httpx
+
+    import agent_base.sso.browser_login as browser_login
+
+    ca = tmp_path / "corp-ca.pem"
+    ca.write_text("test-ca", encoding="utf-8")
+    monkeypatch.setenv("REQUESTS_CA_BUNDLE", str(ca))
+    monkeypatch.delenv("SSL_CERT_FILE", raising=False)
+    calls = []
+
+    class FakeClient:
+        def __init__(self, **kwargs):
+            self.options = kwargs
+            calls.append(kwargs)
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def request(self, method, url, **kwargs):
+            if self.options.get("trust_env"):
+                raise httpx.ProxyError("proxy unreachable")
+            return httpx.Response(200, json={"access_token": "token-1"})
+
+    monkeypatch.setattr(browser_login.httpx, "Client", FakeClient)
+    manager = _manager("https://codeagent.example.com")
+    assert manager._get_token("client-code") == "token-1"
+    assert [call["trust_env"] for call in calls] == [True, False]
+    assert calls[1]["verify"] == str(ca)
+
+
+def test_request_loopback_always_direct(monkeypatch):
+    """loopback（本地 mock/自检）不经过系统代理，避免 HTTP_PROXY 劫持 127.0.0.1。"""
+    import httpx
+
+    import agent_base.sso.browser_login as browser_login
+
+    calls = []
+
+    class FakeClient:
+        def __init__(self, **kwargs):
+            calls.append(kwargs)
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def request(self, method, url, **kwargs):
+            return httpx.Response(200, json={"access_token": "token-2"})
+
+    monkeypatch.setattr(browser_login.httpx, "Client", FakeClient)
+    manager = _manager("http://127.0.0.1:9")
+    assert manager._get_token("client-code") == "token-2"
+    assert [call["trust_env"] for call in calls] == [False]
 
 
 def test_mock_authorize_rejects_unknown_client_id():
     app = create_app()
     client = TestClient(app)
     resp = client.get("/ssoproxysvr/oauth2/authorize", params={
-        "client_id": "wrong", "redirect_url": f"{CALLBACK}?client_code=c",
+        "client_id": "wrong", "redirect_uri": f"{CALLBACK}?client_code=c",
         "scope": "1000", "response_type": "code", "scope_resource": "devuc"})
     assert resp.status_code == 400
 
@@ -131,11 +218,11 @@ def test_manager_full_flow_against_live_mock():
         assert started["authorize_url"].startswith(endpoint + "/ssoproxysvr/oauth2/authorize")
         import urllib.parse
         parsed = urllib.parse.urlparse(started["authorize_url"])
-        redirect_url = urllib.parse.parse_qs(parsed.query)["redirect_url"][0]
-        assert f"client_code={started['client_code']}" in redirect_url
+        redirect_uri = urllib.parse.parse_qs(parsed.query)["redirect_uri"][0]
+        assert f"client_code={started['client_code']}" in redirect_uri
         assert manager.start()["client_code"] != started["client_code"]  # 每次独立 client_code
 
-        # 授权前轮询 → pending（getToken 404）
+        # 授权前轮询 → pending（getToken 200 + access_token=null）
         assert manager.exchange(started["client_code"]) is None
 
         import httpx

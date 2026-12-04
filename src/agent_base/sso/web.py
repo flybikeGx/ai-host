@@ -21,7 +21,8 @@ def register(app, browser, config) -> None:
     manager = None
     if config is not None:
         oss = getattr(config, "oss", None) or {}
-        if oss.get("endpoint") and oss.get("authorize_url"):
+        # 只配 endpoint 就启用；authorize_url 由 parse_oss 补内网默认值。
+        if oss.get("endpoint"):
             manager = OssProxyLoginManager.from_oss(oss, store=SqliteLoginStore(config.data))
     browser.login_manager = manager
 

@@ -172,8 +172,8 @@ def test_oss_browser_login_auto_provisions_viewer(signed_app, monkeypatch):
 
         def start(self):
             return {"client_code": "fixture-client-code",
-                    "authorize_url": "http://op.example/authorize?client_id=agent-base",
-                    "callback_url": "http://127.0.0.1:8890/codAgentPro/oauth/callback?client_code=fixture-client-code"}
+                    "authorize_url": "http://op.example/authorize?client_id=com.huawei.devmind.codebot.apibot",
+                    "callback_url": "http://127.0.0.1:8890/codeAgentPro/oauth/callback?client_code=fixture-client-code"}
 
         def exchange(self, client_code):
             if client_code != "fixture-client-code":

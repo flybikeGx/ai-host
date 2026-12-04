@@ -4,10 +4,11 @@
 ``[oss]`` 的 ``authorize_url``/``endpoint`` 指向本服务即可跑通完整流程：
 
 - ``GET/POST /ssoproxysvr/oauth2/authorize``：SSO 授权页（登录表单），登录成功后
-  按 ``redirect_url`` 回跳 CodeAgent CLI 回调并登记 ``client_code → token``。
-- ``GET /codAgentPro/oauth/callback``：CodeAgent CLI 回调页（登录成功提示）。
-- ``GET /codAgentPro/oauth/getToken``：平台用 ``client_code`` 轮询换 token。
-- ``POST /codAgentPro/auth/internal/getUserDetail``：凭 ``X-Auth-Token`` 回查
+  按 ``redirect_uri`` 回跳 CodeAgent CLI 回调并登记 ``client_code → token``。
+- ``GET /codeAgentPro/oauth/callback``：CodeAgent CLI 回调页（登录成功提示）。
+- ``POST /codeAgentPro/oauth/getToken``：平台用 ``client_code``（JSON）轮询换 token；
+  未授权时返回 HTTP 200 + ``access_token: null``。
+- ``POST /codeAgentPro/auth/internal/getUserDetail``：凭 ``X-Auth-Token`` 回查
   工号/部门/姓名（返回真实契约 ``department`` + ``name``，不是 ``departmentPath``）。
 
 **演示目录为假数据，不承载真实凭据。**
@@ -21,7 +22,7 @@ import time
 import urllib.parse
 from dataclasses import dataclass, field
 
-from fastapi import FastAPI, Form, Header, HTTPException, Request
+from fastapi import Body, FastAPI, Form, Header, HTTPException, Request
 from fastapi.responses import HTMLResponse, RedirectResponse
 
 # 演示目录：工号 -> 密码/部门/姓名/区域（仅验证用，非真实账号）。
@@ -31,7 +32,7 @@ DIRECTORY = {
     "w000003": {"password": "demo-pass-3", "department": "安全部", "name": "赵强", "region": "b"},
 }
 
-DEFAULT_CLIENT_ID = "agent-base"
+DEFAULT_CLIENT_ID = "com.huawei.devmind.codebot.apibot"
 
 _LOGIN_TTL = 300
 _TOKEN_TTL = 3600
@@ -48,7 +49,7 @@ class OssState:
 
 
 def _callback_url(request: Request) -> str:
-    return str(request.base_url).rstrip("/") + "/codAgentPro/oauth/callback"
+    return str(request.base_url).rstrip("/") + "/codeAgentPro/oauth/callback"
 
 
 def _login_page(login_id: str) -> str:
@@ -89,19 +90,19 @@ def create_app(*, client_id: str = DEFAULT_CLIENT_ID, directory: dict | None = N
 
     # ---- SSO 授权页 ----------------------------------------------------------
     @app.get("/ssoproxysvr/oauth2/authorize")
-    def authorize_get(request: Request, client_id: str = "", redirect_url: str = "",
+    def authorize_get(request: Request, client_id: str = "", redirect_uri: str = "",
                       scope: str = "", response_type: str = "", scope_resource: str = ""):
         if client_id != oss.client_id:
             raise HTTPException(400, "未知的 client_id")
-        if not redirect_url.startswith(_callback_url(request) + "?"):
-            raise HTTPException(400, "redirect_url 不在白名单内")
+        if not redirect_uri.startswith(_callback_url(request) + "?"):
+            raise HTTPException(400, "redirect_uri 不在白名单内")
         if response_type != "code":
             raise HTTPException(400, "仅支持 code")
-        query = urllib.parse.parse_qs(urllib.parse.urlparse(redirect_url).query)
+        query = urllib.parse.parse_qs(urllib.parse.urlparse(redirect_uri).query)
         if not query.get("client_code"):
-            raise HTTPException(400, "redirect_url 缺少 client_code")
+            raise HTTPException(400, "redirect_uri 缺少 client_code")
         login_id = secrets.token_urlsafe(16)
-        oss.auth_requests[login_id] = {"redirect_url": redirect_url, "created": time.time()}
+        oss.auth_requests[login_id] = {"redirect_uri": redirect_uri, "created": time.time()}
         response = HTMLResponse(_login_page(login_id))
         response.set_cookie("oss_login", login_id, httponly=True, samesite="lax",
                             max_age=_LOGIN_TTL, path="/ssoproxysvr/oauth2/authorize")
@@ -120,30 +121,30 @@ def create_app(*, client_id: str = DEFAULT_CLIENT_ID, directory: dict | None = N
                 "</form>", "<p style='color:#c62828;font-size:13px'>工号或密码错误</p></form>"),
                 status_code=401)
         oss.auth_requests.pop(login_id, None)
-        redirect_url = pending["redirect_url"]
-        client_code = urllib.parse.parse_qs(urllib.parse.urlparse(redirect_url).query)["client_code"][0]
+        redirect_uri = pending["redirect_uri"]
+        client_code = urllib.parse.parse_qs(urllib.parse.urlparse(redirect_uri).query)["client_code"][0]
         token = secrets.token_urlsafe(32)
         oss.tokens[token] = {"w3account": account, "expires_at": time.time() + _TOKEN_TTL}
         oss.tokens_by_client_code[client_code] = token
-        response = RedirectResponse(redirect_url, status_code=302)
+        response = RedirectResponse(redirect_uri, status_code=302)
         response.delete_cookie("oss_login", path="/ssoproxysvr/oauth2/authorize")
         return response
 
     # ---- CodeAgent CLI 代理 --------------------------------------------------
-    @app.get("/codAgentPro/oauth/callback")
+    @app.get("/codeAgentPro/oauth/callback")
     def callback(client_code: str = ""):
         if client_code not in oss.tokens_by_client_code:
             raise HTTPException(400, "未知的 client_code")
         return HTMLResponse(_success_page())
 
-    @app.get("/codAgentPro/oauth/getToken")
-    def get_token(client_code: str = ""):
+    @app.post("/codeAgentPro/oauth/getToken")
+    def get_token(payload: dict = Body(...)):
+        client_code = payload.get("client_code") or ""
         token = oss.tokens_by_client_code.get(client_code)
-        if token is None:
-            raise HTTPException(404, "尚未完成授权")
-        return {"token": token, "token_type": "Bearer"}
+        # 真实契约：未授权也是 HTTP 200，只是 access_token 为 null。
+        return {"access_token": token, "token_type": "Bearer"}
 
-    @app.post("/codAgentPro/auth/internal/getUserDetail")
+    @app.post("/codeAgentPro/auth/internal/getUserDetail")
     def get_user_detail(x_auth_token: str | None = Header(default=None)):
         if not x_auth_token:
             raise HTTPException(401, "缺少 X-Auth-Token")

@@ -2,10 +2,10 @@
 
 内网链路不再走「平台回调页 + OIDC 授权码 + PKCE」，而是：
 
-1. 平台生成 ``client_code``，把 ``{callback_url}?client_code=…`` 作为 ``redirect_url``
+1. 平台生成 ``client_code``，把 ``{callback_url}?client_code=…`` 作为 ``redirect_uri``
    拼进 SSO 授权页（``authorize_url``）；
 2. 浏览器跳转 SSO 授权页，用户完成认证后 SSO 回跳 CodeAgent CLI 内网固定地址；
-3. 平台用 ``client_code`` 轮询 ``get_token_url`` 拿 token；
+3. 平台用 ``client_code`` POST JSON 轮询 ``get_token_url`` 拿 token；
 4. 再用 token 调 ``get_user_detail_url`` 取工号/部门/姓名；
 5. 上层 ``login_with_identity`` 建号/映射/发会话，成功后 ``succeed()``。
 
@@ -15,7 +15,9 @@ SQLite，CLI 自检/单测注入内存），因此多 worker / 重启后仍能�
 """
 from __future__ import annotations
 
+import ipaddress
 import json
+import os
 import secrets
 import sqlite3
 import time
@@ -26,7 +28,8 @@ from pathlib import Path
 
 import httpx
 
-from .config import CALLBACK_PATH, GET_TOKEN_PATH, GET_USER_DETAIL_PATH
+from .config import (CALLBACK_PATH, DEFAULT_AUTHORIZE_URL, DEFAULT_CLIENT_ID,
+                     GET_TOKEN_PATH, GET_USER_DETAIL_PATH, normalize_endpoint)
 
 
 class LoginStore:
@@ -156,10 +159,37 @@ class OssProxyConfig:
 
 
 def derive_urls(endpoint: str) -> tuple[str, str, str]:
-    """由 CodeAgent CLI 代理基址派生 callback/getToken/getUserDetail 固定路径。"""
-    base = endpoint.rstrip("/")
+    """由 CodeAgent CLI 代理基址派生 callback/getToken/getUserDetail 固定路径。
+
+    基址会先归一到 ``…/codeAgentPro``，所以 ``https://host``、``https://host/codeAgentPro``
+    和历史拼写 ``https://host/codAgentPro`` 都能得到同一组固定路径。
+    """
+    base = normalize_endpoint(endpoint)
     return (f"{base}{CALLBACK_PATH}", f"{base}{GET_TOKEN_PATH}",
             f"{base}{GET_USER_DETAIL_PATH}")
+
+
+def _is_loopback(host: str) -> bool:
+    host = (host or "").strip("[]").lower()
+    if host == "localhost":
+        return True
+    try:
+        return ipaddress.ip_address(host).is_loopback
+    except ValueError:
+        return False
+
+
+def _is_loopback_url(url: str) -> bool:
+    return _is_loopback(urllib.parse.urlsplit(url).hostname or "")
+
+
+def enterprise_ca_bundle() -> str | None:
+    """企业 CA 证书路径：兼容 requests 与 OpenSSL 两套环境变量。"""
+    for name in ("REQUESTS_CA_BUNDLE", "SSL_CERT_FILE"):
+        value = os.environ.get(name)
+        if value and Path(value).expanduser().is_file():
+            return str(Path(value).expanduser())
+    return None
 
 
 class OssProxyLoginManager:
@@ -185,13 +215,31 @@ class OssProxyLoginManager:
     def from_oss(cls, oss: dict, *, store: LoginStore | None = None, http_transport=None) -> "OssProxyLoginManager":
         callback_url, get_token_url, get_user_detail_url = derive_urls(oss["endpoint"])
         return cls(
-            authorize_url=oss["authorize_url"], client_id=oss.get("client_id", "agent-base"),
+            authorize_url=oss.get("authorize_url") or DEFAULT_AUTHORIZE_URL,
+            client_id=oss.get("client_id", DEFAULT_CLIENT_ID),
             scope=oss.get("scope", "1000"), scope_resource=oss.get("scope_resource", "devuc"),
             callback_url=callback_url, get_token_url=get_token_url,
             get_user_detail_url=get_user_detail_url, store=store, http_transport=http_transport)
 
-    def _client(self) -> httpx.Client:
-        return httpx.Client(timeout=self.timeout, trust_env=False, transport=self.http_transport)
+    def _client(self, *, trust_env: bool, verify=True) -> httpx.Client:
+        return httpx.Client(timeout=self.timeout, trust_env=trust_env,
+                            transport=self.http_transport, verify=verify)
+
+    def _request(self, method: str, url: str, **kwargs) -> httpx.Response:
+        """企业网请求策略：非 loopback 先走系统代理，代理失败再直连 + 企业 CA。
+
+        loopback（本地 mock / 自检）永远直连，避免系统代理把 127.0.0.1 也劫持。
+        直连时显式读取 ``REQUESTS_CA_BUNDLE`` / ``SSL_CERT_FILE`` 的内网企业根证书。
+        """
+        if _is_loopback_url(url):
+            with self._client(trust_env=False) as client:
+                return client.request(method, url, **kwargs)
+        try:
+            with self._client(trust_env=True) as client:
+                return client.request(method, url, **kwargs)
+        except httpx.TransportError:
+            with self._client(trust_env=False, verify=enterprise_ca_bundle() or True) as client:
+                return client.request(method, url, **kwargs)
 
     def start(self) -> dict:
         """发起一次登录，返回 ``{client_code, authorize_url, callback_url}``。"""
@@ -203,10 +251,10 @@ class OssProxyLoginManager:
                 "callback_url": f"{self.callback_url}?client_code={urllib.parse.quote(client_code)}"}
 
     def _authorize_url(self, client_code: str) -> str:
-        redirect_url = f"{self.callback_url}?client_code={urllib.parse.quote(client_code)}"
+        redirect_uri = f"{self.callback_url}?client_code={urllib.parse.quote(client_code)}"
         params = urllib.parse.urlencode({
             "client_id": self.client_id,
-            "redirect_url": redirect_url,
+            "redirect_uri": redirect_uri,
             "scope": self.scope,
             "response_type": "code",
             "scope_resource": self.scope_resource,
@@ -249,25 +297,30 @@ class OssProxyLoginManager:
         return identity
 
     def _get_token(self, client_code: str) -> str | None:
+        """POST JSON 换 token；未授权时 OSS 返回 200 + ``access_token: null``。
+
+        ``None`` 表示用户尚未完成登录，调用方应继续轮询而不是把它当成失败。
+        """
         try:
-            with self._client() as client:
-                response = client.get(self.get_token_url, params={"client_code": client_code})
+            response = self._request("POST", self.get_token_url,
+                                     json={"client_code": client_code})
         except httpx.HTTPError as error:
             raise ValueError(f"OSS getToken 不可达：{type(error).__name__}") from error
-        if response.status_code == 404:
-            return None  # SSO 尚未回跳完成
         if response.status_code != 200:
             raise ValueError("OSS getToken 失败")
-        payload = response.json()
-        token = payload.get("token") or payload.get("access_token")
+        try:
+            payload = response.json() or {}
+        except ValueError as error:
+            raise ValueError("OSS getToken 响应不是 JSON") from error
+        token = payload.get("access_token") or payload.get("token")
         if not token:
-            raise ValueError("OSS getToken 响应缺少 token")
+            return None  # 用户尚未完成登录 / 尚未授权
         return token
 
     def _get_user_detail(self, token: str) -> dict:
         try:
-            with self._client() as client:
-                response = client.post(self.get_user_detail_url, headers={"X-Auth-Token": token})
+            response = self._request("POST", self.get_user_detail_url,
+                                     headers={"X-Auth-Token": token})
         except httpx.HTTPError as error:
             raise ValueError(f"OSS 服务不可达：{type(error).__name__}") from error
         if response.status_code != 200:

@@ -43,11 +43,11 @@ def stop(child):
 def manager(url, store):
     from agent_base.sso.browser_login import OssProxyLoginManager
     return OssProxyLoginManager(
-        authorize_url=f'{url}/ssoproxysvr/oauth2/authorize', client_id='agent-base',
+        authorize_url=f'{url}/ssoproxysvr/oauth2/authorize', client_id='com.huawei.devmind.codebot.apibot',
         scope='1000', scope_resource='devuc',
-        callback_url=f'{url}/codAgentPro/oauth/callback',
-        get_token_url=f'{url}/codAgentPro/oauth/getToken',
-        get_user_detail_url=f'{url}/codAgentPro/auth/internal/getUserDetail',
+        callback_url=f'{url}/codeAgentPro/oauth/callback',
+        get_token_url=f'{url}/codeAgentPro/oauth/getToken',
+        get_user_detail_url=f'{url}/codeAgentPro/auth/internal/getUserDetail',
         store=store)
 
 def authorize(url, authorize_url):
@@ -75,8 +75,8 @@ try:
 
     # mock 的授权目录是进程内内存：worker A 授权的 client_code 对 worker B 不可见。
     b, url_b = start(); children.append(b)
-    assert httpx.get(url_a + '/codAgentPro/oauth/getToken?client_code=' + started['client_code']).status_code == 200
-    assert httpx.get(url_b + '/codAgentPro/oauth/getToken?client_code=' + started['client_code']).status_code == 404
+    assert httpx.post(url_a + '/codeAgentPro/oauth/getToken', json={'client_code': started['client_code']}).json()['access_token']
+    assert httpx.post(url_b + '/codeAgentPro/oauth/getToken', json={'client_code': started['client_code']}).json()['access_token'] is None
 
     print('MU-14 characterization PASS: platform pending login persists across restart; mock authorization is process-local')
 finally:

@@ -7,21 +7,47 @@
 - 平台用 ``client_code`` 轮询 ``{endpoint}/oauth/getToken`` 拿 token；
 - 再用 token 调 ``{endpoint}/auth/internal/getUserDetail`` 取工号/部门/姓名。
 
-所以 ``[oss]`` 只需两段地址：SSO 授权页（``authorize_url``）与 CodeAgent CLI
-代理基址（``endpoint``），其余回跳/取 token/查身份的路径固定，由代理基址派生。
+所以 ``[oss]`` 只要求 CodeAgent CLI 代理基址（``endpoint``）：回跳/取 token/查身份
+的路径固定，由代理基址派生；SSO 授权页（``authorize_url``）有内网默认值，只有
+反代/本地 mock 等场景才需要显式覆盖。
 """
 from __future__ import annotations
 
 import os
-from urllib.parse import urlparse
+from urllib.parse import urlparse, urlunparse
 
-DEFAULT_CLIENT_ID = "agent-base"
+# 真实内网 CodeAgent 应用注册的 client_id；本地 mock 也使用同一值，保证
+# 「只配 endpoint」即可直接对接内网 SSO。
+DEFAULT_CLIENT_ID = "com.huawei.devmind.codebot.apibot"
 DEFAULT_SCOPE = "1000"
 DEFAULT_SCOPE_RESOURCE = "devuc"
+
+# 内网 SSO 授权页；endpoint 只描述 CodeAgent CLI 代理，授权页主机固定，可用
+# [oss].authorize_url 或 AGENT_BASE_OSS_AUTHORIZE_URL 覆盖。
+DEFAULT_AUTHORIZE_URL = (
+    "https://ssoproxysvr.cd-cloud-ssoproxysvr.szv.dragon.tools.huawei.com"
+    "/ssoproxysvr/oauth2/authorize")
+
+CODEAGENT_PRO_SEGMENT = "/codeAgentPro"
 
 CALLBACK_PATH = "/oauth/callback"
 GET_TOKEN_PATH = "/oauth/getToken"
 GET_USER_DETAIL_PATH = "/auth/internal/getUserDetail"
+
+
+def normalize_endpoint(endpoint: str) -> str:
+    """把 CodeAgent CLI 代理基址归一到 ``…/codeAgentPro``。
+
+    允许只配主机根地址（自动补 ``/codeAgentPro``），也兼容已经带该段、或历史
+    拼写 ``codAgentPro`` 的配置，避免派生 callback/getToken 路径时缺段或重复。
+    """
+    base = endpoint.rstrip("/")
+    parsed = urlparse(base)
+    path = parsed.path.rstrip("/")
+    directory, _, last = path.rpartition("/")
+    if last.lower() in {"codeagentpro", "codagentpro"}:
+        path = directory
+    return urlunparse(parsed._replace(path=f"{path}{CODEAGENT_PRO_SEGMENT}"))
 
 
 def _http_endpoint(value: str, label: str) -> str:
@@ -41,12 +67,12 @@ def parse_oss(raw) -> dict:
         raise ValueError(f"oss 包含不支持的字段：{sorted(unknown)}")
     endpoint = os.environ.get("AGENT_BASE_OSS_ENDPOINT") or raw.get("endpoint")
     authorize_url = os.environ.get("AGENT_BASE_OSS_AUTHORIZE_URL") or raw.get("authorize_url")
-    if endpoint is None and authorize_url is None:
-        return {}
     if endpoint is None:
-        raise ValueError("oss.endpoint 必须配置（CodeAgent CLI 代理基址）")
-    if authorize_url is None:
-        raise ValueError("oss.authorize_url 必须配置（SSO 授权页）")
+        # 只有 endpoint 是启用 OSS 的开关；单独配 authorize_url 没有意义。
+        if authorize_url is not None:
+            raise ValueError("oss.endpoint 必须配置（CodeAgent CLI 代理基址）")
+        return {}
+    authorize_url = authorize_url or DEFAULT_AUTHORIZE_URL
     result = {
         "endpoint": _http_endpoint(endpoint, "oss.endpoint"),
         "authorize_url": _http_endpoint(authorize_url, "oss.authorize_url"),

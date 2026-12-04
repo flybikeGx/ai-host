@@ -121,7 +121,7 @@ class Governance:
             if user.get("display_name") != target:
                 user = self.store.update_user(user["id"], display_name=target)
         self.store.audit(domain_id=user["home_domain_id"], user_id=user["id"], trace_id=None,
-                         level="gateway", action="auth.oidc_login",
+                         level="gateway", action="auth.oss_login",
                          detail={"w3account": w3account, "first_login": first_login,
                                  "department": identity.get("department", ""),
                                  "name": identity.get("name", ""),

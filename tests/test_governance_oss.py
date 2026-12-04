@@ -13,6 +13,7 @@ import pytest
 
 from agent_base.config import Config
 from agent_base.governance.service import Governance
+from agent_base.sso.config import DEFAULT_AUTHORIZE_URL, DEFAULT_CLIENT_ID
 
 FAKE = Path(__file__).parent / "fixtures" / "fake_dsh.py"
 
@@ -77,32 +78,33 @@ def test_identity_login_uses_name_as_display_name(config):
     assert second["user"]["display_name"] == "王伟"
 
 
-def test_identity_login_audits_oidc(config):
-    """OIDC 身份登录写入 auth.oidc_login 审计。"""
+def test_identity_login_audits_oss(config):
+    """OSS 身份登录写入 auth.oss_login 审计。"""
     gov = Governance(config)
     session = gov.login_with_identity({"w3account": "w000003",
                                        "department": "安全部/合规", "region": "b"})
     audit = [item for item in gov.store.list_audit(user_id=session["user"]["id"])
-             if item["action"] == "auth.oidc_login"]
+             if item["action"] == "auth.oss_login"]
     assert audit and audit[0]["detail"]["w3account"] == "w000003"
 
 
 def test_config_parses_oss_proxy_fields(tmp_path):
     """[oss] 描述 OSS 代理（endpoint=CodeAgent 基址、authorize_url=SSO 授权页）与授权参数。"""
-    config = _oss_config(tmp_path, 'endpoint="https://codeagentcli.rnd.huawei.com/codAgentPro"\n'
+    config = _oss_config(tmp_path, 'endpoint="https://codeagentcli.rnd.huawei.com/codeAgentPro"\n'
                                    'authorize_url="https://ssoproxysvr.example.com/ssoproxysvr/oauth2/authorize"\n'
-                                   'client_id="agent-base"\nscope="1000"\nscope_resource="devuc"\n')
-    assert config.oss == {"endpoint": "https://codeagentcli.rnd.huawei.com/codAgentPro",
+                                   f'client_id="{DEFAULT_CLIENT_ID}"\nscope="1000"\nscope_resource="devuc"\n')
+    assert config.oss == {"endpoint": "https://codeagentcli.rnd.huawei.com/codeAgentPro",
                           "authorize_url": "https://ssoproxysvr.example.com/ssoproxysvr/oauth2/authorize",
-                          "client_id": "agent-base", "scope": "1000", "scope_resource": "devuc"}
+                          "client_id": DEFAULT_CLIENT_ID, "scope": "1000", "scope_resource": "devuc"}
 
 
-def test_config_oss_minimal_defaults(tmp_path):
-    config = _oss_config(tmp_path, 'endpoint="http://codeagent.example.com"\n'
-                                   'authorize_url="http://sso.example.com/authorize"\n')
-    assert config.oss == {"endpoint": "http://codeagent.example.com",
-                          "authorize_url": "http://sso.example.com/authorize",
-                          "client_id": "agent-base", "scope": "1000", "scope_resource": "devuc"}
+def test_config_oss_only_endpoint_enables_login_with_defaults(tmp_path):
+    """只配 endpoint 即可启用：authorize_url 用内网默认值，client_id 用真实应用注册值。"""
+    config = _oss_config(tmp_path, 'endpoint="https://codeagentcli.rnd.huawei.com/codeAgentPro"\n')
+    assert config.oss == {"endpoint": "https://codeagentcli.rnd.huawei.com/codeAgentPro",
+                          "authorize_url": DEFAULT_AUTHORIZE_URL,
+                          "client_id": DEFAULT_CLIENT_ID, "scope": "1000",
+                          "scope_resource": "devuc"}
 
 
 @pytest.mark.parametrize("field", [
@@ -118,9 +120,7 @@ def test_config_oss_rejects_removed_fields(tmp_path, field):
                               'authorize_url="http://sso.example.com/authorize"\n' + field + "\n")
 
 
-def test_config_oss_requires_both_endpoints(tmp_path):
-    """只配其中一个端点会报错，避免半配置静默进入不可用状态。"""
-    with pytest.raises(ValueError, match="authorize_url"):
-        _oss_config(tmp_path, 'endpoint="http://codeagent.example.com"\n')
+def test_config_oss_requires_endpoint(tmp_path):
+    """endpoint 是启用开关；只配 authorize_url 没有意义，直接报错。"""
     with pytest.raises(ValueError, match="endpoint"):
         _oss_config(tmp_path, 'authorize_url="http://sso.example.com/authorize"\n')

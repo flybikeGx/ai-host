@@ -45,11 +45,15 @@ function OssLogin({onLogin,available}){
   useEffect(()=>()=>clearTimeout(timer.current),[]);
   const start=async()=>{
     if(!available){setError('企业内网浏览器登录尚未配置，请联系管理员。');return;}
-    if(busy)return;setBusy(true);setError('');
+    if(busy)return;
+    // 必须在点击事件里同步开窗：先 await 再 window.open 会丢掉用户手势，被浏览器拦截。
+    const popup=window.open('about:blank','oss-login','popup,width=480,height=600');
+    if(!popup){setError('浏览器拦截了弹窗，请允许本站弹出窗口后重试。');return;}
+    setBusy(true);setError('');
     try{
       const value=await api('auth/oss/browser/start',{method:'POST',body:{}});
-      const popup=window.open(value.authorize_url,'oss-login','popup,width=480,height=600');
-      if(!popup){setError('浏览器拦截了弹窗，请允许本站弹出窗口后重试。');setBusy(false);return;}
+      // about:blank 与本站同源，此时可以安全地把弹窗导航到 SSO 授权页。
+      popup.location.href=value.authorize_url;
       let attempts=0;
       const tick=async()=>{
         attempts+=1;
@@ -64,6 +68,7 @@ function OssLogin({onLogin,available}){
       };
       timer.current=setTimeout(tick,2000);
     }catch(e){
+      try{popup.close();}catch{}
       setError(e.status===401?(e.message||'未配置企业内网登录'):'暂时无法登录，请稍后重试。');
       setBusy(false);
     }

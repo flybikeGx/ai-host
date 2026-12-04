@@ -6,8 +6,9 @@
   轮询 getToken → getUserDetail 取身份；pending 状态持久化到 store）。
 - `web.py`：`/api/auth/oss/browser/start|status` 路由（平台侧只有这两个端点，SSO 回跳
   发生在 CodeAgent CLI 内网固定地址，不再回到平台）。
-- `config.py`：`[oss]` 配置解析（`endpoint` = CodeAgent CLI 代理基址、`authorize_url`
-  = SSO 授权页、`client_id`/`scope`/`scope_resource`）。
+- `config.py`：`[oss]` 配置解析。只要求 `endpoint`（CodeAgent CLI 代理基址，会自动
+  归一到 `…/codeAgentPro`）；`authorize_url` 默认使用内网 SSO 授权页，可显式覆盖；
+  `client_id`/`scope`/`scope_resource` 有内网默认值。
 - `mock_oss.py`：外网开发用模拟服务（SSO 授权页 + CodeAgent CLI 代理的
   callback/getToken/getUserDetail），假目录、假 token，不用于生产。
 
@@ -21,5 +22,6 @@
 外网开发：
 
 - 启动模拟服务：`python -m agent_base oss-mock --port 8890`（或 `agent-base oss-mock`）；
-- 配置 `[oss]` 指向它（`endpoint` 与 `authorize_url` 都用 `http://127.0.0.1:8890` 派生）；
+- 配置 `[oss]` 的 `endpoint` 指向它，并把 `authorize_url` 覆盖为
+  `http://127.0.0.1:8890/ssoproxysvr/oauth2/authorize`；
 - `agent-base oss-check` 可端到端自检 client_code 轮询流程。
