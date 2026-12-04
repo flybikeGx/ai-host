@@ -5,11 +5,14 @@
 """
 from __future__ import annotations
 
+import json
 import re
 import socket
 import threading
 import time
+import urllib.parse
 
+import httpx
 import pytest
 from fastapi.testclient import TestClient
 
@@ -22,14 +25,14 @@ from agent_base.sso.mock_oss import create_app
 CALLBACK = "http://testserver/codeAgentPro/oauth/callback"
 
 
-def _manager(endpoint: str, *, store=None) -> OssProxyLoginManager:
+def _manager(endpoint: str, *, store=None, http_transport=None) -> OssProxyLoginManager:
     return OssProxyLoginManager(
         authorize_url=f"{endpoint}/ssoproxysvr/oauth2/authorize", client_id=DEFAULT_CLIENT_ID,
         scope="1000", scope_resource="devuc",
         callback_url=f"{endpoint}/codeAgentPro/oauth/callback",
         get_token_url=f"{endpoint}/codeAgentPro/oauth/getToken",
         get_user_detail_url=f"{endpoint}/codeAgentPro/auth/internal/getUserDetail",
-        store=store)
+        store=store, http_transport=http_transport)
 
 
 def test_from_oss_derives_codeagent_urls():
@@ -76,12 +79,23 @@ def test_mock_proxy_endpoints():
     _authorize(client)
 
     assert client.get("/codeAgentPro/oauth/callback?client_code=clientcode-123").status_code == 200
-    # 真实契约：getToken 是 POST JSON；未授权返回 200 + access_token=null，而不是 404。
-    pending = client.post("/codeAgentPro/oauth/getToken", json={"client_code": "unknown"})
+    # 真实契约：getToken 是 POST JSON（clientCode + redirectUrl）；未授权返回
+    # 200 + access_token=null，而不是 404。
+    pending = client.post("/codeAgentPro/oauth/getToken",
+                          json={"clientCode": "unknown",
+                                "redirectUrl": f"{CALLBACK}?client_code=unknown"})
     assert pending.status_code == 200 and pending.json()["access_token"] is None
-    token = client.post("/codeAgentPro/oauth/getToken",
-                        json={"client_code": "clientcode-123"}).json()["access_token"]
+    token = client.post("/codeAgentPro/oauth/getToken", json={
+        "clientCode": "clientcode-123",
+        "redirectUrl": f"{CALLBACK}?client_code=clientcode-123",
+    }).json()["access_token"]
     assert token
+    # redirectUrl 必须与授权时使用的回跳地址完全一致。
+    mismatch = client.post("/codeAgentPro/oauth/getToken", json={
+        "clientCode": "clientcode-123",
+        "redirectUrl": f"{CALLBACK}?client_code=other",
+    })
+    assert mismatch.status_code == 400
     detail = client.post("/codeAgentPro/auth/internal/getUserDetail",
                          headers={"X-Auth-Token": token}).json()["data"]
     assert detail["w3account"] == "w000001"
@@ -163,6 +177,30 @@ def test_request_loopback_always_direct(monkeypatch):
     manager = _manager("http://127.0.0.1:9")
     assert manager._get_token("client-code") == "token-2"
     assert [call["trust_env"] for call in calls] == [False]
+
+
+def test_get_token_posts_client_code_and_exact_redirect_url():
+    """getToken 只发 clientCode/redirectUrl，且 redirectUrl 与授权链接里的回跳地址一致。"""
+    seen = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        return httpx.Response(200, json={"access_token": None})
+
+    manager = _manager("http://127.0.0.1:9",
+                       http_transport=httpx.MockTransport(handler))
+    started = manager.start()
+    assert manager.exchange(started["client_code"]) is None
+
+    assert len(seen) == 1 and seen[0].method == "POST"
+    body = json.loads(seen[0].content)
+    assert body == {"clientCode": started["client_code"],
+                    "redirectUrl": started["callback_url"]}
+    assert "client_code" not in body
+    assert "client_code=" in body["redirectUrl"]
+
+    query = urllib.parse.parse_qs(urllib.parse.urlparse(started["authorize_url"]).query)
+    assert query["redirect_uri"][0] == body["redirectUrl"]
 
 
 def test_mock_authorize_rejects_unknown_client_id():

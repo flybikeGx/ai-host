@@ -5,7 +5,8 @@
 1. 平台生成 ``client_code``，把 ``{callback_url}?client_code=…`` 作为 ``redirect_uri``
    拼进 SSO 授权页（``authorize_url``）；
 2. 浏览器跳转 SSO 授权页，用户完成认证后 SSO 回跳 CodeAgent CLI 内网固定地址；
-3. 平台用 ``client_code`` POST JSON 轮询 ``get_token_url`` 拿 token；
+3. 平台用 ``clientCode`` + ``redirectUrl``（与授权链接的回跳地址完全一致）POST
+   JSON 轮询 ``get_token_url`` 拿 token；
 4. 再用 token 调 ``get_user_detail_url`` 取工号/部门/姓名；
 5. 上层 ``login_with_identity`` 建号/映射/发会话，成功后 ``succeed()``。
 
@@ -241,6 +242,10 @@ class OssProxyLoginManager:
             with self._client(trust_env=False, verify=enterprise_ca_bundle() or True) as client:
                 return client.request(method, url, **kwargs)
 
+    def _redirect_uri(self, client_code: str) -> str:
+        """本次登录的回跳地址；授权链接与 getToken 必须使用完全相同的字符串。"""
+        return f"{self.callback_url}?client_code={urllib.parse.quote(client_code)}"
+
     def start(self) -> dict:
         """发起一次登录，返回 ``{client_code, authorize_url, callback_url}``。"""
         self.store.prune(time.time() - self.ttl)
@@ -248,13 +253,12 @@ class OssProxyLoginManager:
         self.store.put(client_code, time.time())
         return {"client_code": client_code,
                 "authorize_url": self._authorize_url(client_code),
-                "callback_url": f"{self.callback_url}?client_code={urllib.parse.quote(client_code)}"}
+                "callback_url": self._redirect_uri(client_code)}
 
     def _authorize_url(self, client_code: str) -> str:
-        redirect_uri = f"{self.callback_url}?client_code={urllib.parse.quote(client_code)}"
         params = urllib.parse.urlencode({
             "client_id": self.client_id,
-            "redirect_uri": redirect_uri,
+            "redirect_uri": self._redirect_uri(client_code),
             "scope": self.scope,
             "response_type": "code",
             "scope_resource": self.scope_resource,
@@ -297,13 +301,17 @@ class OssProxyLoginManager:
         return identity
 
     def _get_token(self, client_code: str) -> str | None:
-        """POST JSON 换 token；未授权时 OSS 返回 200 + ``access_token: null``。
+        """POST JSON（``clientCode`` + ``redirectUrl``）换 token。
 
-        ``None`` 表示用户尚未完成登录，调用方应继续轮询而不是把它当成失败。
+        ``redirectUrl`` 与授权链接里的回跳地址逐字节一致（都带 ``client_code``
+        查询参数）；未授权时 OSS 返回 200 + ``access_token: null``，``None`` 表示
+        用户尚未完成登录，调用方应继续轮询而不是把它当成失败。
         """
         try:
-            response = self._request("POST", self.get_token_url,
-                                     json={"client_code": client_code})
+            response = self._request("POST", self.get_token_url, json={
+                "clientCode": client_code,
+                "redirectUrl": self._redirect_uri(client_code),
+            })
         except httpx.HTTPError as error:
             raise ValueError(f"OSS getToken 不可达：{type(error).__name__}") from error
         if response.status_code != 200:

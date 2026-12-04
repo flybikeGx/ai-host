@@ -60,13 +60,14 @@ function OssLogin({onLogin,available}){
         try{
           const status=await api('auth/oss/browser/status?client_code='+encodeURIComponent(value.client_code));
           if(status.authenticated){await onLogin();return;}
-          if(attempts>=75){setError('登录超时，请关闭弹窗后重试。');setBusy(false);return;}
+          // 1s 轮询；150 次保留约 150s 的登录超时窗口。
+          if(attempts>=150){setError('登录超时，请关闭弹窗后重试。');setBusy(false);return;}
         }catch(e){
           if(e.status===401){setError(e.message||'登录失败，请重试。');setBusy(false);return;}
         }
-        timer.current=setTimeout(tick,2000);
+        timer.current=setTimeout(tick,1000);
       };
-      timer.current=setTimeout(tick,2000);
+      timer.current=setTimeout(tick,1000);
     }catch(e){
       try{popup.close();}catch{}
       setError(e.status===401?(e.message||'未配置企业内网登录'):'暂时无法登录，请稍后重试。');

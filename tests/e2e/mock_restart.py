@@ -75,8 +75,8 @@ try:
 
     # mock 的授权目录是进程内内存：worker A 授权的 client_code 对 worker B 不可见。
     b, url_b = start(); children.append(b)
-    assert httpx.post(url_a + '/codeAgentPro/oauth/getToken', json={'client_code': started['client_code']}).json()['access_token']
-    assert httpx.post(url_b + '/codeAgentPro/oauth/getToken', json={'client_code': started['client_code']}).json()['access_token'] is None
+    assert httpx.post(url_a + '/codeAgentPro/oauth/getToken', json={'clientCode': started['client_code'], 'redirectUrl': started['callback_url']}).json()['access_token']
+    assert httpx.post(url_b + '/codeAgentPro/oauth/getToken', json={'clientCode': started['client_code'], 'redirectUrl': started['callback_url']}).json()['access_token'] is None
 
     print('MU-14 characterization PASS: platform pending login persists across restart; mock authorization is process-local')
 finally:

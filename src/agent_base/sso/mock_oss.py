@@ -6,8 +6,9 @@
 - ``GET/POST /ssoproxysvr/oauth2/authorize``：SSO 授权页（登录表单），登录成功后
   按 ``redirect_uri`` 回跳 CodeAgent CLI 回调并登记 ``client_code → token``。
 - ``GET /codeAgentPro/oauth/callback``：CodeAgent CLI 回调页（登录成功提示）。
-- ``POST /codeAgentPro/oauth/getToken``：平台用 ``client_code``（JSON）轮询换 token；
-  未授权时返回 HTTP 200 + ``access_token: null``。
+- ``POST /codeAgentPro/oauth/getToken``：平台用 JSON ``clientCode`` + ``redirectUrl``
+  （与授权链接里的回跳地址完全一致）轮询换 token；未授权时返回 HTTP 200 +
+  ``access_token: null``。
 - ``POST /codeAgentPro/auth/internal/getUserDetail``：凭 ``X-Auth-Token`` 回查
   工号/部门/姓名（返回真实契约 ``department`` + ``name``，不是 ``departmentPath``）。
 
@@ -46,6 +47,7 @@ class OssState:
     auth_requests: dict = field(default_factory=dict)      # login_id -> 待登录授权请求
     tokens: dict = field(default_factory=dict)             # token -> {w3account, expires_at}
     tokens_by_client_code: dict = field(default_factory=dict)  # client_code -> token
+    redirects_by_client_code: dict = field(default_factory=dict)  # client_code -> redirect_uri
 
 
 def _callback_url(request: Request) -> str:
@@ -126,6 +128,7 @@ def create_app(*, client_id: str = DEFAULT_CLIENT_ID, directory: dict | None = N
         token = secrets.token_urlsafe(32)
         oss.tokens[token] = {"w3account": account, "expires_at": time.time() + _TOKEN_TTL}
         oss.tokens_by_client_code[client_code] = token
+        oss.redirects_by_client_code[client_code] = redirect_uri
         response = RedirectResponse(redirect_uri, status_code=302)
         response.delete_cookie("oss_login", path="/ssoproxysvr/oauth2/authorize")
         return response
@@ -139,8 +142,11 @@ def create_app(*, client_id: str = DEFAULT_CLIENT_ID, directory: dict | None = N
 
     @app.post("/codeAgentPro/oauth/getToken")
     def get_token(payload: dict = Body(...)):
-        client_code = payload.get("client_code") or ""
+        client_code = payload.get("clientCode") or ""
+        redirect_url = payload.get("redirectUrl") or ""
         token = oss.tokens_by_client_code.get(client_code)
+        if token is not None and redirect_url != oss.redirects_by_client_code.get(client_code):
+            raise HTTPException(400, "redirectUrl 与授权时的回跳地址不一致")
         # 真实契约：未授权也是 HTTP 200，只是 access_token 为 null。
         return {"access_token": token, "token_type": "Bearer"}
 
