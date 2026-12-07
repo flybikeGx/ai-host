@@ -50,6 +50,26 @@ def test_default_space_permissions_wal_and_explicit_root(config, tmp_path):
     assert custom.db.name == 'file-hub.sqlite'
 
 
+def test_sqlite_sidecar_removed_by_another_connection_is_not_a_storage_error(hub, monkeypatch):
+    # Another connection closing removes -wal/-shm between lstat and chmod.
+    original = Path.chmod
+
+    def racing_chmod(self, mode, *args, **kwargs):
+        if self.name.endswith(('-wal', '-shm')):
+            raise FileNotFoundError(str(self))
+        return original(self, mode, *args, **kwargs)
+
+    with hub.connection() as conn:  # keeps the sidecars present during the check
+        monkeypatch.setattr(Path, 'chmod', racing_chmod)
+        assert any(item['slug'] == 'default' for item in hub.spaces())
+        monkeypatch.undo()
+        conn.execute('SELECT 1')
+    monkeypatch.setattr(Path, 'chmod', lambda self, mode, *a, **k: (_ for _ in ()).throw(FileNotFoundError(str(self))))
+    with pytest.raises(FileHubError) as error:
+        hub.spaces()
+    error_code(error, 'storage_error', 500)
+
+
 @pytest.mark.parametrize('path', [
     '', '/absolute', 'a//b', './a', 'a/.', '..', 'a/../b', 'a/', 'a\\b',
     'a\nb', 'a\x00b', 'C:/absolute', 'a/' + 'b' * 129, 'a' * 513,

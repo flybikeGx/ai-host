@@ -257,7 +257,14 @@ class FileHub:
                     continue
                 if filemode.S_ISLNK(info.st_mode) or not filemode.S_ISREG(info.st_mode):
                     raise OSError('unsafe database file')
-                path.chmod(0o600)
+                try:
+                    path.chmod(0o600)
+                except FileNotFoundError:
+                    # SQLite removes the -wal/-shm/-journal sidecars when another
+                    # connection closes; one that vanished needs no permissions.
+                    if suffix:
+                        continue
+                    raise
         except OSError:
             raise FileHubError('Unable to secure file storage database', 500, 'storage_error') from None
 
