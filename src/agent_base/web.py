@@ -10,7 +10,7 @@ from pathlib import Path
 from contextlib import asynccontextmanager
 from typing import Literal
 
-from fastapi import Depends, FastAPI, Header, HTTPException, Request
+from fastapi import Depends, FastAPI, Header, HTTPException, Query, Request
 from fastapi.responses import HTMLResponse, JSONResponse, FileResponse, StreamingResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, ConfigDict, Field, StrictInt
@@ -55,6 +55,25 @@ class ChatInput(BaseModel):
     effort: str | None = None
 
 
+class ModelSettingsInput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    enabled: bool = True
+    api: Literal["openai-completions", "openai-responses"] = "openai-completions"
+    base_url: str = Field(min_length=1, max_length=2048)
+    model: str = Field(min_length=1, max_length=128)
+    # None keeps the stored key, "" clears it; the key is never echoed back.
+    api_key: str | None = Field(default=None, max_length=4096)
+    context_window: int | None = Field(default=None, gt=0, le=10_000_000)
+    max_tokens: int | None = Field(default=None, gt=0, le=10_000_000)
+
+
+class ModelProbeInput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    api: Literal["openai-completions", "openai-responses"] | None = None
+    base_url: str | None = Field(default=None, max_length=2048)
+    api_key: str | None = Field(default=None, max_length=4096)
+
+
 class ChatMessage(BaseModel):
     model_config = ConfigDict(extra="forbid")
     text: str
@@ -95,6 +114,7 @@ def create_app(config, *, background=True):
     from .conversations import (Conversations, ConversationBusy, ChatError, ChatForbidden,
                                 ChatInvalid, ChatQuota, StreamLimiter)
     conversations = Conversations(config)
+    conversations.migrate_personal_routes()
     from .identity import Identity, get_page_identity, page_platform_admin
     from .schedules import Schedules
     schedules = Schedules(scheduler)
@@ -175,10 +195,25 @@ def create_app(config, *, background=True):
         if identity.user_type == "service":
             raise ChatForbidden("服务账号不能使用页面对话接口", code="service_account_forbidden")
 
-    def require_chat(identity: Identity, permission: str) -> None:
+    def default_chat(chat_id: str | None) -> bool:
+        if chat_id is None:
+            return False
+        try:
+            return conversations.get(chat_id)["target"] == "default"
+        except ValueError:
+            return False
+
+    def require_chat(identity: Identity, permission: str, chat_id: str | None = None, *,
+                     listing: bool = False) -> None:
+        """Route permission gate. Default Agent conversations (and the list
+        that holds them) are the members' chat entry and need only agent.read;
+        ownership is still enforced afterwards by ``conversations.owned``."""
         reject_service_chat(identity)
-        if not identity.can(permission):
-            raise ChatForbidden(f"缺少权限：{permission}", code="permission_denied")
+        if identity.can(permission):
+            return
+        if identity.can("agent.read") and (listing or default_chat(chat_id)):
+            return
+        raise ChatForbidden(f"缺少权限：{permission}", code="permission_denied")
 
     def reject_write_scope(scope: str | None) -> None:
         # §5.1: write routes never accept scope; scope=all is a read-only bypass.
@@ -242,14 +277,65 @@ def create_app(config, *, background=True):
     def submit_feedback(body: FeedbackInput, identity: Identity = Depends(get_page_identity)):
         if identity.user_type == "service":
             raise ChatForbidden("服务账号不能提交网页反馈", code="service_account_forbidden")
-        if not scheduler.store.save_feedback(body.id, body.text):
+        if not scheduler.store.save_feedback(body.id, body.text, user_id=identity.user_id,
+                                             username=identity.username or ("本机引导" if identity.is_bootstrap else None)):
             raise HTTPException(409, "提交编号已用于其他反馈")
         return {"id": body.id}
+
+    @app.get("/api/feedback", dependencies=[Depends(page_platform_admin)])
+    def list_feedback(limit: int = Query(50, ge=1, le=200)):
+        return scheduler.store.list_feedback(limit)
+
+    from .user_models import UserModels
+    user_models = UserModels(config)
+
+    def model_owner(identity: Identity) -> str:
+        if identity.user_type == "service":
+            raise ChatForbidden("服务账号不能设置个人模型端点", code="service_account_forbidden")
+        if not identity.user_id:
+            raise ChatInvalid("请先登录账号再设置个人模型端点", code="login_required")
+        return identity.user_id
+
+    def audit_model_settings(identity: Identity, action: str, detail: dict) -> None:
+        # Personal settings are not chat actions (§10 shapes stay frozen); the
+        # key itself is never part of the detail.
+        try:
+            app.state.governance.store.audit(domain_id=identity.current_domain, user_id=identity.user_id,
+                                             trace_id=None, level="user", action=action,
+                                             detail={**detail, "mode": identity.mode})
+        except Exception:
+            import logging
+            logging.exception("model settings audit failed")
+
+    @app.get("/api/me/model-settings")
+    def model_settings(identity: Identity = Depends(get_page_identity)):
+        return user_models.public(model_owner(identity))
+
+    @app.put("/api/me/model-settings")
+    def model_settings_save(body: ModelSettingsInput, identity: Identity = Depends(get_page_identity)):
+        user_id = model_owner(identity)
+        result = user_models.save(user_id, **body.model_dump())
+        audit_model_settings(identity, "model_settings.save",
+                             {"enabled": result["enabled"], "api": result["api"], "base_url": result["base_url"],
+                              "model": result["model"], "has_api_key": result["has_api_key"]})
+        return result
+
+    @app.delete("/api/me/model-settings")
+    def model_settings_delete(identity: Identity = Depends(get_page_identity)):
+        user_id = model_owner(identity)
+        result = user_models.delete(user_id)
+        audit_model_settings(identity, "model_settings.delete", {})
+        return result
+
+    @app.post("/api/me/model-settings/models")
+    async def model_settings_probe(body: ModelProbeInput, identity: Identity = Depends(get_page_identity)):
+        user_id = model_owner(identity)
+        return await asyncio.to_thread(user_models.probe, user_id, **body.model_dump())
 
     @app.get("/api/conversations")
     def chat_list(archived: bool = False, domain_id: str | None = None, scope: str = "own",
                   identity: Identity = Depends(get_page_identity)):
-        require_chat(identity, "task.read")
+        require_chat(identity, "task.read", listing=True)
         scope_all = chat_scope(identity, scope)
         if domain_id is not None and domain_id not in identity.domains:
             raise ChatForbidden("域不可用或未加入", code="domain_forbidden")
@@ -270,14 +356,14 @@ def create_app(config, *, background=True):
         chat_audit.write(
             app.state.governance.store, identity, "chat.create", domain_id=result.get("domain_id"),
             detail={"conversation_id": result["id"], "target": result["target"],
-                    "target_kind": "admin" if result["target"] == "admin" else "repo",
+                    "target_kind": result["target"] if result["target"] in ("admin", "default") else "repo",
                     "title_auto": bool(result["spec"].get("auto_title")),
                     "model": runtime.get("model"), "effort": runtime.get("effort")})
         return result
 
     @app.get("/api/conversations/{chat_id}")
     def chat_get(chat_id: str, scope: str = "own", identity: Identity = Depends(get_page_identity)):
-        require_chat(identity, "task.read")
+        require_chat(identity, "task.read", chat_id)
         scope_all = chat_scope(identity, scope)
         result = conversations.snapshot(chat_id, identity, scope_all=scope_all)
         if scope_all:
@@ -313,7 +399,7 @@ def create_app(config, *, background=True):
     @app.patch("/api/conversations/{chat_id}")
     def chat_update(chat_id: str, body: ChatUpdate, scope: str | None = None,
                     identity: Identity = Depends(get_page_identity)):
-        require_chat(identity, "task.write")
+        require_chat(identity, "task.write", chat_id)
         reject_write_scope(scope)
         changes = body.model_dump(exclude_unset=True)
         result = conversations.rename(chat_id, identity=identity, **changes)
@@ -333,7 +419,7 @@ def create_app(config, *, background=True):
     @app.post("/api/conversations/{chat_id}/messages", status_code=202)
     def chat_send(chat_id: str, body: ChatMessage, scope: str | None = None,
                   identity: Identity = Depends(get_page_identity)):
-        require_chat(identity, "task.write")
+        require_chat(identity, "task.write", chat_id)
         reject_write_scope(scope)
         result = conversations.send(chat_id, body.text, body.client_key, identity=identity,
                                     default_domain_id=default_domain_id())
@@ -347,7 +433,7 @@ def create_app(config, *, background=True):
     @app.post("/api/conversations/{chat_id}/stop")
     def chat_stop(chat_id: str, scope: str | None = None,
                   identity: Identity = Depends(get_page_identity)):
-        require_chat(identity, "agent.cancel")
+        require_chat(identity, "agent.cancel", chat_id)
         reject_write_scope(scope)
         result = conversations.cancel(chat_id, identity=identity)
         chat_audit.write(
@@ -360,7 +446,8 @@ def create_app(config, *, background=True):
     @app.get("/api/conversations/{chat_id}/events")
     async def chat_events(chat_id: str, request: Request, after: int = 0, once: bool = False,
                           scope: str = "own", identity: Identity = Depends(get_page_identity)):
-        require_chat(identity, "task.read")
+        require_chat(identity, "task.read", chat_id)
+        default_target = default_chat(chat_id)
         scope_all = chat_scope(identity, scope)
         row = conversations.owned(chat_id, identity, scope_all=scope_all)
         if scope_all:
@@ -383,7 +470,7 @@ def create_app(config, *, background=True):
                 return True
             return (fresh is None or fresh.user_id != identity.user_id
                     or fresh.current_domain != identity.current_domain
-                    or not fresh.can("task.read")
+                    or not (fresh.can("task.read") or (default_target and fresh.can("agent.read")))
                     or (scope_all and not (fresh.platform_admin or fresh.is_bootstrap)))
 
         async def stream():
@@ -456,9 +543,10 @@ def create_app(config, *, background=True):
     def home():
         return RedirectResponse('/dashboard', status_code=307)
 
-    @app.get("/workbench", response_class=HTMLResponse)
-    def index():
-        return HTML
+    @app.get("/workbench")
+    def legacy_workbench():
+        # The old all-in-one page was replaced by dashboard, schedules and services.
+        return RedirectResponse('/dashboard', status_code=307)
 
     @app.get("/api/works", dependencies=[Depends(page_platform_admin)])
     def works():
@@ -538,39 +626,3 @@ def create_app(config, *, background=True):
         return public(scheduler.service.cancel(run_id))
 
     return app
-
-
-HTML = """<!doctype html><html lang="zh"><meta charset="utf-8"><meta name="viewport" content="width=device-width">
-<title>Agent Base</title><style>
-body{font:16px system-ui;margin:40px auto;max-width:1080px;padding:0 20px;background:#f5f7fa;color:#17243a}
-article{background:white;padding:20px;border-radius:12px;margin:18px 0}button,input,textarea{font:inherit;padding:8px;margin:4px}
-textarea{width:94%;height:110px}pre{white-space:pre-wrap;overflow-wrap:anywhere}table{width:100%;text-align:left;border-collapse:collapse}
-td,th{padding:9px;border-bottom:1px solid #ddd}button{cursor:pointer}small{color:#516078}</style>
-<h1>Agent Base</h1><p><a href="/dashboard">返回主页</a> · <a href="/chat">Agent 对话</a> · <a href="/knowledge">知识库</a> · <a href="/cron">定时任务</a></p><p>触发工作，查看执行状态和产物。页面每两秒刷新。</p>
-<label>管理 Token（如已配置）<input type="password" id="token" autocomplete="off"></label>
-<article><h2>Repo 资源</h2><div id="repos"></div></article>
-<article><h2>工作</h2><div id="works"></div><h3>本次参数（JSON）</h3><textarea id="payload">{}</textarea></article>
-<article><h2>运行记录</h2><div id="runs"></div></article><article><h2>详情</h2><pre id="detail">选择一条运行记录。</pre></article>
-<p id="error" role="alert"></p><script>
-const $=id=>document.getElementById(id);let selected=null;
-async function api(path,method='GET',body,key){const headers={'Content-Type':'application/json'};
-if($('token').value)headers.Authorization='Bearer '+$('token').value;if(key)headers['Idempotency-Key']=key;
-const r=await fetch('/api/'+path,{method,headers,body:body===undefined?undefined:JSON.stringify(body)});
-const value=await r.json();if(!r.ok)throw Error(JSON.stringify(value));return value;}
-function button(text,action){const b=document.createElement('button');b.textContent=text;b.onclick=()=>action().catch(showError);return b;}
-function showError(e){$('error').textContent=e.message;}
-async function refresh(){const [works,runs,repos]=await Promise.all([api('works'),api('runs'),api('repos')]);$('works').replaceChildren();
-$('repos').replaceChildren();for(const r of repos){const row=document.createElement('p');
-row.textContent=(r.manifest.package?.name||r.repo_id)+' · '+r.namespace+' · MCP '+(r.service_alive?'运行中':'未运行')+' · skills: '+(r.manifest.skills||[]).map(s=>s.name).join(', ');
-row.append(button('资源详情',async()=>{$('detail').textContent=JSON.stringify(await api('repos/'+r.id),null,2);selected=null;}));$('repos').append(row);}
-for(const w of works){const row=document.createElement('p');row.textContent=w.id+' · '+(w.enabled?'启用':'暂停')+' · '+(w.definition.cron||'手动')+' ';
-row.append(button('立即运行',async()=>{const payload=JSON.parse($('payload').value);const t=await api('works/'+w.id+'/trigger','POST',{payload},crypto.randomUUID());
-selected=t.run_id;$('detail').textContent=JSON.stringify(t,null,2);await refresh();}));$('works').append(row);}
-const table=document.createElement('table');for(const r of runs){const row=document.createElement('tr');
-for(const value of [r.work_id||'单次任务',r.id.slice(0,12),r.status,r.session_status||'—']){const td=document.createElement('td');td.textContent=value;row.append(td);}
-const td=document.createElement('td');td.append(button('详情',async()=>{selected=r.id;await refresh();}));
-if(['queued','preparing','running','verifying'].includes(r.status))td.append(button('取消',async()=>{await api('runs/'+r.id+'/cancel','POST',{});await refresh();}));
-row.append(td);table.append(row);}$('runs').replaceChildren(table);
-if(selected)$('detail').textContent=JSON.stringify(await api('runs/'+selected),null,2);$('error').textContent='';}
-setInterval(()=>refresh().catch(showError),2000);refresh().catch(showError);
-</script></html>"""

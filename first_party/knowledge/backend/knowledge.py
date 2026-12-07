@@ -167,8 +167,8 @@ class Knowledge:
     def bind(self, actor, definition):
         # `agent:<platform id>` is the explicit platform identity written by
         # the service catalog migration; legacy `repo:<hash>` stays readable.
-        if not isinstance(actor, str) or not re.fullmatch(r'admin|repo:[a-f0-9]{16}|agent:(?:admin|agt_[a-f0-9]{16})', actor):
-            raise KnowledgeError('绑定主体必须是 Admin、已安装 repo 或平台 Agent 身份')
+        if not isinstance(actor, str) or not re.fullmatch(r'admin|default|repo:[a-f0-9]{16}|agent:(?:admin|agt_[a-f0-9]{16})', actor):
+            raise KnowledgeError('绑定主体必须是 Admin、Default Agent、已安装 repo 或平台 Agent 身份')
         if set(definition) - {'primary_namespace_id', 'read_namespace_ids', 'submit_namespace_ids', 'required', 'enabled', 'expected_revision'}:
             raise KnowledgeError('绑定字段不正确')
         reads, writes = definition.get('read_namespace_ids', []), definition.get('submit_namespace_ids', [])

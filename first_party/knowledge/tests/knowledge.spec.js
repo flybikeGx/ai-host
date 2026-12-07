@@ -5,8 +5,8 @@ test('home and shared navigation keep all pages reachable',async({page})=>{
  await page.getByRole('button',{name:'知识库',exact:true}).click();await expect(page).toHaveURL(/\/knowledge$/);
  await expect(page.getByRole('heading',{name:'知识库',exact:true})).toBeVisible();
  await page.getByRole('button',{name:'返回主页',exact:true}).click();await expect(page).toHaveURL(/\/dashboard$/);
- await expect(page.getByRole('link',{name:'工作台与 Repo 资源'})).toHaveAttribute('href','/workbench');
- await page.goto('/workbench');await expect(page.getByRole('heading',{name:'Agent Base',exact:true})).toBeVisible();
+ await expect(page.getByRole('link',{name:'工作台与 Repo 资源'})).toHaveCount(0);
+ await page.goto('/workbench');await expect(page).toHaveURL(/\/dashboard$/);
 });
 
 test('knowledge reading, human editing, history and namespace binding',async({page})=>{

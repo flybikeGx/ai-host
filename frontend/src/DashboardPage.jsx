@@ -1,5 +1,5 @@
 import React,{useCallback,useEffect,useState} from 'react';
-import {Activity,ArrowUpRight,Bot,CheckCircle2,ChevronRight,Clock3,Cpu,Database,HardDrive,Info,LoaderCircle,Menu,Pause,Play,RefreshCw,Server,TriangleAlert} from 'lucide-react';
+import {Activity,ArrowUpRight,MessageSquareText,Bot,CheckCircle2,ChevronRight,Clock3,Cpu,Database,HardDrive,Info,LoaderCircle,Menu,Pause,Play,RefreshCw,Server,TriangleAlert} from 'lucide-react';
 import {api} from '../../first_party/_shared/frontend/api.js';
 import './dashboard.css';
 
@@ -27,6 +27,17 @@ function WorkspaceSize({workspace}) {
   const label={pending:'待扫描',missing:'目录已清理或尚未创建',outside:'外部目录未扫描',unavailable:'无法读取'}[size.state];
   if(label)return <span className="dash-muted">{label}</span>;
   return <div className="dash-resource-cell" data-testid="workspace-size"><strong>{size.complete?'':'≥ '}{bytes(size.logical_bytes)}</strong><small>{size.files} 文件 · {size.complete?'逻辑大小':'部分扫描'}{size.allocated_bytes!==null?` · 分配约 ${bytes(size.allocated_bytes)}`:''}</small></div>;
+}
+
+function FeedbackWidget({token,onError}){
+  const [feedback,setFeedback]=useState(null),[error,setError]=useState(''),[loading,setLoading]=useState(false);
+  // Feedback changes rarely, so it is loaded on its own and not with the 3-second snapshot.
+  const load=useCallback(async()=>{setLoading(true);try{setFeedback(await api('feedback?limit=50',{token}));setError('');}catch(e){if(e.status===401)onError(e);else setError(e.message);}finally{setLoading(false);}},[token,onError]);
+  useEffect(()=>{load();},[load]);
+  return <section className="dash-card dash-feedback" aria-label="用户反馈"><div className="dash-card-heading"><div><h3><MessageSquareText size={15}/>用户反馈</h3><p>{feedback?`共 ${feedback.total} 条，显示最近 ${feedback.items.length} 条`:'来自左下角「一键反馈」'}</p></div><button className="icon-button" aria-label="刷新用户反馈" disabled={loading} onClick={load}><RefreshCw size={14} className={loading?'spin':''}/></button></div>
+    {error?<div className="dash-empty" role="alert">反馈加载失败：{error}</div>:!feedback?<div className="dash-empty"><LoaderCircle className="spin" size={18}/>正在加载</div>:!feedback.items.length?<div className="dash-empty">还没有用户提交反馈。</div>:
+    <ul className="dash-feedback-list">{feedback.items.map(item=><li key={item.id}><div className="dash-feedback-meta"><strong>{item.username||'未记录提交人'}</strong><time>{stamp(item.created)}</time></div><p>{item.text}</p></li>)}</ul>}
+  </section>;
 }
 
 export default function DashboardPage({token,onError,onOpenNav,onOpenChat,onOpenSchedules}){
@@ -60,6 +71,7 @@ export default function DashboardPage({token,onError,onOpenNav,onOpenChat,onOpen
       <section className="dash-card"><div className="dash-card-heading"><h3><Server size={15}/>核心共享服务</h3><span className="dash-table-note">集中式服务只统计一次，不按 repo 重复累计</span></div>{(data.core_services||[]).map(service=><div className="dash-mcp-body" key={service.id}><div><strong className="dash-muted">{service.name} · {statusText[service.state]||service.state}</strong><p className="dash-caption">PID {service.pid||'—'} · {service.stats.documents||0} 篇知识 · {service.stats.pending||0} 份待审投稿</p></div><ResourceCell resources={service.resources}/></div>)}</section>
       <div className="dash-secondary-grid"><section className="dash-card"><div className="dash-card-heading"><h3><TriangleAlert size={15}/>最近异常</h3><span className="dash-table-note">任务与对话</span></div>{!data.recent_failures.length?<div className="dash-empty"><CheckCircle2 size={20}/>暂无失败、超时或中断记录</div>:<div className="dash-failures">{data.recent_failures.map(item=><article key={item.kind+item.id}><div><strong>{item.agent_name}</strong><small>{stamp(item.at)} · {item.id.slice(0,8)}</small></div><span className="dash-failure-status">{statusText[item.status]||item.status}</span><button className="dash-inline-button" onClick={()=>item.kind==='conversation'?onOpenChat(item.conversation_id):openReport(item.id)}>{item.kind==='conversation'?'打开对话':'查看报告'}<ArrowUpRight size={12}/></button></article>)}</div>}</section>
       <section className="dash-card"><div className="dash-card-heading"><h3><HardDrive size={15}/>存储与后续计划</h3><button className="dash-inline-button" onClick={onOpenSchedules}>定时页面<ArrowUpRight size={12}/></button></div><div className="dash-disk-line"><strong>{bytes(host.disk.free_bytes)}<small>可用 / {bytes(host.disk.total_bytes)}</small></strong><span>{percent(host.disk.percent)} 已用</span></div><div className={'dash-progress '+(host.disk.percent>=90?'warning':'')}><i style={{width:host.disk.percent+'%'}}/></div><p className="dash-caption">状态目录所在磁盘 · 数据库及 WAL {bytes(data.database_bytes)}</p><div className="dash-next-plans">{data.next_plans.length?data.next_plans.map(plan=><div key={plan.id}><span>{plan.title}</span><time>{stamp(plan.next_due)}</time></div>):<p>没有待触发的定时计划。</p>}</div></section></div>
+      <FeedbackWidget token={token} onError={onError}/>
       <footer className="dash-footer"><span>{host.platform} · 服务已运行 {uptime(data.uptime_seconds)} · {managed.process_count} 个受管进程{managed.unreadable>0?` · ${managed.unreadable} 项无法读取`:''}</span><span>采样 {data.duration_ms} ms · {stamp(data.sampled_at)}</span></footer>
       </>}
     </div>

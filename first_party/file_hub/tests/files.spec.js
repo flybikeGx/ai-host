@@ -242,6 +242,22 @@ test('permission flags from the status API hide every mutating control',async({p
   await expect(page.locator('.fh-connect')).toHaveCount(0);
 });
 
+test('a transient status failure is retried and an outage keeps pending uploads visible',async({page})=>{
+  let calls=0;
+  await page.route('**/api/files/status',route=>{calls+=1;return calls<=2?route.fulfill({status:500,json:{error:'busy',code:'storage_error'}}):route.fulfill({json:statusPayload({})});});
+  await page.route(url=>url.pathname==='/api/files',route=>route.fulfill({json:{items:[filePayload],next_offset:null,total:1}}));
+  await openFiles(page);
+  await expect(page.getByRole('button',{name:'预览 报告.txt',exact:true})).toBeVisible();
+  await expect(page.getByText('文件服务暂不可用')).toHaveCount(0);
+  await page.unroute('**/api/files/status');
+  await page.route('**/api/files/status',route=>route.fulfill({status:500,json:{error:'Unable to secure file storage database',code:'storage_error'}}));
+  await page.evaluate(()=>localStorage.setItem('agent-base-file-uploads',JSON.stringify([{uploadId:'u1',space:'default',path:'big.bin',name:'big.bin',size:10,lastModified:0,sha256:''}])));
+  await page.reload();
+  await expect(page.getByText('文件服务暂不可用')).toBeVisible({timeout:10000});
+  await expect(page.locator('.fh-resume')).toContainText('1 个未完成的上传');
+  await expect(page.locator('.fh-resume')).toContainText('未丢失');
+});
+
 test('read failures and quota rejections surface the documented 401/403/413 errors',async({page})=>{
   await page.route('**/api/files/status',route=>route.fulfill({status:401,json:{error:'Authentication is required',code:'unauthorized',status:401}}));
   await openFiles(page);

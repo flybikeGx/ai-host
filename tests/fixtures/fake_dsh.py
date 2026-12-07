@@ -18,7 +18,11 @@ selection = next(item["config"] for item in patch if item.get("id") == "agent-de
 session = sys.argv[sys.argv.index("--session-id") + 1] if "--session-id" in sys.argv else "session-" + uuid.uuid4().hex
 print(json.dumps({"type": "session", "sessionId": session}), flush=True)
 Path("captured-input.json").write_text(json.dumps({"prompt": text, "argv": sys.argv[1:], "selection": selection,
-                                                   "home": os.environ.get("DSH_HOME")}, ensure_ascii=False))
+                                                   "home": os.environ.get("DSH_HOME"),
+                                                   "provider_credential": os.environ.get("AGENT_BASE_PROVIDER_API_KEY"),
+                                                   "user_endpoint_credential": os.environ.get("AGENT_BASE_USER_PROVIDER_API_KEY"),
+                                                   "user_endpoint_url": os.environ.get("AGENT_BASE_USER_PROVIDER_URL")},
+                                                  ensure_ascii=False))
 if "FIXTURE_SLEEP" in text:
     time.sleep(10)
 if "FIXTURE_STREAM" in text:

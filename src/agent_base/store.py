@@ -88,6 +88,11 @@ class Store:
             for name, kind in (("restart_attempts", "INTEGER DEFAULT 0"), ("next_retry", "REAL DEFAULT 0")):
                 if name not in repo_columns:
                     conn.execute(f"ALTER TABLE repo_installations ADD COLUMN {name} {kind}")
+            feedback_columns = {r[1] for r in conn.execute("PRAGMA table_info(feedback)")}
+            for name in ("user_id", "username"):
+                if name not in feedback_columns:
+                    conn.execute(f"ALTER TABLE feedback ADD COLUMN {name} TEXT")
+            conn.execute("CREATE INDEX IF NOT EXISTS feedback_created ON feedback(created)")
 
     @contextmanager
     def connection(self):
@@ -180,11 +185,20 @@ class Store:
         with self.connection() as conn:
             conn.execute("INSERT INTO chat_sessions VALUES(?,?) ON CONFLICT(name) DO UPDATE SET native_id=excluded.native_id", (name, native_id))
 
-    def save_feedback(self, feedback_id: str, text: str) -> bool:
+    def save_feedback(self, feedback_id: str, text: str, *, user_id: str | None = None,
+                      username: str | None = None) -> bool:
         with self.connection() as conn:
             conn.execute(
-                "INSERT INTO feedback(id,text,created) VALUES(?,?,?) ON CONFLICT(id) DO NOTHING",
-                (feedback_id, text, time.time()),
+                "INSERT INTO feedback(id,text,created,user_id,username) VALUES(?,?,?,?,?) ON CONFLICT(id) DO NOTHING",
+                (feedback_id, text, time.time(), user_id, username),
             )
             saved = conn.execute("SELECT text FROM feedback WHERE id=?", (feedback_id,)).fetchone()
         return saved["text"] == text
+
+    def list_feedback(self, limit: int = 50) -> dict:
+        """Newest first; entries saved before submitters were recorded have no username."""
+        with self.connection() as conn:
+            total = conn.execute("SELECT COUNT(*) FROM feedback").fetchone()[0]
+            rows = conn.execute("SELECT id,text,created,username FROM feedback ORDER BY created DESC LIMIT ?",
+                                (limit,)).fetchall()
+        return {"total": total, "items": [dict(row) for row in rows]}

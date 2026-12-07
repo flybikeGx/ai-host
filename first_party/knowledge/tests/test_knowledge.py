@@ -119,7 +119,8 @@ def test_grant_expiry_revocation_and_management_secret_not_in_runtime(kb,config,
 def test_http_home_routes_bootstrap_and_admin_controls(config,kb):
     with TestClient(create_app(config,background=False)) as client:
         assert client.get('/',follow_redirects=False).headers['location']=='/dashboard'
-        for route in ('/dashboard','/chat','/cron','/knowledge','/workbench'):assert client.get(route).status_code==200
+        for route in ('/dashboard','/chat','/cron','/knowledge'):assert client.get(route).status_code==200
+        assert client.get('/workbench',follow_redirects=False).headers['location']=='/dashboard'
         assert not client.get('/api/knowledge/status').json()['can_write']
         assert client.post('/api/knowledge/namespaces',json={'slug':'x','name':'X'}).status_code==401
         assert client.get('/api/knowledge/submissions?namespace=x').status_code==401

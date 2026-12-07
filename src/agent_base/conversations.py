@@ -104,6 +104,17 @@ class Conversations:
         self.repositories = Repositories(config)
         self.governance_store = None  # 由 create_app 注入（收窄可见性用）
 
+    def migrate_personal_routes(self):
+        """Remove the personal runtime snapshots written by older web versions."""
+        platform_runtime = json.dumps(self.config.runtime)
+        with self.store.connection() as conn:
+            for table in ("conversations", "runs"):
+                legacy = "json_extract(spec, '$.runtime.user_endpoint') = 1"
+                if table == "runs":
+                    legacy += " AND json_extract(spec, '$.kind') = 'conversation'"
+                conn.execute(f"UPDATE {table} SET spec=json_set(spec, '$.runtime', json(?)) WHERE {legacy}",
+                             (platform_runtime,))
+
     def targets(self, identity=None, *, default_domain_id=None):
         """Visible Agent catalog. ``identity=None`` is the trusted local caller path.
 
@@ -115,9 +126,15 @@ class Conversations:
         授予分组并集（跨域分组成员一并可见）；未授予任何 agent 分组时回落域内全集。
         """
         result = []
+        dsh = self.config.runtime.get("engine", "dsh") == "dsh"
         if identity is None or identity.platform_admin or identity.is_bootstrap:
-            result.append({"id": "admin", "name": "Admin Agent", "kind": "admin", "available": self.config.runtime.get("engine", "dsh") == "dsh",
+            result.append({"id": "admin", "name": "Admin Agent", "kind": "admin", "available": dsh,
                            "description": "安装、管理和调度所有仓库 Agent", "skills": [], "mcp": ["admin"]})
+        if identity is None or identity.user_type != "service":
+            from .default_agent import NAME, TARGET
+            result.append({"id": TARGET, "name": NAME, "kind": "default", "available": dsh,
+                           "description": "通用对话助手：查询知识库、读写文件中转站", "skills": [],
+                           "mcp": ["knowledge", "file-hub"]})
         access = None
         if (identity is not None and not identity.platform_admin and not identity.is_bootstrap
                 and self.governance_store is not None):
@@ -141,7 +158,13 @@ class Conversations:
                 "description": manifest.get("task", {}).get("default", "已安装仓库 Agent"), "namespace": item["namespace"],
                 "available": bool(item["enabled"]), "service_alive": item["service_alive"], "commit": item["commit_sha"],
                 "skills": [s["name"] for s in manifest.get("skills", [])], "mcp": [s["id"] for s in manifest.get("mcp", {}).get("servers", [])]})
-        return {"targets": result, "defaults": {"model": self.config.runtime["model"], "effort": self.config.runtime.get("effort", "high")}}
+        defaults = {"model": self.config.runtime["model"], "effort": self.config.runtime.get("effort", "high")}
+        if identity is not None and identity.user_id:
+            from .user_models import UserModels
+            personal = UserModels(self.config).public(identity.user_id)
+            if personal["enabled"]:
+                defaults = {"model": personal["model"], "effort": None, "user_endpoint": True}
+        return {"targets": result, "defaults": defaults}
 
     @staticmethod
     def _target_domain(item, default_domain_id):
@@ -155,6 +178,15 @@ class Conversations:
         caller's resource permissions and current domain so revoking an Agent group
         or moving a user between domains takes effect on the next message.
         """
+        if target == "default":
+            # The Default Agent is the members' chat entry: agent.read is the
+            # same permission that opens the chat page for them.
+            if identity is not None and identity.user_type == "service":
+                raise ChatForbidden("服务账号不能使用页面对话接口", code="service_account_forbidden")
+            if identity is not None and not (identity.platform_admin or identity.is_bootstrap
+                                             or identity.can("agent.read")):
+                raise ChatForbidden("缺少权限：agent.read", code="permission_denied")
+            return
         if identity is None or identity.platform_admin or identity.is_bootstrap:
             return
         if target == "admin":
@@ -191,7 +223,8 @@ class Conversations:
         """
         if self.config.runtime.get("engine", "dsh") != "dsh":
             raise ValueError("网页连续对话目前使用 dsh；CodeAgent 会话适配尚未完成")
-        selected = next((item for item in self.targets(identity, default_domain_id=default_domain_id)["targets"]
+        catalog = self.targets(identity, default_domain_id=default_domain_id)
+        selected = next((item for item in catalog["targets"]
                          if item["id"] == target), None)
         if selected is None:
             if identity is not None:
@@ -205,10 +238,11 @@ class Conversations:
             self._authorize_target(selected["id"], identity,
                                    default_domain_id=default_domain_id)
         runtime = {**self.config.runtime}
-        if model:
-            runtime["model"] = model
-        if effort:
-            runtime["effort"] = effort
+        if not catalog["defaults"].get("user_endpoint"):
+            if model:
+                runtime["model"] = model
+            if effort:
+                runtime["effort"] = effort
         validate_selection(runtime)
         name = title.strip() if title else selected["name"] + " 对话"
         if not name or len(name) > 120:
@@ -433,7 +467,7 @@ class Conversations:
             root = self.config.data / "conversations" / chat_id / "turns" / turn_id
             root.mkdir(parents=True, mode=0o700)
             run_id = None
-            if chat["target"] != "admin":
+            if chat["target"] not in ("admin", "default"):
                 spec = {"installation_id": chat["target"], "runtime": chat["spec"]["runtime"], "conversation_id": chat_id,
                         "user_id": chat.get("owner_user_id"), "domain_id": chat.get("domain_id"),
                         "max_concurrent": self.config.max_concurrent, "kind": "conversation"}
@@ -556,11 +590,29 @@ class Conversations:
                         time.sleep(0.2)
                 if cancel():
                     raise Cancelled("消息已停止")
+                personal_env = {}
+                if chat.get("owner_user_id"):
+                    from .user_models import UserModels
+                    runtime, personal_env = UserModels(self.config).turn_settings(chat["owner_user_id"], runtime)
                 deadline = time.time() + runtime.get("timeout_seconds", 1800)
                 self.update_turn(turn_id, status="running")
                 self.event(turn_id, "turn.started", {"status": "running"})
                 env = runtime_environment(runtime, home / "dsh-home")
-                if chat["target"] == "admin":
+                env.update(personal_env)
+                if chat["target"] == "default":
+                    from . import default_agent
+                    prompt = default_agent.prepare_workspace(workspace) + "\n\n用户本轮消息：\n" + turn["user_text"]
+                    patch = default_agent.build_patch(runtime, root)
+                    from .service_resolver import ServiceResolver
+                    prompt = ServiceResolver(self.config).attach(
+                        patch=patch, env=env, workspace=workspace, manifest=None, installation=None,
+                        actor=default_agent.ACTOR, run_id=None, turn_id=turn_id, deadline=deadline,
+                        packages=False) + prompt
+                    try:
+                        default_agent.ensure_knowledge_binding(self.config)
+                    except Exception:  # Knowledge is optional for this agent.
+                        traceback.print_exc()
+                elif chat["target"] == "admin":
                     workspace.mkdir(exist_ok=True)
                     (workspace / ".agent-base-root").touch()
                     shutil.copyfile(PROJECT / "AGENTS.md", workspace / "AGENTS.md")
@@ -589,11 +641,13 @@ class Conversations:
                         installation=item, run_id=run_id, turn_id=turn_id, deadline=deadline) + prompt
                     self.store.update(run_id, status="running")
                 from first_party.knowledge.backend.service import attach
-                actor = 'admin' if chat['target'] == 'admin' else 'repo:' + item['repo_id']
-                prompt = attach(self.config, patch, env, actor, {'turn_id': turn_id, 'run_id': run_id, 'installation_id': chat['target']}, deadline, workspace) + prompt
-                from .mcp_runtime import attach_packages
-                prompt = attach_packages(self.config, patch=patch, env=env, actor=actor,
-                                         workspace=workspace, deadline=deadline) + prompt
+                actor = chat['target'] if chat['target'] in ('admin', 'default') else 'repo:' + item['repo_id']
+                source = {'turn_id': turn_id, 'run_id': run_id, 'installation_id': None if chat['target'] == 'default' else chat['target']}
+                prompt = attach(self.config, patch, env, actor, source, deadline, workspace) + prompt
+                if chat['target'] != 'default':
+                    from .mcp_runtime import attach_packages
+                    prompt = attach_packages(self.config, patch=patch, env=env, actor=actor,
+                                             workspace=workspace, deadline=deadline) + prompt
                 prompt_file = root / "prompt.txt"
                 prompt_file.write_text(base_skill_prompt(runtime) + prompt, encoding="utf-8")
                 output = root / "runtime.jsonl"

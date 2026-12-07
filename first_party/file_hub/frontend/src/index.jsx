@@ -312,7 +312,19 @@ export default function FilesPage({token,onOpenNav}){
     finally{setLoading(false);}
   },[space,query,offset,request]);
 
-  useEffect(()=>{loadStatus().catch(failure=>setFatal(describe(failure)));setCanResume(typeof window.showSaveFilePicker==='function');setPending(readStored());},[loadStatus]);
+  useEffect(()=>{
+    // A transient status failure (busy server, restart) is retried before the
+    // page reports the service as unavailable.
+    let alive=true;
+    const attempt=tries=>loadStatus().then(()=>alive&&setFatal('')).catch(failure=>{
+      if(!alive)return;
+      if(tries>0&&!(failure?.status>=400&&failure?.status<500))setTimeout(()=>alive&&attempt(tries-1),1000);
+      else setFatal(describe(failure));
+    });
+    attempt(2);
+    setCanResume(typeof window.showSaveFilePicker==='function');setPending(readStored());
+    return ()=>{alive=false;};
+  },[loadStatus]);
   useEffect(()=>{loadFiles();},[loadFiles]);
   useEffect(()=>{if(space)history.replaceState(null,'','/files?space='+encodeURIComponent(space));},[space]);
   useEffect(()=>{const timer=setTimeout(()=>{setQuery(search.trim());setOffset(0);},320);return()=>clearTimeout(timer);},[search]);
@@ -576,7 +588,11 @@ export default function FilesPage({token,onOpenNav}){
 
   if(fatal)return <main className="main-panel fh-panel">
     <header className="topbar"><button className="icon-button mobile-only" aria-label="打开侧栏" onClick={onOpenNav}><Menu size={20}/></button><div className="conversation-heading"><div className="breadcrumb">项目空间<ChevronRight size={12}/><span>文件</span></div><div className="title-row"><h1>文件中转站</h1></div></div></header>
-    <div className="fh-scroll"><div className="fh-empty" role="alert"><AlertTriangle size={30}/><h3>文件服务暂不可用</h3><p>{fatal}</p><button className="fh-primary" onClick={()=>loadStatus().then(()=>setFatal('')).catch(failure=>setFatal(describe(failure)))}><RefreshCw size={14}/>重试</button></div></div>
+    <div className="fh-scroll"><div className="fh-empty" role="alert"><AlertTriangle size={30}/><h3>文件服务暂不可用</h3><p>{fatal}</p><button className="fh-primary" onClick={()=>loadStatus().then(()=>setFatal('')).catch(failure=>setFatal(describe(failure)))}><RefreshCw size={14}/>重试</button></div>
+      {pending.length>0&&<div className="fh-resume" role="group" aria-label="待恢复的上传">
+        <div><strong>有 {pending.length} 个未完成的上传</strong><small>上传会话仍保存在服务端，未丢失；服务恢复后点「重试」，再重新选择同一文件即可从断点继续。</small></div>
+      </div>}
+    </div>
   </main>;
 
   return <main className="main-panel fh-panel">

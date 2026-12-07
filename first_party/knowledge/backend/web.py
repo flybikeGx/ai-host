@@ -79,7 +79,7 @@ def register(app,config):
 
     @app.put('/api/knowledge/bindings/{actor}',dependencies=writes)
     def binding(actor:str,body:dict=Body(...)):
-        if actor!='admin':
+        if actor not in {'admin','default'}:
             from agent_base.repositories import Repositories
             if not any('repo:'+i['repo_id']==actor for i in Repositories(config).list()):raise KnowledgeError('只能绑定已安装 repo')
         return store.bind(actor,body)
