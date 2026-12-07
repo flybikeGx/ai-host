@@ -22,6 +22,12 @@ test('dashboard shows live MCP and resources without creating runs',async({page,
   await page.reload();
   await expect(page.getByRole('heading',{name:'仪表盘',exact:true})).toBeVisible();
   await expect(page.getByTestId('healthy-mcp')).toHaveText('1');
+  const note='仪表盘反馈-'+Date.now();
+  expect((await page.request.post('/api/feedback',{data:{id:'fb-'+Date.now(),text:note}})).status()).toBe(201);
+  await page.getByRole('button',{name:'刷新用户反馈'}).click();
+  await expect(page.getByRole('region',{name:'用户反馈'})).toContainText(note);
+  await expect(page.getByRole('listitem').filter({hasText:note})).toContainText('本机引导');
+  await page.getByRole('region',{name:'用户反馈'}).scrollIntoViewIfNeeded();
   const after=await(await request.get('/api/runs')).json();
   expect(after.length).toBe(before.length);
   await page.screenshot({path:'test-results/dashboard-desktop.png',fullPage:true,animations:'disabled'});

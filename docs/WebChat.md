@@ -52,7 +52,7 @@ python3 scripts/local_model_bridge.py \
 
 ## 提交反馈
 
-点击左下角的「一键反馈」，填写问题或建议后提交。反馈保存在服务端 `runs.sqlite` 的 `feedback` 表中。
+点击左下角的「一键反馈」，填写问题或建议后提交。反馈连同提交账号保存在服务端 `runs.sqlite` 的 `feedback` 表中；平台管理员可在仪表盘底部的「用户反馈」查看最近 50 条（`GET /api/feedback`）。升级前已提交的反馈没有记录提交人。
 
 ## 常见问题
 

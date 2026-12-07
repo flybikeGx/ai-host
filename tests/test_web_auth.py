@@ -43,6 +43,20 @@ def test_feedback_uses_page_identity_and_persists_retries_once(signed_app):
     assert (rows[0]["id"], rows[0]["text"]) == (body["id"], body["text"].strip())
     assert rows[0]["created"] > 0
 
+    # Only platform admins read the list; each entry names its submitter.
+    assert client.get("/api/feedback").status_code == 403
+    second = {"id": str(uuid4()), "text": "第二条"}
+    assert client.post("/api/feedback", json=second).status_code == 201
+    client.post("/api/auth/logout")
+    assert client.get("/api/feedback").status_code == 401
+    assert login(client).status_code == 200
+    listed = client.get("/api/feedback").json()
+    assert listed["total"] == 2
+    assert [(item["text"], item["username"]) for item in listed["items"]] == [("第二条", "member"), (body["text"].strip(), "member")]
+    assert set(listed["items"][0]) == {"id", "text", "created", "username"}
+    assert client.get("/api/feedback?limit=1").json()["items"][0]["text"] == "第二条"
+    assert client.get("/api/feedback?limit=0").status_code == 422
+
 
 def test_browser_login_restore_and_legacy_api(signed_app):
     client, app = signed_app

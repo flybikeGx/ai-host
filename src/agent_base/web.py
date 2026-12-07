@@ -10,7 +10,7 @@ from pathlib import Path
 from contextlib import asynccontextmanager
 from typing import Literal
 
-from fastapi import Depends, FastAPI, Header, HTTPException, Request
+from fastapi import Depends, FastAPI, Header, HTTPException, Query, Request
 from fastapi.responses import HTMLResponse, JSONResponse, FileResponse, StreamingResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, ConfigDict, Field, StrictInt
@@ -277,9 +277,14 @@ def create_app(config, *, background=True):
     def submit_feedback(body: FeedbackInput, identity: Identity = Depends(get_page_identity)):
         if identity.user_type == "service":
             raise ChatForbidden("服务账号不能提交网页反馈", code="service_account_forbidden")
-        if not scheduler.store.save_feedback(body.id, body.text):
+        if not scheduler.store.save_feedback(body.id, body.text, user_id=identity.user_id,
+                                             username=identity.username or ("本机引导" if identity.is_bootstrap else None)):
             raise HTTPException(409, "提交编号已用于其他反馈")
         return {"id": body.id}
+
+    @app.get("/api/feedback", dependencies=[Depends(page_platform_admin)])
+    def list_feedback(limit: int = Query(50, ge=1, le=200)):
+        return scheduler.store.list_feedback(limit)
 
     from .user_models import UserModels
     user_models = UserModels(config)
