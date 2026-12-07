@@ -3,7 +3,7 @@ import {ArrowRight,ArrowUpRight,Check,ChevronDown,Eye,EyeOff,KeyRound,LoaderCirc
 import {api,currentDomain,selectDomain} from '../../first_party/_shared/frontend/api.js';
 import './auth.css';
 
-const destinations=['/dashboard','/chat','/cron','/knowledge','/services','/workbench','/admin'];
+const destinations=['/dashboard','/chat','/cron','/knowledge','/services','/admin'];
 function returnPath(value){
   if(!value?.startsWith('/')||value.startsWith('//'))return '/dashboard';
   try{const url=new URL(value,location.origin);return url.origin===location.origin&&destinations.includes(url.pathname)?url.pathname+url.search+url.hash:'/dashboard';}
@@ -211,11 +211,7 @@ export default function AuthShell({children}){
     if(!session.authenticated&&session.login_required&&path!=='/login'){
       const next=returnPath(location.pathname+location.search+location.hash);history.replaceState(null,'','/login?next='+encodeURIComponent(next));setPath('/login');
     }else if(session.authenticated&&path==='/login'){
-      let next=returnPath(new URLSearchParams(location.search).get('next'));
-      if(new URL(next,location.origin).pathname==='/workbench'){
-        if(canManage){location.replace(next);return;}
-        next='/dashboard';
-      }
+      const next=returnPath(new URLSearchParams(location.search).get('next'));
       history.replaceState(null,'',next);setPath(location.pathname);dispatchEvent(new PopStateEvent('popstate'));
     }
   },[session,path,canManage]);

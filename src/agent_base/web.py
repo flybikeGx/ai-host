@@ -543,9 +543,10 @@ def create_app(config, *, background=True):
     def home():
         return RedirectResponse('/dashboard', status_code=307)
 
-    @app.get("/workbench", response_class=HTMLResponse)
-    def index():
-        return HTML
+    @app.get("/workbench")
+    def legacy_workbench():
+        # The old all-in-one page was replaced by dashboard, schedules and services.
+        return RedirectResponse('/dashboard', status_code=307)
 
     @app.get("/api/works", dependencies=[Depends(page_platform_admin)])
     def works():
@@ -625,39 +626,3 @@ def create_app(config, *, background=True):
         return public(scheduler.service.cancel(run_id))
 
     return app
-
-
-HTML = """<!doctype html><html lang="zh"><meta charset="utf-8"><meta name="viewport" content="width=device-width">
-<title>Agent Base</title><style>
-body{font:16px system-ui;margin:40px auto;max-width:1080px;padding:0 20px;background:#f5f7fa;color:#17243a}
-article{background:white;padding:20px;border-radius:12px;margin:18px 0}button,input,textarea{font:inherit;padding:8px;margin:4px}
-textarea{width:94%;height:110px}pre{white-space:pre-wrap;overflow-wrap:anywhere}table{width:100%;text-align:left;border-collapse:collapse}
-td,th{padding:9px;border-bottom:1px solid #ddd}button{cursor:pointer}small{color:#516078}</style>
-<h1>Agent Base</h1><p><a href="/dashboard">返回主页</a> · <a href="/chat">Agent 对话</a> · <a href="/knowledge">知识库</a> · <a href="/cron">定时任务</a></p><p>触发工作，查看执行状态和产物。页面每两秒刷新。</p>
-<label>管理 Token（如已配置）<input type="password" id="token" autocomplete="off"></label>
-<article><h2>Repo 资源</h2><div id="repos"></div></article>
-<article><h2>工作</h2><div id="works"></div><h3>本次参数（JSON）</h3><textarea id="payload">{}</textarea></article>
-<article><h2>运行记录</h2><div id="runs"></div></article><article><h2>详情</h2><pre id="detail">选择一条运行记录。</pre></article>
-<p id="error" role="alert"></p><script>
-const $=id=>document.getElementById(id);let selected=null;
-async function api(path,method='GET',body,key){const headers={'Content-Type':'application/json'};
-if($('token').value)headers.Authorization='Bearer '+$('token').value;if(key)headers['Idempotency-Key']=key;
-const r=await fetch('/api/'+path,{method,headers,body:body===undefined?undefined:JSON.stringify(body)});
-const value=await r.json();if(!r.ok)throw Error(JSON.stringify(value));return value;}
-function button(text,action){const b=document.createElement('button');b.textContent=text;b.onclick=()=>action().catch(showError);return b;}
-function showError(e){$('error').textContent=e.message;}
-async function refresh(){const [works,runs,repos]=await Promise.all([api('works'),api('runs'),api('repos')]);$('works').replaceChildren();
-$('repos').replaceChildren();for(const r of repos){const row=document.createElement('p');
-row.textContent=(r.manifest.package?.name||r.repo_id)+' · '+r.namespace+' · MCP '+(r.service_alive?'运行中':'未运行')+' · skills: '+(r.manifest.skills||[]).map(s=>s.name).join(', ');
-row.append(button('资源详情',async()=>{$('detail').textContent=JSON.stringify(await api('repos/'+r.id),null,2);selected=null;}));$('repos').append(row);}
-for(const w of works){const row=document.createElement('p');row.textContent=w.id+' · '+(w.enabled?'启用':'暂停')+' · '+(w.definition.cron||'手动')+' ';
-row.append(button('立即运行',async()=>{const payload=JSON.parse($('payload').value);const t=await api('works/'+w.id+'/trigger','POST',{payload},crypto.randomUUID());
-selected=t.run_id;$('detail').textContent=JSON.stringify(t,null,2);await refresh();}));$('works').append(row);}
-const table=document.createElement('table');for(const r of runs){const row=document.createElement('tr');
-for(const value of [r.work_id||'单次任务',r.id.slice(0,12),r.status,r.session_status||'—']){const td=document.createElement('td');td.textContent=value;row.append(td);}
-const td=document.createElement('td');td.append(button('详情',async()=>{selected=r.id;await refresh();}));
-if(['queued','preparing','running','verifying'].includes(r.status))td.append(button('取消',async()=>{await api('runs/'+r.id+'/cancel','POST',{});await refresh();}));
-row.append(td);table.append(row);}$('runs').replaceChildren(table);
-if(selected)$('detail').textContent=JSON.stringify(await api('runs/'+selected),null,2);$('error').textContent='';}
-setInterval(()=>refresh().catch(showError),2000);refresh().catch(showError);
-</script></html>"""

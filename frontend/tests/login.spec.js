@@ -27,9 +27,8 @@ test('account login restores the workspace across navigation and revokes logout'
   expect(await page.evaluate(()=>document.cookie)).not.toContain('agent_base_session');
   await page.reload();
   await expect(page.getByRole('heading',{name:'共享服务',exact:true})).toBeVisible();
-  await page.goto('/login?next=/workbench');
-  await expect(page).toHaveURL(/\/workbench$/);
-  await expect(page.getByRole('heading',{name:'Agent Base',exact:true})).toBeVisible();
+  await page.goto('/workbench');
+  await expect(page).toHaveURL(/\/dashboard$/);
   await page.goto('/dashboard');
   await page.getByRole('button',{name:'仪表盘',exact:true}).click();
   await expect(page).toHaveURL(/\/dashboard$/);
