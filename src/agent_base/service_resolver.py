@@ -58,10 +58,12 @@ class ServiceResolver:
 
     def attach(self, *, patch: Path, env: dict, workspace: Path | None, manifest: dict | None,
                installation: dict | None, actor: str | None = None, run_id: str | None = None,
-               turn_id: str | None = None, deadline: float) -> str:
+               turn_id: str | None = None, deadline: float, packages: bool = True) -> str:
         """Mount authorized services into an existing dsh patch and catalog.
 
         Returns the visible resource instructions; empty when nothing applies.
+        ``packages=False`` mounts only bindings and the builtin File Hub (the
+        Default Agent must not gain extension package tools).
         """
         resolved = self.resolve(manifest=manifest, installation=installation, actor=actor)
         rows = yaml.load(patch.read_text(encoding="utf-8"), Loader=PatchLoader) or []
@@ -160,10 +162,12 @@ class ServiceResolver:
         # Manifest-driven first-party/extension packages (e.g. info-board) mount
         # through the same unified resolver so runs, cron, web chat and Admin
         # share one path without per-entry side calls.
-        from .mcp_runtime import attach_packages
-        principal = actor or ("repo:" + installation["repo_id"] if installation else "agent")
-        package_note = attach_packages(self.config, patch=patch, env=env, actor=principal,
-                                       workspace=workspace, deadline=deadline)
+        package_note = ""
+        if packages:
+            from .mcp_runtime import attach_packages
+            principal = actor or ("repo:" + installation["repo_id"] if installation else "agent")
+            package_note = attach_packages(self.config, patch=patch, env=env, actor=principal,
+                                           workspace=workspace, deadline=deadline)
         shared_note = ("本次基座资源说明授权以下共享服务，通过服务别名调用；权限以这里列出的工具和数据范围为准。\n"
                        + "\n".join(notes) + "\n") if notes else ""
         return shared_note + package_note

@@ -231,15 +231,15 @@ def test_targets_narrowing_by_agent_group(config):
     identity = Identity(user["id"], "alice", "person", False, domain["id"],
                         frozenset({domain["id"]}), domain["id"],
                         frozenset(gov.effective_permissions(user["id"], domain["id"])), "jwt")
-    names = {t["name"] for t in conversations.targets(identity, default_domain_id=domain["id"])["targets"]}
+    names = {t["name"] for t in conversations.targets(identity, default_domain_id=domain["id"])["targets"] if t["kind"] == "repo"}
     assert names == {"AgentA", "AgentB", "AgentNone"}
 
     # 授 A 组：收窄到并集 = 仅 AgentA。
     gov.grant_role(user["id"], viewer["id"], domain_id=domain["id"], group_id=group_a["id"])
-    names = {t["name"] for t in conversations.targets(identity, default_domain_id=domain["id"])["targets"]}
+    names = {t["name"] for t in conversations.targets(identity, default_domain_id=domain["id"])["targets"] if t["kind"] == "repo"}
     assert names == {"AgentA"}
 
     # 再授 B 组：并集 = A + B。
     gov.grant_role(user["id"], viewer["id"], domain_id=domain["id"], group_id=group_b["id"])
-    names = {t["name"] for t in conversations.targets(identity, default_domain_id=domain["id"])["targets"]}
+    names = {t["name"] for t in conversations.targets(identity, default_domain_id=domain["id"])["targets"] if t["kind"] == "repo"}
     assert names == {"AgentA", "AgentB"}

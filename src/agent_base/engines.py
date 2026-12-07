@@ -101,7 +101,9 @@ def provider_credential_env(runtime: dict) -> str | None:
 PROVIDER_CREDENTIAL_ALIAS = "AGENT_BASE_PROVIDER_API_KEY"
 CREDENTIAL_NAME_MARKER = "AGENT_BASE_CREDENTIAL_ENV_NAMES"
 CREDENTIAL_KEYWORDS = ("API_KEY", "TOKEN", "SECRET", "PASSWORD")
-BUILTIN_CREDENTIAL_ENVS = {"DEEPSEEK_API_KEY", "DEEPSEEK_BASE_URL"}
+USER_CREDENTIAL_ENV = "AGENT_BASE_USER_PROVIDER_API_KEY"
+USER_ENDPOINT_URL_ENV = "AGENT_BASE_USER_PROVIDER_URL"
+BUILTIN_CREDENTIAL_ENVS = {"DEEPSEEK_API_KEY", "DEEPSEEK_BASE_URL", USER_CREDENTIAL_ENV}
 
 
 def declared_credential_names(runtime: dict) -> set[str]:
@@ -141,7 +143,8 @@ def dsh_patch(runtime: dict, root: Path, *, package: Path | None = None,
         # is what the adapter resolves the reference from. A run started by the
         # admin MCP only carries the alias, so accept either name here.
         credential_env = providers[selected].get("api_key_env")
-        if credential_env and not (os.environ.get(credential_env) or os.environ.get(PROVIDER_CREDENTIAL_ALIAS)):
+        # The chat executor adds a personal credential directly to the CLI environment.
+        if credential_env and not runtime.get("user_endpoint") and not (os.environ.get(credential_env) or os.environ.get(PROVIDER_CREDENTIAL_ALIAS)):
             raise ValueError(f"缺少 provider 凭据环境变量：{credential_env}（只设置环境变量，不写入配置）")
     rows = [{"id": "agent-default-model", "config": {
         "provider": selected, "model": runtime["model"],
@@ -154,13 +157,15 @@ def dsh_patch(runtime: dict, root: Path, *, package: Path | None = None,
         # routes. Inserting a second instance would duplicate the catalog and
         # fail with "configurable provider ... is already declared".
         profiles = {name: pi_ai_profile(definition) for name, definition in providers.items()}
-        if selected in profiles and profiles[selected].get("apiKeyEnv"):
+        if runtime.get("user_endpoint"):
+            profiles[selected]["baseURL"] = JsEnvironment(USER_ENDPOINT_URL_ENV)
+        elif selected in profiles and profiles[selected].get("apiKeyEnv"):
             # The alias, not the declared name, is what the CLI process holds.
             profiles[selected]["apiKeyEnv"] = PROVIDER_CREDENTIAL_ALIAS
         rows.append({"id": "llm-pi-ai", "config": {"providers": profiles}})
     if admin_config:
         admin_env = {"PYTHONPATH": str(Path(__file__).resolve().parents[1])}
-        if provider_credential_env(runtime):
+        if provider_credential_env(runtime) and not runtime.get("user_endpoint"):
             # The admin MCP is an authorized process: it receives the selected
             # credential (under the alias) so it can start runs of its own.
             # The CLI it serves always has this alias after runtime_environment.
@@ -222,6 +227,7 @@ def base_skill_prompt(runtime: dict) -> str:
 def runtime_environment(runtime: dict, home: Path, *, credential: bool = True) -> dict:
     env = dict(os.environ)
     env.pop("NAT_RELAY_PROXY", None)
+    env.pop(USER_ENDPOINT_URL_ENV, None)
     if credential and runtime.get("vpn_gateway_ip"):
         env["NAT_RELAY_PROXY"] = f"{runtime['vpn_gateway_ip']}:31080"
     # Make the package importable in child MCP/runner processes, including before
@@ -242,11 +248,11 @@ def runtime_environment(runtime: dict, home: Path, *, credential: bool = True) -
         # the LLM adapter still resolves its reference.
         selected = provider_credential_env(runtime)
         value = None
-        if credential and selected:
+        if credential and selected and not runtime.get("user_endpoint"):
             value = env.pop(selected, None)
             if value is None:
                 value = env.pop(PROVIDER_CREDENTIAL_ALIAS, None)
-        blocked = declared_credential_names(runtime) | {PROVIDER_CREDENTIAL_ALIAS}
+        blocked = declared_credential_names(runtime) | {PROVIDER_CREDENTIAL_ALIAS, USER_CREDENTIAL_ENV}
         if not credential:
             blocked = provider_credential_names(runtime)
         for name in blocked:
