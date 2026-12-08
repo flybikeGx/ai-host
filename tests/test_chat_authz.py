@@ -212,6 +212,27 @@ def test_targets_are_domain_scoped_and_admin_hidden_from_members(chat, config):
     assert client.get("/api/conversations", headers=headers).status_code == 403
 
 
+def test_targets_explain_locked_agents_instead_of_hiding_access(chat):
+    """agent.read without agent.run lists the Agent with an explicit lock reason."""
+    client = chat["client"]
+    login(client, "alice")
+    by_id = {item["id"]: item for item in client.get("/api/chat/targets").json()["targets"]}
+    assert by_id["history-agent"]["can_chat"] is True
+    assert by_id["history-agent"]["missing_permission"] is None
+    assert by_id["default"]["can_chat"] is True
+
+    client.post("/api/auth/logout")
+    login(client, "reader")
+    by_id = {item["id"]: item for item in client.get("/api/chat/targets").json()["targets"]}
+    locked = by_id["history-agent"]
+    assert locked["can_chat"] is False and locked["missing_permission"] == "agent.run"
+    assert "agent.run" in locked["access_reason"]
+    # The hint is display-only: the server still refuses the conversation.
+    denied = client.post("/api/conversations", json={"target": "history-agent"})
+    assert denied.status_code == 403 and denied.json()["code"] == "permission_denied"
+    assert by_id["default"]["can_chat"] is True
+
+
 def test_list_defaults_across_selectable_domains(chat):
     client = chat["client"]
     login(client, "multi")

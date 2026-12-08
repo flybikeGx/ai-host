@@ -129,12 +129,13 @@ class Conversations:
         dsh = self.config.runtime.get("engine", "dsh") == "dsh"
         if identity is None or identity.platform_admin or identity.is_bootstrap:
             result.append({"id": "admin", "name": "Admin Agent", "kind": "admin", "available": dsh,
-                           "description": "安装、管理和调度所有仓库 Agent", "skills": [], "mcp": ["admin"]})
+                           "description": "安装、管理和调度所有仓库 Agent", "skills": [], "mcp": ["admin"],
+                           **self._chat_access(True, True)})
         if identity is None or identity.user_type != "service":
             from .default_agent import NAME, TARGET
             result.append({"id": TARGET, "name": NAME, "kind": "default", "available": dsh,
                            "description": "通用对话助手：查询知识库、读写文件中转站", "skills": [],
-                           "mcp": ["knowledge", "file-hub"]})
+                           "mcp": ["knowledge", "file-hub"], **self._chat_access(True, True)})
         access = None
         if (identity is not None and not identity.platform_admin and not identity.is_bootstrap
                 and self.governance_store is not None):
@@ -154,9 +155,16 @@ class Conversations:
                     if not access.can("agent.read", resource):
                         continue
             manifest = item["manifest"]
+            if identity is None or identity.platform_admin or identity.is_bootstrap:
+                access_state = self._chat_access(True, True)
+            else:
+                resource = {**item, "domain_id": self._target_domain(item, default_domain_id)}
+                can_run = access.can("agent.run", resource) if access is not None else identity.can("agent.run")
+                access_state = self._chat_access(can_run, identity.can("task.write"))
             result.append({"id": item["id"], "name": manifest.get("package", {}).get("name", item["repo_id"]), "kind": "repo",
                 "description": manifest.get("task", {}).get("default", "已安装仓库 Agent"), "namespace": item["namespace"],
                 "available": bool(item["enabled"]), "service_alive": item["service_alive"], "commit": item["commit_sha"],
+                **access_state,
                 "skills": [s["name"] for s in manifest.get("skills", [])], "mcp": [s["id"] for s in manifest.get("mcp", {}).get("servers", [])]})
         defaults = {"model": self.config.runtime["model"], "effort": self.config.runtime.get("effort", "high")}
         if identity is not None and identity.user_id:
@@ -165,6 +173,21 @@ class Conversations:
             if personal["enabled"]:
                 defaults = {"model": personal["model"], "effort": None, "user_endpoint": True}
         return {"targets": result, "defaults": defaults}
+
+    @staticmethod
+    def _chat_access(can_run: bool, can_write: bool) -> dict:
+        """Display hint for the catalog: whether this caller may chat with the target.
+
+        The server still authorizes every create/send; this only lets the UI
+        explain a locked Agent instead of showing an unexplained grey item.
+        """
+        if not can_run:
+            return {"can_chat": False, "missing_permission": "agent.run",
+                    "access_reason": "你可以看到这个 Agent，但没有发起对话的权限（缺少 agent.run）。请联系管理员授权。"}
+        if not can_write:
+            return {"can_chat": False, "missing_permission": "task.write",
+                    "access_reason": "你没有向 Agent 发送消息的权限（缺少 task.write）。请联系管理员授权。"}
+        return {"can_chat": True, "missing_permission": None, "access_reason": None}
 
     @staticmethod
     def _target_domain(item, default_domain_id):
@@ -648,6 +671,9 @@ class Conversations:
                     from .mcp_runtime import attach_packages
                     prompt = attach_packages(self.config, patch=patch, env=env, actor=actor,
                                              workspace=workspace, deadline=deadline) + prompt
+                # Interactive web chats only: ask_user / todo_write are rendered by the UI.
+                from .interact_server import attach as attach_interaction
+                prompt = attach_interaction(patch) + prompt
                 prompt_file = root / "prompt.txt"
                 prompt_file.write_text(base_skill_prompt(runtime) + prompt, encoding="utf-8")
                 output = root / "runtime.jsonl"

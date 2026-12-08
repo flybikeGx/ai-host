@@ -88,7 +88,8 @@ def test_viewer_chats_with_default_agent_without_extra_tools(app_state):
     assert set(GUARDIAN_DISABLED_ROWS) <= disabled
     servers = {plugin["config"]["serverName"] for row in rows for plugin in row.get("insert", [])}
     assert "admin" not in servers and "local" not in servers and "info-board" not in servers
-    assert servers <= {"file-hub", "knowledge"} and "file-hub" in servers
+    assert servers <= {"file-hub", "knowledge", "interact"} and {"file-hub", "interact"} <= servers
+    assert "ask_user" in captured["prompt"] and "todo_write" in captured["prompt"]
 
     # The viewer role has no task.write / agent.cancel, yet owns this chat.
     assert client.post(f"/api/conversations/{chat_id}/stop").status_code == 200
@@ -214,7 +215,7 @@ def test_default_agent_gets_read_only_knowledge_binding(app_state):
     binding = knowledge.binding("default")
     assert binding["read_namespace_ids"] == [namespace["id"]] and binding["submit_namespace_ids"] == []
     servers = {plugin["config"]["serverName"] for row in turn_patch(config, chat_id) for plugin in row.get("insert", [])}
-    assert servers == {"file-hub", "knowledge"}
+    assert servers == {"file-hub", "knowledge", "interact"}
     # An administrator's later change (here: disabling) is never overwritten.
     knowledge.bind("default", {"read_namespace_ids": [namespace["id"]], "enabled": False,
                                "expected_revision": binding["revision"]})

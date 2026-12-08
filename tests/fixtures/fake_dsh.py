@@ -31,6 +31,36 @@ if "FIXTURE_STREAM" in text:
 if "FIXTURE_FAIL" in text:
     print("fixture runtime failure", file=sys.stderr)
     sys.exit(9)
+if 'FIXTURE_INTERACT' in text:
+    # Drive the real interact server mounted by the patch, as dsh would.
+    import asyncio
+    from mcp import ClientSession, StdioServerParameters
+    from mcp.client.stdio import stdio_client
+    interact = next(plugin['config'] for row in patch for plugin in row.get('insert', [])
+                    if plugin['config'].get('serverName') == 'interact')
+
+    async def exercise_interact():
+        params = StdioServerParameters(command=interact['command'], args=interact['args'],
+                                       env={**os.environ, **interact.get('env', {})})
+        calls = [('todo_write', {'todos': [
+                     {'content': '读取需求', 'status': 'completed'},
+                     {'content': '确认部署环境', 'status': 'in_progress', 'active_form': '正在确认部署环境'},
+                     {'content': '执行部署', 'status': 'pending'}]}),
+                 ('ask_user', {'questions': [{'header': '环境', 'question': '部署到哪个环境？', 'options': [
+                     {'label': '测试环境（推荐）', 'description': '不影响线上用户'},
+                     {'label': '生产环境', 'description': '需要变更审批'}]}]})]
+        async with stdio_client(params) as (read, write):
+            async with ClientSession(read, write) as session:
+                await session.initialize()
+                for tool, arguments in calls:
+                    call_id = uuid.uuid4().hex
+                    print(json.dumps({'type': 'tool_call', 'callId': call_id, 'tool': 'mcp__interact__' + tool,
+                                      'input': arguments}, ensure_ascii=False), flush=True)
+                    answer = await session.call_tool(tool, arguments)
+                    print(json.dumps({'type': 'tool_result', 'callId': call_id,
+                                      'status': 'failed' if answer.isError else 'completed',
+                                      'result': answer.content[0].text}, ensure_ascii=False), flush=True)
+    asyncio.run(exercise_interact())
 if 'FIXTURE_KNOWLEDGE' in text:
     import asyncio
     import httpx

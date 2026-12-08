@@ -67,3 +67,52 @@ test('default agent stays usable on a phone',async({page})=>{
   expect(box.width).toBeLessThanOrEqual(390);
   await page.screenshot({path:'test-results/default-agent-model-settings-phone.png'});
 });
+
+test('agent questions, task list and locked Agents are explicit',async({page})=>{
+  const errors=[];page.on('pageerror',e=>errors.push(e.message));
+  const repo={kind:'repo',skills:[],mcp:[],namespace:'fixture',commit:'0'.repeat(40),description:'fixture'};
+  await page.route('**/api/chat/targets',async route=>{
+    let body;try{body=await (await page.request.get(route.request().url())).json();}catch{return route.abort();}
+    body.targets.push({...repo,id:'locked-agent',name:'Locked Agent',available:true,can_chat:false,missing_permission:'agent.run',
+      access_reason:'你可以看到这个 Agent，但没有发起对话的权限（缺少 agent.run）。请联系管理员授权。'},
+      {...repo,id:'stopped-agent',name:'Stopped Agent',available:false,can_chat:true,missing_permission:null,access_reason:null});
+    await route.fulfill({json:body});
+  });
+  await signIn(page,'service-viewer','fixture-viewer-password');
+  await expect(page).toHaveURL(/\/chat/);
+  const agents=page.getByRole('navigation',{name:'Agent 列表'});
+
+  // A visible Agent without agent.run is labelled and explains itself on click;
+  // a stopped Agent says so instead of looking like a broken button.
+  await expect(agents.locator('.agent-item.locked').first()).toBeVisible();
+  const locked=agents.locator('.agent-item.locked',{hasText:'Locked Agent'});
+  await expect(locked.locator('.agent-badge')).toHaveText('无权限');
+  await expect(locked).toContainText('仅可查看 · 无对话权限');
+  await locked.click();
+  const notice=page.locator('.main-panel>.permission-notice');
+  await expect(notice).toContainText('无法与 Locked Agent 对话');
+  await expect(notice.locator('code')).toHaveText('agent.run');
+  await page.screenshot({path:'test-results/locked-agent.png'});
+  await notice.getByRole('button',{name:'关闭提示'}).click();
+  const stopped=agents.locator('.agent-item.unavailable');
+  await expect(stopped.locator('.agent-badge')).toHaveText('已停用');
+  await stopped.click();
+  await expect(notice).toContainText('Stopped Agent 已停用');
+  await notice.getByRole('button',{name:'关闭提示'}).click();
+
+  await agents.getByRole('button',{name:'与 Default Agent 新建对话'}).click();
+  await page.getByRole('textbox',{name:'消息'}).fill('FIXTURE_INTERACT 帮我部署');
+  await page.getByRole('button',{name:'发送消息'}).click();
+  const card=page.getByRole('region',{name:'Agent 的问题'});
+  await expect(card).toContainText('部署到哪个环境？',{timeout:20000});
+  await expect(page.locator('.todo-chip')).toContainText('1/3 完成');
+  const panel=page.getByRole('region',{name:'任务清单'});
+  await expect(panel).toContainText('正在确认部署环境');
+  await expect(card.getByRole('button',{name:'提交回答'})).toBeDisabled();
+  await card.getByRole('button',{name:/测试环境/}).click();
+  await page.screenshot({path:'test-results/ask-user-card.png'});
+  await card.getByRole('button',{name:'提交回答'}).click();
+  await expect(page.locator('.user-bubble').last()).toContainText('回答：测试环境（推荐）');
+  await expect(page.getByRole('region',{name:'Agent 的问题'}).first()).toContainText('已回答',{timeout:20000});
+  expect(errors).toEqual([]);
+});

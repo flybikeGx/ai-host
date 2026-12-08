@@ -1,0 +1,70 @@
+/* ask_user question card */
+.ask-card{border:1px solid #d7def4;border-radius:10px;background:#f8f9ff;margin:0 0 16px;padding:12px 14px;font-size:12px;color:#4f5d78}
+.ask-card.locked{background:#fafbfd;border-color:#e6ebf4}
+.ask-card>header{display:flex;align-items:center;gap:7px;color:#586fc7;font-weight:600;font-size:11px;margin-bottom:8px}
+.ask-card.locked>header{color:#8a98af}
+.ask-card fieldset{border:0;margin:0 0 12px;padding:0;min-width:0}
+.ask-card fieldset:last-of-type{margin-bottom:4px}
+.ask-card legend{padding:0;margin-bottom:8px;font-size:13px;color:#384560;line-height:1.6;font-weight:550}
+.ask-card legend small{margin-left:8px;color:#8a98af;font-weight:400;font-size:10px}
+.ask-chip{display:inline-block;margin-right:8px;padding:1px 7px;border-radius:4px;background:#e8ecfb;color:#5066bb;font-size:10px;font-weight:600;vertical-align:1px}
+.ask-options{display:grid;gap:6px}
+.ask-option{display:flex;align-items:flex-start;gap:9px;width:100%;text-align:left;padding:9px 11px;border:1px solid #dfe5f1;border-radius:8px;background:#fff;color:#44516b;font-size:12px;cursor:pointer;transition:border-color .15s,background .15s}
+.ask-option:hover:not(:disabled){border-color:#b8c7e9;background:#fbfcff}
+.ask-option.on{border-color:#7d90d8;background:#eef1fc;color:#33427a}
+.ask-option:disabled{cursor:default;opacity:.75}
+.ask-mark{width:16px;height:16px;border-radius:50%;border:1.5px solid #b6c0d4;display:grid;place-items:center;flex-shrink:0;margin-top:1px;color:#fff}
+.ask-mark.square{border-radius:4px}
+.ask-option.on .ask-mark{background:#586fc7;border-color:#586fc7}
+.ask-option-text{flex:1;min-width:0;overflow-wrap:anywhere}
+.ask-option-text small{display:block;color:#8a94a6;font-size:11px;margin-top:3px;line-height:1.5}
+.ask-other{width:100%;margin-top:6px;padding:8px 11px;border:1px dashed #d3dbea;border-radius:8px;font-size:12px;color:#4f6189;background:#fff;outline:none}
+.ask-other:focus{border-style:solid;border-color:#b8c7e9}
+.ask-other:disabled{background:transparent}
+.ask-actions{display:flex;align-items:center;justify-content:space-between;gap:12px;margin-top:12px;font-size:10px;color:#9aa6bd}
+.ask-submit{display:inline-flex;align-items:center;gap:6px;padding:7px 14px;border-radius:7px;background:#586fc7;color:#fff;font-size:12px;flex-shrink:0}
+.ask-submit:disabled{background:#b9c3e6;cursor:not-allowed}
+
+/* todo_write: inline chip and the conversation task panel */
+.todo-chip{display:inline-flex;align-items:center;gap:6px;margin:0 0 12px;padding:5px 10px;border:1px solid #e6ebf4;border-radius:7px;background:#f9fafd;color:#7d8aa3;font-size:10px}
+.todo-chip span{color:#586fc7;font-weight:600}
+.todo-panel{border:1px solid #dfe5f1;border-radius:10px;background:#fff;margin-bottom:10px;font-size:12px;box-shadow:0 2px 10px #1f38730a}
+.todo-head{display:flex;align-items:center;gap:8px;width:100%;padding:9px 12px;color:#4f5d78;text-align:left;background:transparent}
+.todo-head strong{font-weight:600;font-size:12px;flex-shrink:0}
+.todo-progress{width:70px;height:5px;border-radius:3px;background:#edf0f6;overflow:hidden;flex-shrink:0}
+.todo-progress span{display:block;height:100%;background:#5aa27a;border-radius:3px;transition:width .3s}
+.todo-count{font-size:10px;color:#8a98af;flex-shrink:0}
+.todo-current{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:#586fc7;font-size:11px}
+.todo-disclosure{margin-left:auto;color:#a2afc5;transition:transform .2s;flex-shrink:0}
+.todo-panel.open .todo-disclosure{transform:rotate(180deg)}
+.todo-panel ol{list-style:none;margin:0;padding:2px 12px 10px;max-height:180px;overflow-y:auto;display:grid;gap:5px}
+.todo-panel li{display:flex;align-items:flex-start;gap:8px;line-height:1.5;color:#5c6c88}
+.todo-panel li svg{flex-shrink:0;margin-top:2px;color:#b6c0d4}
+.todo-panel li.completed{color:#a2adc0;text-decoration:line-through}
+.todo-panel li.completed svg{color:#5aa27a}
+.todo-panel li.in_progress{color:#33427a;font-weight:550}
+.todo-panel li.in_progress svg{color:#586fc7}
+
+/* Permission and availability: explicit, distinct from a transient error */
+.permission-notice{display:flex;align-items:flex-start;gap:11px;padding:12px 14px;border:1px solid #f0d9a8;border-left:4px solid #e0a43a;border-radius:9px;background:#fff8ea;color:#7a5a1e;font-size:12px;line-height:1.6;margin-bottom:10px}
+.permission-notice.unavailable{border-color:#dfe3ea;border-left-color:#8a94a6;background:#f6f7f9;color:#5d677a}
+.permission-notice>div{flex:1;min-width:0}
+.permission-notice strong{display:block;font-size:13px;color:#6b4a10}
+.permission-notice.unavailable strong{color:#3f4859}
+.permission-notice p{margin:2px 0 0;overflow-wrap:anywhere}
+.permission-notice small{display:block;margin-top:5px;font-size:11px;color:#9a7a3e}
+.permission-notice code{padding:1px 6px;border-radius:4px;background:#fbe8c4;color:#7a5410;font-size:11px}
+.permission-icon{width:28px;height:28px;border-radius:8px;display:grid;place-items:center;background:#fbe8c4;color:#b07514;flex-shrink:0}
+.permission-notice.unavailable .permission-icon{background:#e7eaf0;color:#6b7587}
+.main-panel>.permission-notice{margin:12px 36px 0}
+
+.agent-item.locked,.agent-item.unavailable{cursor:pointer;opacity:1}
+.agent-item.locked .agent-item-text,.agent-item.unavailable .agent-item-text{color:#8a94a6}
+.agent-item.locked .agent-avatar,.agent-item.unavailable .agent-avatar{position:relative;background:#f4f5f8;color:#a7b0bf}
+.agent-lock{position:absolute;right:-5px;bottom:-5px;width:16px;height:16px;border-radius:50%;display:grid;place-items:center;background:#e0a43a;color:#fff;border:2px solid #f3f5f9}
+.agent-item.unavailable .agent-lock{background:#8a94a6}
+.agent-badge{margin-left:auto;flex-shrink:0;padding:2px 6px;border-radius:4px;font-size:9px;font-weight:600;background:#fbe8c4;color:#9a6512;white-space:nowrap}
+.agent-item.unavailable .agent-badge{background:#e7eaf0;color:#5d677a}
+.agent-item.locked .agent-create-plus,.agent-item.unavailable .agent-create-plus{display:none}
+.composer.locked{border-style:dashed;border-color:#e8d3a6;background:#fffdf8}
+.composer.locked textarea{cursor:not-allowed}

@@ -163,7 +163,9 @@ test('§6.4 errors are shown in place with their frozen actions',async({page})=>
   reply={status:403,body:{detail:'缺少权限：task.write',code:'permission_denied'}};
   const before=meCalls;
   await page.getByRole('button',{name:'发送消息',exact:true}).click();
-  await expect(page.locator('.error-banner')).toContainText('无权限');
+  // A 403 gets the explicit permission notice, not the generic error banner.
+  await expect(page.locator('.permission-notice')).toContainText('无权限');
+  await expect(page.locator('.permission-notice code')).toHaveText('task.write');
   // A 403 re-reads /me so a stale permission set cannot keep offering the entry.
   await expect.poll(()=>meCalls).toBeGreaterThan(before);
 
