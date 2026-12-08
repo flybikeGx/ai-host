@@ -49,5 +49,7 @@ frontend/dist/
 .ci-reports/
 .ci-browsers/
 /.dsh/
+.mcp.json
+.mcp.json.backup.*
 
 /config/gost-windows.local.yaml
