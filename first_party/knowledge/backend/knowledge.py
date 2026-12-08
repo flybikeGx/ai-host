@@ -97,6 +97,10 @@ class Knowledge:
                 self.search_mode = 'fts5-trigram'
             except sqlite3.OperationalError:
                 self.search_mode = 'literal'
+            # Each project belongs to one platform domain namespace (the column
+            # holds the domain id); NULL = not yet assigned, see assign_domains.
+            if 'domain_id' not in {r[1] for r in c.execute('PRAGMA table_info(namespaces)')}:
+                c.execute('ALTER TABLE namespaces ADD COLUMN domain_id TEXT')
 
     @contextmanager
     def connection(self, write=False):
@@ -130,7 +134,23 @@ class Knowledge:
         with self.connection() as c:
             return [dict(r) for r in c.execute('SELECT n.*, (SELECT count(*) FROM documents d WHERE d.namespace_id=n.id AND d.status=\'published\') AS documents,(SELECT count(*) FROM submissions s WHERE s.namespace_id=n.id AND s.status=\'pending\') AS pending FROM namespaces n ORDER BY slug')]
 
-    def save_namespace(self, value, namespace_id=None):
+    def assign_domains(self, default_domain):
+        """Tag projects that predate namespaces with the default domain (audited)."""
+        if not default_domain:
+            return 0
+        with self.connection(True) as c:
+            rows = c.execute('SELECT id FROM namespaces WHERE domain_id IS NULL').fetchall()
+            for row in rows:
+                c.execute('UPDATE namespaces SET domain_id=? WHERE id=?', (default_domain, row['id']))
+                self.audit(c, 'namespace.domain', row['id'], {'domain_id': default_domain,
+                                                              'reason': 'legacy-default-domain'}, 'system')
+        return len(rows)
+
+    def project_domains(self):
+        with self.connection() as c:
+            return {r['id']: r['domain_id'] for r in c.execute('SELECT id,domain_id FROM namespaces')}
+
+    def save_namespace(self, value, namespace_id=None, domain_id=None):
         if set(value) - {'slug', 'name', 'description', 'enabled'}:
             raise KnowledgeError('项目字段不正确')
         name, description = value.get('name', ''), value.get('description', '')
@@ -149,10 +169,10 @@ class Knowledge:
                     raise KnowledgeError('项目 slug 格式不正确')
                 namespace_id = uuid.uuid4().hex
                 try:
-                    c.execute('INSERT INTO namespaces(id,slug,name,description) VALUES(?,?,?,?)', (namespace_id, slug, name.strip(), description))
+                    c.execute('INSERT INTO namespaces(id,slug,name,description,domain_id) VALUES(?,?,?,?,?)', (namespace_id, slug, name.strip(), description, domain_id))
                 except sqlite3.IntegrityError:
                     raise KnowledgeError('项目 slug 已存在', 409)
-            self.audit(c, 'namespace.save', namespace_id, value)
+            self.audit(c, 'namespace.save', namespace_id, {**value, **({'domain_id': domain_id} if domain_id else {})})
         return self.namespace(namespace_id)
 
     def binding(self, actor):

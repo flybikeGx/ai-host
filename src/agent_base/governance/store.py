@@ -22,6 +22,9 @@ BUILTIN_PERMISSIONS = [
     "resource.read", "resource.write", "resource.connect",
     "file.read", "file.write", "file.delete",
     "audit.read",
+    # Knowledge base, checked in the domain that owns the project:
+    # write = publish/edit documents, admin = review submissions, manage projects.
+    "knowledge.write", "knowledge.admin",
 ]
 
 # v1 只有「有/没有权限」二元语义：组只授予使用能力，管理（write/manage/cancel）留给管理员角色。
@@ -47,6 +50,7 @@ BUILTIN_ROLES = {
             "task.read", "task.write", "task.run",
             "resource.read", "resource.write", "resource.connect",
             "file.read", "file.write", "file.delete", "audit.read",
+            "knowledge.write", "knowledge.admin",
         },
     },
     "developer": {
@@ -261,6 +265,29 @@ class ControlStore:
                     "INSERT INTO domains(id,code,name,description,status,max_agents,storage_quota_mb,created,updated)"
                     " VALUES(?,?,?,?,?,?,?,?,?)",
                     (uuid.uuid4().hex, "default", "默认域", "初始默认域", "active", 2, 0, now, now))
+            self._add_new_builtin_permissions(conn)
+
+    @staticmethod
+    def _add_new_builtin_permissions(conn) -> None:
+        """Upgrade: register builtin permissions introduced after first seeding.
+
+        A permission that did not exist could not have been removed from a
+        builtin role, so granting it to the roles whose spec lists it never
+        overrides an administrator's decision.
+        """
+        known = {row[0] for row in conn.execute("SELECT name FROM permissions")}
+        for name in BUILTIN_PERMISSIONS:
+            if name in known:
+                continue
+            permission_id = uuid.uuid4().hex
+            conn.execute("INSERT INTO permissions(id,name) VALUES(?,?)", (permission_id, name))
+            for role_name, spec in BUILTIN_ROLES.items():
+                if name not in spec["permissions"]:
+                    continue
+                role = conn.execute("SELECT id FROM roles WHERE name=? AND is_builtin=1", (role_name,)).fetchone()
+                if role:
+                    conn.execute("INSERT OR IGNORE INTO role_permissions(role_id,permission_id) VALUES(?,?)",
+                                 (role[0], permission_id))
 
     # ---- 域 ----
     def create_domain(self, code: str, name: str, description: str = "", *, max_agents: int = 2,

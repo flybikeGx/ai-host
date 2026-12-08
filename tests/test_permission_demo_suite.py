@@ -92,12 +92,12 @@ def _role_id(client, admin, name):
 # ---------------------------------------------------------------------------
 
 def test_permission_catalog_and_builtin_roles(demo):
-    """权限目录固定为 22 项；内置角色只读，自定义角色带组开关。"""
+    """权限目录固定为 24 项（含知识库 write/admin）；内置角色只读，自定义角色带组开关。"""
     client, admin = demo["client"], _admin(demo["client"])
 
     permissions = client.get("/api/v1/permissions", headers=admin).json()
     assert {item["name"] for item in permissions} == set(BUILTIN_PERMISSIONS)
-    assert len(permissions) == 22
+    assert len(permissions) == 24
 
     roles = client.get("/api/v1/roles", headers=admin).json()
     builtin = {role["name"] for role in roles if role["is_builtin"]}

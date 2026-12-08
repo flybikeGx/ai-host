@@ -381,6 +381,47 @@ def principal_for_run(installation: dict | None, *, actor: str = "agent", run_id
                      agent="repo", domain_id=item.get("domain_id"), rights=tuple(rights), run_id=run_id)
 
 
+def _repo_domain(config, repo_id: str) -> str | None:
+    from .repositories import Repositories
+    for item in Repositories(config).list():
+        if item.get("repo_id") == repo_id:
+            return item.get("domain_id")
+    return None
+
+
+def principal_for_actor(config, actor: str, *, turn_id=None, run_id=None) -> Principal:
+    """Principal behind a legacy actor string (``admin``, ``default``,
+    ``repo:<id>``, ``agent:<platform id>``), using the conversation turn for the
+    owner and domain when there is one."""
+    chat = None
+    if turn_id:
+        from .store import Store
+        with Store(config.data).connection() as conn:
+            row = conn.execute("SELECT c.* FROM conversation_turns t"
+                               " JOIN conversations c ON c.id=t.conversation_id WHERE t.id=?",
+                               (turn_id,)).fetchone()
+        chat = dict(row) if row else None
+    if actor in ("admin", "agent:admin"):
+        return Principal("agent", "admin", agent="admin", user_id=(chat or {}).get("owner_user_id"),
+                         run_id=run_id, turn_id=turn_id)
+    if actor == "default":
+        if chat:
+            return principal_for_chat(config, {**chat, "target": "default"}, turn_id=turn_id)
+        return Principal("agent", "default", agent="default",
+                         domain_id=default_domain_id(control_store(config)), turn_id=turn_id)
+    repo_id = None
+    if actor.startswith("repo:"):
+        repo_id = actor[5:]
+    elif actor.startswith("agent:"):
+        from .service_store import ServiceStore
+        with ServiceStore(config.data).connection() as conn:
+            row = conn.execute("SELECT source FROM agent_identity_sources WHERE agent_id=? AND source LIKE 'repo:%'",
+                               (actor[6:],)).fetchone()
+        repo_id = row[0][5:] if row else None
+    domain = _repo_domain(config, repo_id) if repo_id else None
+    return Principal("agent", actor, agent="repo", domain_id=domain, run_id=run_id, turn_id=turn_id)
+
+
 # --------------------------------------------------------------------------- #
 # Signing keys and v2 view grants
 # --------------------------------------------------------------------------- #

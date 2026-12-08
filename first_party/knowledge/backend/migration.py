@@ -769,6 +769,10 @@ def builtin_grant(config, deployment: dict, binding: dict, *, pid: int | None = 
         grant["turn_id"] = turn_id
     if source and source.get("admin_session"):
         grant["admin_session"] = source["admin_session"]
+    from .scope import narrow
+    grant = narrow(config, store, grant, grant["actor"],
+                   {"turn_id": turn_id or (source or {}).get("turn_id"),
+                    "run_id": run_id or (source or {}).get("run_id")})
     seconds = max(60.0, (deadline - time.time()) if deadline else 3600)
     return store.issue("agent", grant, seconds)
 

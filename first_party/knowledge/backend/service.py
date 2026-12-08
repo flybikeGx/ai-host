@@ -186,6 +186,10 @@ def attach(config,patch,env,actor,source,deadline,workspace=None):
         from agent_base.repositories import Repositories
         source={**source,'commit':Repositories(config).get(source['installation_id'])['commit_sha']}
     definition={**binding,**source,'pid':os.getpid(),'birth':identity(os.getpid())}
+    from .scope import narrow
+    definition=narrow(config,knowledge,definition,actor,source)
+    binding={**binding,**{k:definition[k] for k in ('read_namespace_ids','submit_namespace_ids','primary_namespace_id')}}
+    if not binding['read_namespace_ids']:return ''
     token=knowledge.issue('agent',definition,max(1,deadline-time.time()))
     env['AGENT_BASE_KNOWLEDGE_AUTH']='Bearer '+token
     rows.append({'insert':[{'id':'knowledge','name':'@deepseek-ai/dsh-mcp-client','config':{
