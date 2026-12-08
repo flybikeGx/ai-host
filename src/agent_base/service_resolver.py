@@ -167,9 +167,10 @@ class ServiceResolver:
         package_note = ""
         if packages:
             from .mcp_runtime import attach_packages
-            principal = actor or ("repo:" + installation["repo_id"] if installation else "agent")
-            package_note = attach_packages(self.config, patch=patch, env=env, actor=principal,
-                                           workspace=workspace, deadline=deadline)
+            name = actor or ("repo:" + installation["repo_id"] if installation else "agent")
+            package_note = attach_packages(self.config, patch=patch, env=env, actor=name,
+                                           workspace=workspace, deadline=deadline, principal=principal,
+                                           turn_id=turn_id, run_id=run_id)
         shared_note = ("本次基座资源说明授权以下共享服务，通过服务别名调用；权限以这里列出的工具和数据范围为准。\n"
                        + "\n".join(notes) + "\n") if notes else ""
         return shared_note + package_note

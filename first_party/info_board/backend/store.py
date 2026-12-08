@@ -1,8 +1,9 @@
-"""Storage for the shared Info Board: global, flat Markdown posts + audit.
+"""Storage for the shared Info Board: flat Markdown posts + audit.
 
-There is deliberately no agent or domain isolation in this first version: every
-installable execution entry sees and may change every post. The author is
-recorded for display and audit only, never as an access-control boundary.
+Each post belongs to one namespace (a domain id, or ``platform`` for
+announcements visible to everyone). Access decisions are made by the MCP and
+web layers from the platform-issued view; the store only filters by the
+namespace list it is given. The author is for display and audit only.
 """
 from __future__ import annotations
 
@@ -18,6 +19,7 @@ MAX_TITLE = 200
 MAX_BODY_BYTES = 256 * 1024
 MAX_TAGS = 10
 MAX_TAG_CHARS = 32
+PLATFORM = 'platform'
 DEFAULT_LIMIT = 20
 MAX_LIMIT = 50
 SUMMARY_CHARS = 240
@@ -117,6 +119,10 @@ class InfoBoard:
                     data TEXT NOT NULL);
                 CREATE INDEX IF NOT EXISTS posts_updated ON posts(updated DESC, id);
             ''')
+            if 'namespace_id' not in {row[1] for row in c.execute('PRAGMA table_info(posts)')}:
+                # Posts that predate namespaces were global: they become
+                # platform announcements, still visible to every member.
+                c.execute(f"ALTER TABLE posts ADD COLUMN namespace_id TEXT NOT NULL DEFAULT '{PLATFORM}'")
 
     @contextmanager
     def connection(self, write=False):
@@ -144,7 +150,15 @@ class InfoBoard:
     def _post(self, row):
         return {'id': row['id'], 'title': row['title'], 'body_markdown': row['body_markdown'],
                 'tags': json.loads(row['tags']), 'author': row['author'],
-                'author_kind': row['author_kind'], 'created': row['created'], 'updated': row['updated']}
+                'author_kind': row['author_kind'], 'created': row['created'], 'updated': row['updated'],
+                'namespace_id': row['namespace_id']}
+
+    def namespace_of(self, post_id):
+        with self.connection() as c:
+            row = c.execute('SELECT namespace_id FROM posts WHERE id=?', (post_id,)).fetchone()
+        if not row:
+            raise InfoBoardError('信息不存在或已删除', 404, 'not_found')
+        return row[0]
 
     def get(self, post_id):
         with self.connection() as c:
@@ -153,17 +167,19 @@ class InfoBoard:
             raise InfoBoardError('信息不存在或已删除', 404, 'not_found')
         return self._post(row)
 
-    def create(self, title, body_markdown, tags=None, author='local-admin', author_kind='agent'):
+    def create(self, title, body_markdown, tags=None, author='local-admin', author_kind='agent',
+               namespace=PLATFORM):
         title, body, tags = _title(title), _body(body_markdown), _tags(tags)
         if not isinstance(author, str) or not author.strip():
             raise InfoBoardError('缺少发布者标识')
         post_id, now = uuid.uuid4().hex, time.time()
         with self.connection(True) as c:
-            c.execute('''INSERT INTO posts(id,title,body_markdown,tags,author,author_kind,created,updated)
-                         VALUES(?,?,?,?,?,?,?,?)''',
-                      (post_id, title, body, encoded(tags), author.strip(), author_kind, now, now))
+            c.execute('''INSERT INTO posts(id,title,body_markdown,tags,author,author_kind,created,updated,
+                         namespace_id) VALUES(?,?,?,?,?,?,?,?,?)''',
+                      (post_id, title, body, encoded(tags), author.strip(), author_kind, now, now, namespace))
             self.audit(c, 'info.create', post_id,
-                       {'id': post_id, 'title': title, 'size': len(body.encode('utf-8'))},
+                       {'id': post_id, 'title': title, 'size': len(body.encode('utf-8')),
+                        'namespace_id': namespace},
                        author.strip(), author_kind)
         return self.get(post_id)
 
@@ -205,7 +221,8 @@ class InfoBoard:
                        author, author_kind)
         return {'deleted': True, 'id': post_id}
 
-    def list_posts(self, query='', offset=0, limit=DEFAULT_LIMIT):
+    def list_posts(self, query='', offset=0, limit=DEFAULT_LIMIT, namespaces=None):
+        """``namespaces=None`` lists everything (operator / shadow mode)."""
         try:
             offset = max(0, int(offset))
         except (TypeError, ValueError):
@@ -221,13 +238,17 @@ class InfoBoard:
             where.append("(title LIKE ? ESCAPE '\\' OR body_markdown LIKE ? ESCAPE '\\'"
                          " OR tags LIKE ? ESCAPE '\\')")
             args.extend([value, value, value])
+        if namespaces is not None:
+            namespaces = list(namespaces)
+            where.append('namespace_id IN (' + ','.join('?' * len(namespaces)) + ')' if namespaces else '0')
+            args.extend(namespaces)
         with self.connection() as c:
             rows = c.execute('SELECT * FROM posts WHERE ' + ' AND '.join(where)
                              + ' ORDER BY updated DESC,id LIMIT ? OFFSET ?',
                              (*args, limit + 1, offset)).fetchall()
         items = [{'id': row['id'], 'title': row['title'], 'summary': summary(row['body_markdown']),
                   'tags': json.loads(row['tags']), 'author': row['author'],
-                  'updated': row['updated']}
+                  'updated': row['updated'], 'namespace_id': row['namespace_id']}
                  for row in rows[:limit]]
         return {'items': items, 'next_offset': offset + limit if len(rows) > limit else None,
                 'offset': offset, 'limit': limit}

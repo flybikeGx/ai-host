@@ -37,6 +37,10 @@ def mounted(patch):
             if insert.get("id") == "info-board"]
 
 
+def catalog_scope(workspace):
+    return json.loads((workspace / ".agent/resources.json").read_text())["packages"][0]["scope"]
+
+
 def test_every_entry_gets_the_same_manifest_driven_mount(config, installed, tmp_path):
     actors = [("admin", "admin", None),
               ("repo:fixture", "repo:fixture", {"schema_version": 3, "services": []})]
@@ -56,9 +60,14 @@ def test_every_entry_gets_the_same_manifest_driven_mount(config, installed, tmp_
         assert rows[0]["config"]["url"].startswith("http://127.0.0.1:")
         assert ENV in env and env[ENV].startswith("Bearer ")
         assert env[ENV] not in patch.read_text()
-        grant = verify_grant(PackageRuntime(config, PACKAGE).control_token(),
-                             env[ENV].removeprefix("Bearer "))
-        assert grant == {"actor": expected_author, "kind": "agent"}
+        # Per-domain package: the grant is the public v2 view grant.
+        from agent_base import namespaces as ns
+        from first_party._shared.python.namespaces import verify_grant as verify_view
+        claims = verify_view(env[ENV].removeprefix("Bearer "), ns.public_key_file(config).read_bytes(),
+                             audience="info-board")
+        assert claims["sub"]["id"] == expected_author
+        assert ns.PLATFORM in claims["view"]["namespaces"]
+        assert catalog_scope(workspace)["mode"] == "per-domain"
         catalog = json.loads((workspace / ".agent/resources.json").read_text())
         assert catalog["packages"][0]["id"] == "info-board"
         assert catalog["packages"][0]["tools"][0] == "info_create"

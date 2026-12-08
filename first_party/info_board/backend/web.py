@@ -52,9 +52,19 @@ def register(app, config):
                         claims = None
             if claims is None:
                 raise HTTPException(401, "需要登录或 Bearer token")
-            return
+            return claims.get("sub")
         if token:
             raise HTTPException(401, "需要登录或 Bearer token")
+        return None
+
+    def visible(user_id):
+        """Namespaces a person may read; None = everything (local / shadow)."""
+        from agent_base import namespaces as ns
+        if user_id is None or ns.enforcement(config, PACKAGE.id) != "enforce":
+            return None
+        policy = ns.policy_for(config, PACKAGE.id)
+        view = ns.view_for(ns.control_store(config), ns.Principal("user", user_id), policy)
+        return list(view["namespaces"])
 
     def failure(error: InfoBoardError):
         raise HTTPException(error.status, str(error))
@@ -69,16 +79,18 @@ def register(app, config):
 
     @app.get("/api/info/posts")
     def posts(request: Request, offset: int = 0, limit: int = 20, query: str = ""):
-        readable(request)
+        allowed = visible(readable(request))
         try:
-            return store.list_posts(query, offset, limit)
+            return store.list_posts(query, offset, limit, namespaces=allowed)
         except InfoBoardError as error:
             failure(error)
 
     @app.get("/api/info/posts/{post_id}")
     def post(post_id: str, request: Request):
-        readable(request)
+        allowed = visible(readable(request))
         try:
+            if allowed is not None and store.namespace_of(post_id) not in allowed:
+                raise InfoBoardError("信息不存在或已删除", 404, "not_found")
             return store.get(post_id)
         except InfoBoardError as error:
             failure(error)

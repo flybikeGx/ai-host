@@ -88,7 +88,7 @@ def test_audit_records_metadata_without_body(board):
     rows = board.audit_rows()
     assert [row["action"] for row in rows] == ["info.delete", "info.update", "info.create"]
     for row in rows:
-        assert set(row["data"]) == {"id", "title", "size"}
+        assert set(row["data"]) - {"namespace_id"} == {"id", "title", "size"}
         assert row["data"]["id"] == post["id"]
     serialized = json.dumps(rows, ensure_ascii=False)
     assert "机密正文" not in serialized

@@ -5,7 +5,7 @@ id: info-board
 title: 信息台
 version: 1.0.0
 contract: info-board/v1
-description: 全局平铺的 Markdown 信息发布、浏览、修改与删除
+description: 按域划分的 Markdown 信息发布、浏览、修改与删除（platform 为全员公告）
 
 service:
   transport: streamable_http
@@ -47,6 +47,18 @@ installation:
   upgrade: restart
   uninstall: keep-data
   requires_agent_base: ">=0.1.0"
+
+namespaces:
+  mode: per-domain
+  platform_namespace: true
+  tool_rights:
+    info_create: write
+    info_list: read
+    info_get: read
+    info_update: write
+    info_delete: write
+  sync:
+    path: /namespaces/sync
 
 permissions:
   anonymous: false

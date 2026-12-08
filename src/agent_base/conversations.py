@@ -674,7 +674,10 @@ class Conversations:
                 if chat['target'] != 'default':
                     from .mcp_runtime import attach_packages
                     prompt = attach_packages(self.config, patch=patch, env=env, actor=actor,
-                                             workspace=workspace, deadline=deadline) + prompt
+                                             workspace=workspace, deadline=deadline,
+                                             principal=principal_for_chat(
+                                                 self.config, chat, run_id=run_id, turn_id=turn_id,
+                                                 installation=None if chat['target'] == 'admin' else item)) + prompt
                 # Interactive web chats only: ask_user / todo_write are rendered by the UI.
                 from .interact_server import attach as attach_interaction
                 prompt = attach_interaction(patch) + prompt
