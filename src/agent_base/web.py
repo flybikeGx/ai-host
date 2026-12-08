@@ -247,6 +247,8 @@ def create_app(config, *, background=True):
     # data from /api/mcp/packages so hiding a package is server-enforced.
     from .mcp_web import register as register_mcp_packages
     register_mcp_packages(app, config, static=static)
+    from .namespaces import register as register_namespaces
+    register_namespaces(app, config)
     if (static / "assets").is_dir():
         app.mount("/chat/assets", StaticFiles(directory=static / "assets"), name="chat-assets")
 

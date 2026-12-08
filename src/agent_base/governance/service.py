@@ -231,6 +231,7 @@ class Governance:
         domain = self.store.create_domain(code, name, description, **extra)
         self.store.audit(domain_id=domain["id"], user_id=actor, trace_id=trace_id, level="gateway",
                          action="domain.create", detail={"code": code})
+        self._notify_namespaces()
         return domain
 
     def list_domains(self) -> list[dict]:
@@ -243,7 +244,20 @@ class Governance:
         domain = self.store.update_domain(domain_id, **fields)
         self.store.audit(domain_id=domain_id, user_id=actor, trace_id=trace_id, level="gateway",
                          action="domain.update", detail=fields)
+        self._notify_namespaces()
         return domain
+
+    def _notify_namespaces(self) -> None:
+        """Push the changed namespace set to running per-domain MCP packages.
+
+        Best effort and off the request path: packages also pull the registry
+        on start, and a failed push is recorded for the next change.
+        """
+        import threading
+
+        from ..namespaces import push_all
+        threading.Thread(target=push_all, args=(self.config,), daemon=True,
+                         name="namespace-sync").start()
 
     # ---- 用户 ----
     def create_user(self, username: str, *, password: str | None = None, actor: str | None = None,

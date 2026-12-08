@@ -460,6 +460,8 @@ def main():
             import uvicorn
             from .web import create_app
             host = args.host or config.web.get("host", "127.0.0.1")
+            from .namespaces import record_platform_url
+            record_platform_url(config, args.port)
             uvicorn.run(create_app(config), host=host, port=args.port,
                         proxy_headers=True,
                         forwarded_allow_ips=config.web.get("forwarded_allow_ips", "127.0.0.1"))

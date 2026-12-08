@@ -205,6 +205,9 @@ class PackageRuntime:
             base_env = runtime_environment(self.config.runtime, self.root / "service-home",
                                            credential=False)
             env = _resolve_package_env(self.package, base_env)
+            from .namespaces import launch_environment, parse_policy
+            if parse_policy(self.package.manifest.get("namespaces")).per_domain:
+                env.update(launch_environment(self.config, self.package.id))
             extra_paths = [str(PROJECT / "src"), str(PROJECT)]
             existing = env.get("PYTHONPATH", "")
             env["PYTHONPATH"] = os.pathsep.join(extra_paths + ([existing] if existing else []))
@@ -226,6 +229,8 @@ class PackageRuntime:
             while time.monotonic() < until and alive(child.pid, birth):
                 status = self.status()
                 if status["state"] == "healthy":
+                    from .namespaces import push_package
+                    push_package(self.config, self.package, status["endpoint"], self.control_token())
                     return status
                 time.sleep(0.1)
             kill_tree(child.pid, birth)

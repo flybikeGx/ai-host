@@ -134,6 +134,8 @@ class Config:
     per_user_max_turns: int = 8
     per_user_max_streams: int = 4
     file_hub: dict = field(default_factory=lambda: {"enabled": True})
+    # MCP 域命名空间：enforce = 包 ID 列表或 "all"；未列出的包为 shadow（只记录不拒绝）。
+    namespaces: dict = field(default_factory=lambda: {"enforce": []})
     sandbox: dict = field(default_factory=dict)
     # 允许服务注册引用的环境变量名白名单；空集合 = 不允许任何服务凭据。
     service_credentials: frozenset[str] = field(default_factory=frozenset)
@@ -199,7 +201,8 @@ class Config:
         sandbox = _parse_sandbox(raw.get("sandbox", {}))
         service_credentials = _parse_services(raw.get("services", {}))
         result = cls(path, data, runtime, cap, guardian, oss=oss, web=web, file_hub=file_hub,
-                     sandbox=sandbox, service_credentials=service_credentials)
+                     sandbox=sandbox, service_credentials=service_credentials,
+                     namespaces=_parse_namespaces(raw.get("namespaces", {})))
         result.web_auth_mode()
         result.per_user_max_turns = _web_limit(
             os.environ.get("AGENT_BASE_WEB_PER_USER_TURNS", web.get("per_user_max_turns", 8)),
@@ -208,6 +211,19 @@ class Config:
             os.environ.get("AGENT_BASE_WEB_PER_USER_STREAMS", web.get("per_user_max_streams", 4)),
             "web.per_user_max_streams")
         return result
+
+
+def _parse_namespaces(raw) -> dict:
+    if not isinstance(raw, dict):
+        raise ValueError("namespaces 必须是表")
+    unknown = set(raw) - {"enforce"}
+    if unknown:
+        raise ValueError(f"namespaces 包含不支持的字段：{sorted(unknown)}")
+    enforce = raw.get("enforce", [])
+    if enforce != "all" and not (isinstance(enforce, list)
+                                 and all(isinstance(item, str) and item for item in enforce)):
+        raise ValueError('namespaces.enforce 必须是包 ID 列表或 "all"')
+    return {"enforce": enforce}
 
 
 def _web_limit(value, label: str) -> int:

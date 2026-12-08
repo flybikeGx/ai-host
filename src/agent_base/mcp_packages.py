@@ -38,7 +38,7 @@ MANIFEST_NAME = "mcp.yaml"
 STATE_FILE = "installations.json"
 
 TOP_FIELDS = {"schema_version", "kind", "id", "title", "version", "contract", "description",
-              "service", "frontend", "installation", "permissions"}
+              "service", "frontend", "installation", "permissions", "namespaces"}
 SERVICE_FIELDS = {"transport", "runtime", "health", "data", "operations"}
 RUNTIME_FIELDS = {"argv", "endpoint_path", "environment"}
 HEALTH_FIELDS = {"path", "expected_tools", "probe_tool", "startup_timeout_seconds",
@@ -403,6 +403,15 @@ def load_package(path: Path) -> McpPackage:
         raise PackageError("缺少 permissions 段")
     mount = frontend.get("mount") if frontend else None
     _validate_permissions(permissions, mount)
+    from .namespaces import parse_policy
+    try:
+        policy = parse_policy(manifest.get("namespaces"))
+    except ValueError as error:
+        raise PackageError(str(error)) from None
+    expected = set(manifest["service"].get("health", {}).get("expected_tools", []))
+    unknown_tools = set(policy.tool_rights) - expected
+    if unknown_tools:
+        raise PackageError(f"namespaces.tool_rights 引用了未声明的工具：{sorted(unknown_tools)}")
 
     service = manifest["service"]
     data = service.get("data", {})
