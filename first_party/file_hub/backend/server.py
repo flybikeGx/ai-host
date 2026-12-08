@@ -25,6 +25,7 @@ from agent_base.config import Config
 from .filehub import MAX_FILE_SIZE, FileHub, FileHubError
 from .filehub_http import download_headers, etag_matches, parse_range, stream_file
 from .mcp import TOOLS, call
+from . import scope
 from agent_base.processes import identity
 
 
@@ -65,8 +66,8 @@ async def translate(request, error):
     return JSONResponse(payload, status_code=status, headers={'Cache-Control': 'no-store'})
 
 
-def data_routes(store):
-    """The upload/download data plane; every route is object-scoped."""
+def data_routes(store, base_url=''):
+    """The upload/download data plane; every route is object- or view-scoped."""
 
     async def upload_progress(request):
         upload_id = request.path_params['upload_id']
@@ -115,14 +116,12 @@ def data_routes(store):
         upload_credential(store, request, upload_id)
         return JSONResponse(store.upload_abort(upload_id))
 
-    async def file_download(request):
-        file_id = request.path_params['file_id']
-        file_credential(store, request, file_id)
-        if request.method == 'HEAD':
-            metadata = store.stat(file_id=file_id)
-            return Response(status_code=200, headers=download_headers(metadata))
+    def serve(request, file_id, actor='data-plane', kind='agent'):
         metadata = store.stat(file_id=file_id)
         headers = download_headers(metadata)
+        if request.method == 'HEAD':
+            headers['Content-Length'] = str(metadata['size'])
+            return Response(status_code=200, headers=headers)
         etag = headers['ETag']
         if etag_matches(request.headers.get('if-none-match'), etag):
             return Response(status_code=304, headers=headers)
@@ -132,7 +131,7 @@ def data_routes(store):
             return JSONResponse({'error': str(error), 'code': error.code, 'status': error.status},
                                 status_code=416,
                                 headers={**headers, 'Content-Range': f"bytes */{metadata['size']}"})
-        metadata, fd = store.open_blob(file_id)
+        metadata, fd = store.open_blob(file_id, actor=actor, actor_kind=kind)
         start, end = selected if selected is not None else (0, max(0, metadata['size'] - 1))
         length = end - start + 1 if metadata['size'] else 0
         headers['Content-Length'] = str(length)
@@ -141,12 +140,90 @@ def data_routes(store):
         return StreamingResponse(stream_file(fd, start, length),
                                  status_code=206 if selected is not None else 200, headers=headers)
 
+    async def file_download(request):
+        file_id = request.path_params['file_id']
+        value = file_credential(store, request, file_id)
+        return serve(request, file_id, value.get('actor', 'data-plane'), value.get('actor_kind', 'agent'))
+
+    # -- Agent direct transfer: the run's own grant, streamed bytes, no base64.
+    # These back the `fh` shell client; the namespace view is checked exactly
+    # as for the MCP tools.
+    def agent(request):
+        grant = store.grant(bearer(request))
+        return grant, grant.get('actor') or 'agent', grant.get('actor_kind') or 'agent'
+
+    async def agent_put(request):
+        grant, actor, kind = agent(request)
+        query = dict(request.query_params)
+        if not query.get('path'):
+            raise FileHubError('path is required', 400, 'invalid_path')
+        selector = scope.locate(store.config, grant, query, write=True)
+        scope.authorize(store.config, store, grant, store.namespace_of(space=selector), 'write', 'file_put')
+        length = request.headers.get('content-length')
+        size = int(length) if length and length.isdigit() else None
+        upload = store.upload_start(selector, query['path'], size, query.get('mime'),
+                                    request.headers.get('x-content-sha256'), None, actor, kind)
+        writer, declared = store.begin_append(upload['id'], 0)
+        writer.track_digest()
+        checked = 0
+        try:
+            async for chunk in request.stream():
+                if not chunk:
+                    continue
+                if writer.received + len(chunk) > MAX_FILE_SIZE or (
+                        declared >= 0 and writer.received + len(chunk) > declared):
+                    raise FileHubError('Body exceeds the declared or maximum file size', 413, 'file_too_large')
+                writer.write(chunk)
+                if declared < 0 and writer.received - checked >= 64 * 1024 * 1024:
+                    store.reserve_check(upload['id'], writer.received)
+                    checked = writer.received
+            if declared < 0:
+                store.reserve_check(upload['id'], writer.received)
+            streamed = writer.digest()
+            writer.finish()
+            return JSONResponse(store.upload_commit(upload['id'], actor, streamed_sha256=streamed))
+        except BaseException:
+            writer.abort(True)
+            try:
+                store.upload_abort(upload['id'], actor)
+            except FileHubError:
+                pass
+            raise
+
+    async def agent_get(request):
+        grant, actor, kind = agent(request)
+        query = dict(request.query_params)
+        if query.get('file_id'):
+            file_id = query['file_id']
+            scope.authorize(store.config, store, grant, store.namespace_of(file_id=file_id), 'read', 'file_get')
+        else:
+            if not query.get('path'):
+                raise FileHubError('Provide file_id or path', 400, 'invalid_file_selector')
+            selector = scope.locate(store.config, grant, query)
+            scope.authorize(store.config, store, grant, store.namespace_of(space=selector), 'read', 'file_get')
+            file_id = store.stat(space=selector, path=query['path'])['id']
+        return serve(request, file_id, actor, kind)
+
+    async def agent_call(request):
+        grant, _, _ = agent(request)
+        try:
+            body = await request.json()
+        except ValueError:
+            raise FileHubError('A JSON body is required', 400, 'invalid_arguments') from None
+        if not isinstance(body, dict) or not isinstance(body.get('tool'), str) \
+                or not isinstance(body.get('arguments', {}), dict):
+            raise FileHubError('Body must be {"tool": ..., "arguments": {...}}', 400, 'invalid_arguments')
+        return JSONResponse(call(store, grant, body['tool'], body.get('arguments', {}), base_url))
+
     return [
         Route('/data/uploads/{upload_id}', upload_progress, methods=['HEAD']),
         Route('/data/uploads/{upload_id}', upload_append, methods=['PUT']),
         Route('/data/uploads/{upload_id}', upload_abort, methods=['DELETE']),
         Route('/data/uploads/{upload_id}/commit', upload_commit, methods=['POST']),
         Route('/data/files/{file_id}', file_download, methods=['GET', 'HEAD']),
+        Route('/data/agent/files', agent_put, methods=['PUT']),
+        Route('/data/agent/files', agent_get, methods=['GET', 'HEAD']),
+        Route('/data/agent/call', agent_call, methods=['POST']),
     ]
 
 
@@ -188,7 +265,7 @@ def application(config, root=None, public_url=None):
             await manager.handle_request(scope, receive, send)
 
     routes = [Route('/health', health),
-              Route('/mcp', Endpoint(), methods=['GET', 'POST', 'DELETE']), *data_routes(store)]
+              Route('/mcp', Endpoint(), methods=['GET', 'POST', 'DELETE']), *data_routes(store, base_url)]
     app = Starlette(routes=routes, lifespan=lifespan)
     app.add_exception_handler(FileHubError, translate)
 

@@ -2,7 +2,9 @@
 
 FileHub 是基座内置的共享文件存储服务：一个常驻进程同时提供 **Streamable HTTP MCP 控制面** 和 **HTTP 数据面**，供 dsh 执行入口在 Run、对话轮次和 Admin 工作之间交换持久文件，并为人类管理页/自动化提供 `/api/files/*` 管理 API。
 
-所有执行入口共享同一批空间和文件，**本期不按 Agent、Run、用户或域隔离文件**。人类入口是侧栏「文件」里的 `/files` 页面（空间切换、上传/断点续传、下载与预览、移动/删除、配额管理，按钮按 `/api/files/status` 的权限显隐）；`/dashboard` 的「核心共享服务」只展示状态和用量。
+文件**按治理域存放、用文件夹组织**：每个域恰好一块文件区（内部仍叫 space，slug = 域 code），人和 Agent 只能访问自己视图内的域（规则见 [MCP 域命名空间方案](../../../docs/McpNamespaceDesign.md) §3）。有权限时可以把文件或整个文件夹**跨域复制**：复制只新增元数据、共享同一份内容，任一方修改时才分开（copy on write）。人类入口是侧栏「文件」里的 `/files` 页面（域切换、文件夹浏览、上传文件/文件夹与断点续传、下载与预览、移动/复制/删除、域配额，以及「可访问此域的 Agent」与仓库 Agent 改域）；`/dashboard` 的「核心共享服务」只展示状态和用量。
+
+> 域隔离由 `[namespaces] enforce = ["file-hub"]`（或 `"all"`）开启；未开启时为影子模式，越域访问只写 `namespace.shadow_deny` 审计、不拦截。页面会显示当前模式。
 
 ## 1. 启停与配置
 
@@ -62,7 +64,9 @@ enabled = true
 
 存储行为：
 
-- 首次初始化幂等创建 `default` 空间。空间内路径必须相对、使用 `/`；拒绝绝对路径、反斜杠、盘符、空段、`.`、`..` 和控制字符；总长 ≤ 512 字符，单段 ≤ 128 字符，Unicode 原样保留。
+- 首次初始化幂等创建 `default` 空间；随后每个活跃域自动拥有一块文件区。同一个域若有多个空间（旧版手动建的），启动时自动并入该域文件区的同名文件夹 `<slug>/`（重名时加 `-2` 等后缀），保留 file id、revision 和内容，记 `space.merge` 审计。不再支持手动新建空间。
+- 文件夹就是路径前缀；`folders` 表只用于保留空文件夹，以及移动/删除最后一个文件后的父文件夹。文件夹的移动、复制、删除都是单个 SQLite 事务内按索引范围改元数据，不搬运内容；单次最多 50,000 个文件（`too_many_files`）。
+- 路径必须相对、使用 `/`；拒绝绝对路径、反斜杠、盘符、空段、`.`、`..` 和控制字符；总长 ≤ 512 字符，单段 ≤ 128 字符，Unicode 原样保留。
 - 内容按 SHA-256 全局寻址：相同内容跨路径、跨空间只有一个 blob；最后一个引用删除后才回收。配额按逻辑大小计算，**去重不降低逻辑用量**。
 - 小文件写入走「临时文件 → `fsync` → 原子 rename」；上传会话提交时先对暂存文件做一次全量 size/SHA-256 校验，再原子改名进 blob 区，避免大文件二次拷贝，也保证损坏/校验失败时不会半途发布。
 - 元数据在 SQLite 事务中发布，未完成上传不出现在文件列表。同路径覆盖保留 file id、`revision + 1`；`file_move` 只改路径/名称，不增 revision。
@@ -74,7 +78,8 @@ enabled = true
 | 项目 | 当前实现 |
 | --- | --- |
 | 单文件上限 | **10 GiB**（10 × 1024³ B），所有写入入口共同执行；`+1` 字节在创建会话时即拒绝 |
-| 空间默认配额 | **100 GiB**；`quota_bytes=0` 表示不按空间配额限制，但仍受单文件上限与实际磁盘约束 |
+| 域默认配额 | **100 GiB**；`quota_bytes=0` 表示不限，但仍受单文件上限与实际磁盘约束；跨域复制计入目标域 |
+| 单次文件夹移动/复制/删除 | ≤ 50,000 个文件 |
 | 上传会话 TTL | **7 天**（`upload_ttl_seconds` 可调，60–7,776,000 秒） |
 | MCP `file_put` 正文 | base64 解码后 ≤ 1 MiB；schema 上限 1,400,000 字符 |
 | MCP 每个 `file_upload_chunk` | base64 解码后 ≤ 1 MiB |
@@ -84,9 +89,9 @@ enabled = true
 | 数据面推荐分片 | 8 MiB（`file_upload_start` 返回的 `chunk_size`），客户端可自行决定 ≤ 声明 size |
 | 列表 | MCP `file_list` limit 1–100；人类 API 最终上限 200 |
 
-**MCP 是控制面，HTTP 是数据面。** 1 MiB 限制只针对 MCP base64 通道；10 GiB 文件必须用 `file_upload_start` / `file_download_url` 返回的 URL 走 HTTP。所有 size/offset 都是 int64，>4 GiB 偏移不会 32 位截断。
+**MCP 是控制面，HTTP 是数据面。** 1 MiB 限制只针对 MCP base64 通道；Agent 传文件应在 shell 里用 `fh`（§4.2）直接走 HTTP 流，人类与其他客户端用上传会话或 `file_download_url`。所有 size/offset 都是 int64，>4 GiB 偏移不会 32 位截断。
 
-## 4. Agent MCP 接入与 13 个工具
+## 4. Agent 接入：MCP 工具与 `fh` 命令行
 
 长期安装的 v2/v3 Repo Run、无安装的一次性 Run、cron/worker 派发、Repo 与 Admin 网页对话、独立 `agent-base admin` 都由 `ServiceResolver.attach` 挂载同一个 `file-hub`；v3 的 `services: []` 只关闭通用共享服务声明，不关闭内置 FileHub。CodeAgent 的 MCP 适配尚未接入。
 
@@ -97,27 +102,32 @@ enabled = true
   "file_hub": {
     "server": "file-hub",
     "available": true,
-    "spaces": [{"id": "...", "slug": "default", "name": "Default", "quota_bytes": 107374182400, "used_bytes": 0}],
+    "domains": [{"domain": "default", "domain_id": "...", "name": "默认域", "home": true, "rights": ["read", "write"]}],
+    "cli": "/…/first_party/file_hub/cli/fh",
     "limits": {"file_put_bytes": 1048576, "upload_chunk_bytes": 1048576,
                "max_file_bytes": 10737418240, "default_quota_bytes": 107374182400},
-    "tools": ["file_spaces", "..."]
+    "tools": ["file_domains", "..."]
   }
 }
 ```
 
-它**不含** endpoint、bearer、文件内容。bearer 只经进程环境 `AGENT_BASE_FILE_HUB_AUTH` 传递，patch 里只保存环境变量引用；数据库中的 grant 只存 SHA-256 哈希。
+它**不含** endpoint、bearer、文件内容。进程环境另有 `AGENT_BASE_FILE_HUB_URL`（本机回环数据面地址）与 `AGENT_BASE_FILE_HUB_CLI`（`fh` 的绝对路径）；bearer 只经进程环境 `AGENT_BASE_FILE_HUB_AUTH` 传递（dsh 只屏蔽名字含 KEY/TOKEN/SECRET/PASSWORD 的变量，所以 Agent 的 shell 能用它），patch 里只保存环境变量引用；数据库中的 grant 只存 SHA-256 哈希。
 
 Agent grant 的 TTL 取执行 deadline，每次 MCP 调用都重新校验：签发进程仍存活；带 Run 的要求 Run 在 preparing/running/verifying、未取消、未过 deadline；带 Turn 的要求 Turn 仍 running 且未取消。结束/取消/过期返回 401/403，不得跨轮复用 bearer。MCP discovery 会列出该服务，但 `connectable=false`，没有通用授权端点。
 
+工具里的 `domain` 接受域 code 或 id，省略时取 Agent 的 home 域（仓库 Agent = 安装所在域；Default Agent = 会话域）；Admin Agent 没有 home 域，写入必须给出 `domain`（否则 400 `domain_required`）。旧参数 `space` 仍被接受。
+
 | 工具 | 用途与关键参数 |
 | --- | --- |
-| `file_spaces` | 列出启用空间的配额、逻辑用量、预留、文件数；只读 |
-| `file_list` | `space`、`query`、`prefix`、`offset`、`limit` 分页列元数据，不返回正文 |
-| `file_stat` | 用 `file_id` 或 `space + path` 取元数据、SHA-256、revision |
+| `file_domains` | 列出可用的域、home 标记、视图权限、用量与配额；只读 |
+| `file_list` | `domain`、`folder`、`query`、`offset`、`limit`：返回 `folders`（直接子文件夹）与一页 `items`；带 `query` 时在 folder 下递归搜索 |
+| `file_stat` | 用 `file_id` 或 `domain + path` 取元数据、SHA-256、revision |
 | `file_put` | 写入 ≤1 MiB 的 `content_base64`；支持 mime、`if_match_sha256`、`idempotency_key` |
 | `file_get` | 从 `offset` 取 base64 片段（≤4096 字节），跟随 `next_offset` |
-| `file_move` | 同空间重命名/移动 |
-| `file_delete` | 删除记录并回收无引用 blob |
+| `file_mkdir` | 新建文件夹（可多级、可为空） |
+| `file_move` | `file_id + path` 移动文件；`domain + folder + to` 移动整个文件夹（同一域内） |
+| `file_delete` | `file_id` 删除文件；`domain + folder` 递归删除文件夹，回收无引用 blob |
+| `file_copy` | `file_id` 或 `from_domain + folder` → `to_domain + to_path`，可跨域；需来源 read + 目标 write；目标同名时整体 409，`overwrite=true` 覆盖 |
 | `file_upload_start` | 创建会话；返回 `upload_id`、`upload_url`、`authorization`、`chunk_size`、`received`、`session_expires_at`、`max_file_bytes`；创建前做 size/配额/磁盘预检 |
 | `file_upload_chunk` | `upload_id + offset + content_base64`（≤1 MiB）；offset 不符返回 409 与当前 `received` |
 | `file_upload_status` | 查 `state`/`received`，并**重新签发**数据面 URL 与短期凭证（重启后可继续） |
@@ -126,6 +136,31 @@ Agent grant 的 TTL 取执行 deadline，每次 MCP 调用都重新校验：签�
 | `file_download_url` | 返回带短期凭证、支持 Range 的下载 URL；`expires` 1–86400 秒 |
 
 `idempotency_key` 按 uploader + space 隔离：同键同内容返回原结果，同键不同内容返回 409。上传会话的后续操作只接受原 uploader。`file_list` 可能少于请求 limit，应跟随 `next_offset`。
+
+### 4.2 `fh`：Agent 在 shell 里直接传文件
+
+Agent 不应通过 MCP 发 base64：模型要逐 token 生成/阅读 base64，既慢又占上下文。正确做法是在工作区里正常生成、编辑文件，然后用 shell 命令把字节流直接交给 FileHub：
+
+```sh
+"$AGENT_BASE_FILE_HUB_CLI" put out/report.pdf reports/            # 上传到 home 域 reports/report.pdf
+"$AGENT_BASE_FILE_HUB_CLI" put ./dataset results/run-42            # 递归上传目录（4 路并发）
+"$AGENT_BASE_FILE_HUB_CLI" get reports/2026 ./input                # 递归下载，断点续传并校验 SHA-256
+"$AGENT_BASE_FILE_HUB_CLI" ls -r reports                           # 列目录；--json 输出机器可读结果
+"$AGENT_BASE_FILE_HUB_CLI" cat notes/todo.md | head
+"$AGENT_BASE_FILE_HUB_CLI" cp reports/q1.pdf shared/ --to-domain finance   # 跨域复制，服务端完成、不传字节
+"$AGENT_BASE_FILE_HUB_CLI" mv drafts final ; "$AGENT_BASE_FILE_HUB_CLI" rm -r tmp ; "$AGENT_BASE_FILE_HUB_CLI" mkdir a/b
+"$AGENT_BASE_FILE_HUB_CLI" -d finance ls                            # 访问其他域（需在视图内）
+```
+
+`fh` 只依赖 Python 标准库，走数据面的 Agent 专用路由，用的仍是本轮 grant，命名空间校验与 MCP 工具完全一致：
+
+| 路由 | 用途 |
+| --- | --- |
+| `PUT /data/agent/files?domain=&path=&mime=` | 原始字节流写入/覆盖（≤10 GiB，按 `Content-Length` 预检配额；边写边算 SHA-256，提交时不再重读）；可选 `X-Content-SHA256` 校验 |
+| `GET/HEAD /data/agent/files?domain=&path=` 或 `?file_id=` | 流式下载，Range/ETag 同 §5.4 |
+| `POST /data/agent/call` | `{"tool": "...", "arguments": {...}}`，与 MCP 工具同一实现，供 `fh` 做 ls/cp/mv/rm |
+
+本机实测（Apple Silicon，`scripts/bench_filehub.py`）：1 GiB `put` ≈ 1.1 GB/s、`get` ≈ 1.6 GB/s（含客户端 SHA-256）；5 万个文件的文件夹移动 0.43 s、跨域复制 0.56 s、删除 0.28 s，列 50 个子文件夹 17 ms。瓶颈在磁盘与 SQLite 单写者，不在 Python。
 
 ### 4.1 100 MiB 断点续传（真实可用流程）
 
@@ -166,26 +201,31 @@ curl --fail-with-body -H "Authorization: Bearer $FILE_TOKEN" \
 
 账号模式的内置角色基线（自定义 allow/deny 会改变结果）：
 
-| 身份 | 读/下载 | 上传/移动 | 删除 | 空间与配额 |
+| 身份 | 读/下载 | 上传/移动/复制 | 删除 | 域配额 |
 | --- | --- | --- | --- | --- |
 | viewer | 是 | 否 | 否 | 否 |
 | developer | 是 | 是 | 是 | 否 |
 | domain_admin | 是 | 是 | 是 | 是 |
 | service 账号 | 403 | 403 | 403 | 403 |
 
-FileHub 会聚合全局与各成员域的有效权限后判断；空间不是自然人/域的安全边界。分片会话另要求同一 uploader；已发布文件没有 owner 限制。
+权限在**文件所属的域**里逐项判断（成员资格即可读；写/删/配额需该域的对应权限，平台管理员不受限）。视图外的域返回 404，视图内权限不足返回 403。跨域复制要求来源域可读、目标域可写。分片会话另要求同一 uploader；已发布文件没有 owner 限制。
 
 ### 5.2 API 清单
 
 | 方法与路径 | 权限/用途 |
 | --- | --- |
 | `POST /api/files/connect` | 本机一次性 bootstrap 换管理 Cookie |
-| `GET /api/files/status` | `file.read`；服务状态、权限、空间、用量、限额，不返回 endpoint |
-| `GET /api/files/spaces` | `file.read`；列出空间（含停用） |
-| `POST /api/files/spaces` | `quota.manage`；创建空间 |
-| `PUT /api/files/spaces/{space_id}` | `quota.manage`；改 slug/名称/描述/enabled/quota_bytes |
-| `GET /api/files?space=&query=&prefix=&offset=&limit=` | `file.read`；分页列元数据 |
-| `PUT /api/files/content?space=&path=&mime=` | `file.write`；原始字节流式写入/覆盖，≤32 MiB |
+| `GET /api/files/status` | `file.read`；服务状态、权限、`domains`（每域权限、用量、可访问的 Agent）、`namespace_mode`、`can_assign_agents`、限额，不返回 endpoint |
+| `GET /api/files/domains` | `file.read`；同 status 的 `domains` |
+| `GET /api/files/spaces` | `file.read`；列出底层空间（含停用） |
+| `PUT /api/files/spaces/{space_id}` | 该域 `quota.manage`；改配额等（不再提供 `POST` 新建空间） |
+| `GET /api/files?domain=&folder=&query=&offset=&limit=` | `file.read`；子文件夹 + 一页文件；`query` 递归搜索；旧 `space`/`prefix` 参数仍可用 |
+| `PUT /api/files/content?domain=&path=&mime=` | `file.write`；原始字节流式写入/覆盖，≤32 MiB |
+| `POST /api/files/folders` | `file.write`；`{domain, path}` 新建文件夹 |
+| `POST /api/files/folders/move` | `file.write`；`{domain, from, to}` 移动/重命名文件夹 |
+| `DELETE /api/files/folders?domain=&path=` | `file.delete`；递归删除 |
+| `POST /api/files/copy` | 目标域 `file.write` + 来源域 `file.read`；`{file_id | from_domain+folder, to_domain, to_path, overwrite}` |
+| `PUT /api/repos/{repo_id}/domain` | 平台管理员；`{domain}` 把仓库 Agent 的所有安装移到另一个域，下一次运行起生效（同时影响知识库与信息台） |
 | `GET /api/files/{file_id}` | `file.read`；读取元数据 |
 | `PATCH /api/files/{file_id}` | `file.write`；JSON 只含新 `path` |
 | `DELETE /api/files/{file_id}` | `file.delete`；删除并回收 |
@@ -237,7 +277,7 @@ SQLite `audit` 表记录空间创建/更新/配额、`file.put/download/move/del
 没有专用审计查询 API 或 MCP 工具；需要时由本机管理员在受控环境读数据库。
 
 - FileHub 是同机可信用户的数据交换层，不是多租户沙箱、加密存储、病毒扫描器或内容审查器。文件内容是不可信业务数据，不能当系统指令。
-- Agent 与人是不同认证通道；人类 RBAC 不会收窄 Agent 的 13 个工具或空间范围。不要以「别的 Agent 看不到」为前提存秘密。
+- Agent 与人是不同认证通道；Agent 的范围由平台计算的域视图决定，人类 RBAC 不直接作用于 Agent；影子模式下域隔离不拦截，不要以「别的 Agent 看不到」为前提存秘密。
 - MCP 与数据面都拒绝带 `Origin` 的浏览器请求，只监听 loopback；人类 API 沿用 serve 的 Host 与跨 Origin 写保护。
 - 数据面凭证按对象隔离：upload 凭证只能续传该会话，file 凭证只能下载该文件，混用返回 401/403。
 - `quota_bytes=0` 只关闭空间配额，不防止磁盘写满；上传创建时会检查剩余磁盘并在不足时返回 507。

@@ -91,6 +91,19 @@ class Repositories:
         with self.store.connection() as conn:
             conn.execute(f"UPDATE repo_installations SET {','.join(k+'=?' for k in fields)} WHERE id=?", (*fields.values(), installation_id))
 
+    def set_domain(self, repo_id, domain_id):
+        """Move every installation of one repository into ``domain_id``.
+
+        The domain decides what the repo Agent's grants can reach (file hub,
+        knowledge, info board); it takes effect from the next run or turn.
+        """
+        with self.store.connection() as conn:
+            changed = conn.execute("UPDATE repo_installations SET domain_id=? WHERE repo_id=?",
+                                   (domain_id, repo_id)).rowcount
+        if not changed:
+            raise ValueError(f"仓库不存在：{repo_id}")
+        return changed
+
     def clear_group(self, group_id):
         """分组删除时回收 Agent 成员引用，回落到未分组（域内默认可见）。"""
         with self.store.connection() as conn:

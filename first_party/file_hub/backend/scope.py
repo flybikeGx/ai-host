@@ -13,10 +13,10 @@ from .filehub import FileHubError
 
 PACKAGE = 'file-hub'
 TOOL_RIGHTS = {
-    'file_spaces': 'read', 'file_list': 'read', 'file_stat': 'read', 'file_get': 'read',
+    'file_domains': 'read', 'file_list': 'read', 'file_stat': 'read', 'file_get': 'read',
     'file_download_url': 'read', 'file_upload_status': 'read',
-    'file_put': 'write', 'file_move': 'write', 'file_delete': 'write',
-    'file_upload_start': 'write', 'file_upload_chunk': 'write',
+    'file_put': 'write', 'file_move': 'write', 'file_delete': 'write', 'file_mkdir': 'write',
+    'file_copy': 'write', 'file_upload_start': 'write', 'file_upload_chunk': 'write',
     'file_upload_commit': 'write', 'file_upload_abort': 'write',
 }
 # Human API permission → namespace right it needs (fine-grained permission is
@@ -26,12 +26,16 @@ PERMISSION_RIGHTS = {'file.read': 'read', 'file.write': 'write', 'file.delete': 
 
 
 def sync(config, store=None):
-    """Assign legacy spaces to the default domain and give each domain a space."""
+    """Assign legacy spaces to the default domain, give each domain one space
+    and fold any extra space of a domain into a folder of that domain's space."""
     from .filehub import FileHub
     store = store or FileHub(config)
     control = ns.control_store(config)
     store.assign_namespaces(ns.default_domain_id(control))
-    return store.ensure_namespace_spaces(ns.registry(control))
+    current = ns.registry(control)
+    created = store.ensure_namespace_spaces(current)
+    store.consolidate_spaces(current)
+    return created
 
 
 def mode(config):
@@ -42,19 +46,48 @@ def _deny(error: ns.NamespaceError) -> FileHubError:
     return FileHubError(str(error), error.status, error.code)
 
 
-def object_namespace(store, tool, args):
-    if tool in ('file_list', 'file_put', 'file_upload_start') or (tool == 'file_stat' and args.get('space')):
-        return store.namespace_of(space=args.get('space'))
-    if args.get('upload_id'):
-        return store.namespace_of(upload_id=args['upload_id'])
-    if args.get('file_id'):
-        return store.namespace_of(file_id=args['file_id'])
-    return None
+def domains(config):
+    """Domain namespaces (the platform namespace owns no files)."""
+    return ns.registry(ns.control_store(config), platform_namespace=False)['namespaces']
 
 
-def check_tool(config, store, grant, tool, args):
-    """Authorize one MCP tool call against the grant's namespace view."""
-    if tool == 'file_spaces' or grant.get('admin_session'):
+def resolve_domain(config, value):
+    """Domain id for a domain id or code; unknown domains are 404."""
+    if isinstance(value, str) and value:
+        for item in domains(config):
+            if value in (item['id'], item['code']):
+                return item['id']
+    raise FileHubError('域不存在或不可见', 404, 'namespace_not_found')
+
+
+def default_domain(config):
+    try:
+        return ns.default_domain_id(ns.control_store(config))
+    except Exception:  # noqa: BLE001 - a store without governance has no domains
+        return None
+
+
+def locate(config, grant, args, *, key='domain', write=False):
+    """Space selector for an Agent call: explicit domain, legacy space, or home.
+
+    Admin Agents have no home domain; their writes must name one so nothing
+    lands in the default domain by accident (design §3).
+    """
+    if args.get(key):
+        return resolve_domain(config, args[key])
+    if key == 'domain' and args.get('space'):
+        return args['space']
+    view = grant.get('view') or {}
+    if view.get('home'):
+        return view['home']
+    if write and view.get('namespaces'):
+        raise FileHubError('请用 domain 参数指明要写入的域', 400, 'domain_required')
+    return default_domain(config) or 'default'
+
+
+def authorize(config, store, grant, namespace, right, tool):
+    """Check one Agent call against the grant's namespace view."""
+    if grant.get('admin_session') or namespace is None:
         return
     view = grant.get('view')
     current = mode(config)
@@ -62,10 +95,6 @@ def check_tool(config, store, grant, tool, args):
         if current == 'enforce' and grant.get('actor_kind', 'agent') == 'agent':
             raise FileHubError('授权缺少命名空间视图', 403, 'namespace_forbidden')
         return
-    namespace = object_namespace(store, tool, args)
-    if namespace is None:
-        return  # unknown object: the store answers 404 itself
-    right = TOOL_RIGHTS.get(tool, 'write')
     try:
         allowed = ns.check(view, namespace, right, mode=current)
     except ns.NamespaceError as error:
@@ -73,6 +102,19 @@ def check_tool(config, store, grant, tool, args):
     if not allowed:
         store.audit_event('namespace.shadow_deny', grant.get('actor', 'agent'), grant.get('actor_kind', 'agent'),
                           None, namespace, {'tool': tool, 'right': right, 'namespace_id': namespace})
+
+
+def visible_domains(config, view):
+    """Domains an Agent may use, with its rights there (shadow mode lists all)."""
+    namespaces = (view or {}).get('namespaces', {})
+    enforce = mode(config) == 'enforce'
+    result = []
+    for item in domains(config):
+        rights = namespaces.get(item['id'])
+        if rights is None and enforce and view is not None:
+            continue
+        result.append({**item, 'rights': list(rights or []), 'home': item['id'] == (view or {}).get('home')})
+    return result
 
 
 def visible_spaces(config, view, spaces):

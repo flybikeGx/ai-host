@@ -60,7 +60,7 @@ def test_mcp_schema_base64_chunk_limits_and_response_budget(filehub):
     tools = {tool['name']: tool for tool in TOOLS}
     grant = {'actor': 'direct-test'}
 
-    assert len(tools) == 13
+    assert len(tools) == 15
     assert {'file_upload_start', 'file_download_url', 'file_upload_chunk'} <= set(tools)
     assert tools['file_put']['inputSchema']['properties']['content_base64']['maxLength'] == 1400000
     assert tools['file_upload_chunk']['inputSchema']['properties']['content_base64']['maxLength'] == 1400000

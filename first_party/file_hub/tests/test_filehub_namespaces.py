@@ -46,8 +46,8 @@ def test_enforced_agent_sees_and_writes_only_its_namespace(config, domains):
     config.namespaces = {'enforce': ['file-hub']}
     hub = domains['hub']
     grant = agent_grant(config, domains['finance'])
-    listed = call(hub, grant, 'file_spaces', {})
-    assert [row['slug'] for row in listed['spaces']] == ['finance']
+    listed = call(hub, grant, 'file_domains', {})
+    assert [row['domain'] for row in listed['domains']] == ['finance']
     written = call(hub, grant, 'file_put', {'space': 'finance', 'path': 'a.txt', 'content_base64': CONTENT})
     assert call(hub, grant, 'file_stat', {'file_id': written['id']})['path'] == 'a.txt'
     with pytest.raises(FileHubError) as hidden:
@@ -69,7 +69,7 @@ def test_enforced_agent_sees_and_writes_only_its_namespace(config, domains):
 def test_shadow_mode_allows_but_audits_the_would_be_denial(config, domains):
     hub = domains['hub']
     grant = agent_grant(config, domains['finance'])
-    assert {row['slug'] for row in call(hub, grant, 'file_spaces', {})['spaces']} == {'default', 'finance'}
+    assert {row['domain'] for row in call(hub, grant, 'file_domains', {})['domains']} == {'default', 'finance'}
     call(hub, grant, 'file_put', {'space': 'default', 'path': 'b.txt', 'content_base64': CONTENT})
     denied = [row for row in hub.audit_rows(50) if row['action'] == 'namespace.shadow_deny']
     assert denied and domains['default'] in str(denied[0])

@@ -203,8 +203,8 @@ if 'FIXTURE_FILE_HUB' in text:
                     tools = [tool.name for tool in (await session.list_tools()).tools]
                     call_id = uuid.uuid4().hex
                     print(json.dumps({'type': 'tool_call', 'callId': call_id,
-                                      'tool': 'mcp__file-hub__file_spaces', 'input': {}}), flush=True)
-                    answer = await session.call_tool('file_spaces', {})
+                                      'tool': 'mcp__file-hub__file_domains', 'input': {}}), flush=True)
+                    answer = await session.call_tool('file_domains', {})
                     print(json.dumps({'type': 'tool_result', 'callId': call_id,
                                       'status': 'failed' if answer.isError else 'completed',
                                       'result': answer.content[0].text if answer.content else ''}), flush=True)
@@ -212,7 +212,7 @@ if 'FIXTURE_FILE_HUB' in text:
                     result = json.loads(answer.content[0].text)
                     Path('artifacts').mkdir(exist_ok=True)
                     Path('artifacts/file-hub.json').write_text(json.dumps({
-                        'server': config['serverName'], 'tools': tools, 'spaces': result['spaces'],
+                        'server': config['serverName'], 'tools': tools, 'domains': result['domains'],
                     }, ensure_ascii=False, indent=2))
     asyncio.run(exercise_file_hub())
 if 'FIXTURE_GUARDIAN' in text:

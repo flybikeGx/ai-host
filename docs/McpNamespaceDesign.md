@@ -249,5 +249,6 @@ Authorization: Bearer <平台→包控制凭据>
 | 新治理权限 | `knowledge.write`、`knowledge.admin`（授予 `domain_admin` 与 `platform_admin`），对已有数据库由附加式升级补齐，不覆盖管理员对既有权限的调整。工作区管理员保留全部知识库写权限。 |
 | 信息台 | 首个使用公开 v2 授权的第一方包；存量帖子归 `platform`；enforce 下写操作实时 introspect，拒绝 v1 授权。 |
 | 第三方 | `examples/mcp-packages/echo_panel` 只用 SDK、公钥和推送即可按域隔离便签（端到端测试 `tests/test_namespaces.py`）。 |
+| 文件中转站（续，2026-12-08） | 空间概念对用户隐藏：一个域一块文件区，用文件夹组织；手动建的多余空间并入所属域的同名文件夹（`space.merge` 审计），不再允许新建。新增 `file_domains`/`file_mkdir`/`file_copy`，`file_list` 返回子文件夹；跨域复制只增元数据、共享 blob（写时分开），需来源 read + 目标 write。Agent 用 `fh` 命令行经数据面 `/data/agent/*` 流式传文件（同一 grant 与视图校验），不再经 MCP base64。仓库 Agent 可由平台管理员改域（`PUT /api/repos/{repo_id}/domain`）。 |
 | 未做 | P5 跨域共享（可选）。§7.3 的独立迁移脚本未单独提供：归属打标在各包启动 / 签发时自动执行并写审计，结果可在审计中逐条核对。 |
 

@@ -10,7 +10,7 @@ from pathlib import Path
 from contextlib import asynccontextmanager
 from typing import Literal
 
-from fastapi import Depends, FastAPI, Header, HTTPException, Query, Request
+from fastapi import Body, Depends, FastAPI, Header, HTTPException, Query, Request
 from fastapi.responses import HTMLResponse, JSONResponse, FileResponse, StreamingResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, ConfigDict, Field, StrictInt
@@ -527,6 +527,22 @@ def create_app(config, *, background=True):
                 domain = default_domain(conn)
                 domain_id = domain[0] if domain else None
         return repositories.install(body.origin, body.ref, domain_id=domain_id)
+
+    @app.put("/api/repos/{repo_id}/domain", dependencies=[Depends(page_platform_admin)])
+    def set_repo_domain(repo_id: str, body: dict = Body(...)):
+        """Move a repository Agent to another domain (platform administrators)."""
+        value = body.get("domain") if isinstance(body, dict) else None
+        if not isinstance(value, str) or not value:
+            raise HTTPException(400, "需要 domain（域 id 或 code）")
+        store = app.state.governance.store
+        domain = next((item for item in store.list_domains() if value in (item["id"], item["code"])), None)
+        if domain is None:
+            raise HTTPException(404, "域不存在")
+        try:
+            changed = repositories.set_domain(repo_id, domain["id"])
+        except ValueError as error:
+            raise HTTPException(404, str(error)) from None
+        return {"repo_id": repo_id, "domain_id": domain["id"], "domain": domain["code"], "installations": changed}
 
     @app.post("/api/repos/{installation_id}/start", dependencies=[Depends(page_platform_admin)])
     def start_repo(installation_id: str):

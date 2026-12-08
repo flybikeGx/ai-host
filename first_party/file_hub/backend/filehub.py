@@ -30,6 +30,10 @@ UPLOAD_TTL = 7 * 24 * 60 * 60
 # Human single-shot uploads must stay small; anything larger uses a session.
 INLINE_PUT_LIMIT = 32 * 1024 * 1024
 CHUNK = 1024 * 1024
+# One copy/move/delete of a folder runs in a single transaction; past this many
+# files the caller must split the request so the database is never locked long.
+BULK_LIMIT = 50000
+LIST_FOLDER_LIMIT = 2000
 FILE_SELECT = 'SELECT f.*,s.slug AS space FROM files f JOIN spaces s ON s.id=f.space_id '
 UPLOAD_SELECT = 'SELECT u.*,s.slug AS space FROM uploads u JOIN spaces s ON s.id=u.space_id '
 SCHEMA = '''
@@ -66,6 +70,9 @@ SCHEMA = '''
         id INTEGER PRIMARY KEY AUTOINCREMENT,at REAL NOT NULL,action TEXT NOT NULL,
         actor TEXT NOT NULL,actor_kind TEXT NOT NULL,space_id TEXT,
         object_id TEXT NOT NULL,data TEXT NOT NULL);
+    CREATE TABLE IF NOT EXISTS folders(
+        space_id TEXT NOT NULL REFERENCES spaces(id),path TEXT NOT NULL,
+        creator TEXT NOT NULL,created REAL NOT NULL,PRIMARY KEY(space_id,path));
     CREATE INDEX IF NOT EXISTS files_space_path ON files(space_id,path);
     CREATE INDEX IF NOT EXISTS files_blob ON files(sha256);
     CREATE INDEX IF NOT EXISTS uploads_space_state ON uploads(space_id,state);
@@ -106,8 +113,19 @@ class UploadAppend:
         self.hub, self.upload_id, self.row = hub, upload_id, row
         self.fd, self.received = fd, received
         self.finished = False
+        self.hasher = None
+
+    def track_digest(self):
+        """Hash while streaming a whole file so the commit need not re-read it."""
+        if self.received == 0:
+            self.hasher = hashlib.sha256()
+
+    def digest(self):
+        return self.hasher.hexdigest() if self.hasher is not None else None
 
     def write(self, data):
+        if self.hasher is not None:
+            self.hasher.update(data)
         view = memoryview(data)
         while view:
             written = os.write(self.fd, view)
@@ -190,6 +208,11 @@ class FileHub:
             raise FileHubError('Unable to initialize file storage', 500, 'database_error') from None
         self._chmod_db_files()
         with self.connection(True) as c:
+            columns = {row['name'] for row in c.execute('PRAGMA table_info(spaces)')}
+            if 'namespace_id' not in columns:
+                # Additive: NULL means "not yet assigned"; assign_namespaces maps
+                # it to the default domain without moving any data.
+                c.execute('ALTER TABLE spaces ADD COLUMN namespace_id TEXT')
             now = time.time()
             created = c.execute(
                 "INSERT OR IGNORE INTO spaces(id,slug,name,description,enabled,quota_bytes,created,updated) "
@@ -199,11 +222,6 @@ class FileHub:
                 space = self._space(c, 'default')
                 self._audit(c, 'space.create', 'system', 'system', space['id'], space['id'],
                             {'slug': 'default', 'quota_bytes': DEFAULT_QUOTA})
-            columns = {row['name'] for row in c.execute('PRAGMA table_info(spaces)')}
-            if 'namespace_id' not in columns:
-                # Additive: NULL means "not yet assigned"; assign_namespaces maps
-                # it to the default domain without moving any data.
-                c.execute('ALTER TABLE spaces ADD COLUMN namespace_id TEXT')
         self._cleanup_uploads()
 
     @contextmanager
@@ -394,7 +412,11 @@ class FileHub:
     def _space(self, c, value, active=False):
         if not isinstance(value, str) or not value:
             raise FileHubError('Space is required', 400, 'invalid_space')
-        row = c.execute('SELECT * FROM spaces WHERE id=? OR slug=?', (value, value)).fetchone()
+        # A space is addressed by id, slug or the domain namespace that owns it
+        # (one space per domain); an exact id/slug match wins.
+        row = c.execute('SELECT * FROM spaces WHERE id=? OR slug=? OR namespace_id=? '
+                        'ORDER BY (id=?) DESC,(slug=?) DESC,created LIMIT 1',
+                        (value, value, value, value, value)).fetchone()
         if not row or (active and not row['enabled']):
             raise FileHubError('Space does not exist or is disabled', 404, 'space_not_found')
         return row
@@ -572,7 +594,7 @@ class FileHub:
             except OSError:
                 pass
 
-    def _install_part(self, upload_id, expected_size, expected_sha=None):
+    def _install_part(self, upload_id, expected_size, expected_sha=None, streamed_sha=None):
         """Verify the staging file, then promote it into the blob store.
 
         The data plane already fsynced the staging bytes, so the commit reads
@@ -584,19 +606,23 @@ class FileHub:
         value = hashlib.sha256()
         count = 0
         try:
-            while True:
-                chunk = os.read(source_fd, CHUNK)
-                if not chunk:
-                    break
-                value.update(chunk)
-                count += len(chunk)
+            if streamed_sha is not None:
+                # This process hashed every byte as it wrote and fsynced them.
+                count = opened.st_size
+            else:
+                while True:
+                    chunk = os.read(source_fd, CHUNK)
+                    if not chunk:
+                        break
+                    value.update(chunk)
+                    count += len(chunk)
         except OSError:
             raise FileHubError('Unable to read uploaded content', 500, 'storage_error') from None
         finally:
             os.close(source_fd)
         if count != expected_size or opened.st_size != expected_size:
             raise FileHubError('Upload data size does not match its record', 409, 'upload_corrupt')
-        actual = value.hexdigest()
+        actual = streamed_sha if streamed_sha is not None else value.hexdigest()
         if expected_sha is not None and actual != expected_sha:
             raise FileHubError('Upload SHA-256 does not match', 409, 'checksum_mismatch')
         target = self._blob_path(actual)
@@ -640,24 +666,32 @@ class FileHub:
             raise
 
     def _gc(self, candidates):
-        for sha256 in {value for value in candidates if value}:
+        """Remove blobs no file references any more, in batches of one transaction."""
+        pending = sorted({value for value in candidates if value})
+        for start in range(0, len(pending), 500):
+            batch = pending[start:start + 500]
             try:
                 with self.connection(True) as c:
-                    referenced = c.execute('SELECT 1 FROM files WHERE sha256=? LIMIT 1', (sha256,)).fetchone()
-                    if referenced:
-                        continue
-                    path = self._blob_path(sha256)
+                    marks = ','.join('?' * len(batch))
+                    referenced = {row[0] for row in c.execute(
+                        f'SELECT DISTINCT sha256 FROM files WHERE sha256 IN ({marks})', batch)}
+                    orphans = [sha for sha in batch if sha not in referenced]
+                    removed = []
+                    for sha256 in orphans:
+                        try:
+                            self._blob_path(sha256).unlink()
+                        except FileNotFoundError:
+                            pass
+                        except OSError:
+                            continue
+                        removed.append(sha256)
+                    for sha256 in removed:
+                        c.execute('DELETE FROM blobs WHERE sha256=?', (sha256,))
+                for parent in {self._blob_path(sha).parent for sha in removed}:
                     try:
-                        path.unlink()
-                    except FileNotFoundError:
+                        self._fsync_directory(parent)
+                    except FileHubError:
                         pass
-                    except OSError:
-                        continue
-                    c.execute('DELETE FROM blobs WHERE sha256=?', (sha256,))
-                try:
-                    self._fsync_directory(path.parent)
-                except FileHubError:
-                    pass
             except FileHubError:
                 continue
 
@@ -722,7 +756,8 @@ class FileHub:
         """Namespace that owns a space, file or upload (None for an unknown object)."""
         with self.connection() as c:
             if space is not None:
-                row = c.execute('SELECT namespace_id FROM spaces WHERE id=? OR slug=?', (space, space)).fetchone()
+                row = c.execute('SELECT namespace_id FROM spaces WHERE id=? OR slug=? OR namespace_id=? '
+                                'ORDER BY (id=?) DESC,(slug=?) DESC LIMIT 1', (space,) * 5).fetchone()
             elif file_id is not None:
                 row = c.execute('SELECT s.namespace_id FROM files f JOIN spaces s ON s.id=f.space_id '
                                 'WHERE f.id=?', (file_id,)).fetchone()
@@ -807,6 +842,355 @@ class FileHub:
                 (*args, limit + 1, offset)).fetchall()
             return {'items': [dict(row) for row in rows[:limit]],
                     'next_offset': offset + limit if len(rows) > limit else None, 'total': total}
+
+    # -- folders ------------------------------------------------------------
+    # Folders are path prefixes. A ``folders`` row only keeps an empty folder
+    # visible; a folder that holds files exists without one. Every bulk change
+    # is one transaction over an index range, so moving or copying a folder
+    # costs metadata writes only: content is never copied (blobs are shared
+    # and immutable, so a later write to either side installs a new blob).
+    @classmethod
+    def _folder(cls, value):
+        """Normalize a folder path: '' is the root, others end with '/'."""
+        if value is None:
+            return ''
+        if not isinstance(value, str):
+            raise FileHubError('Invalid folder path', 400, 'invalid_path')
+        value = value.strip('/')
+        return cls._path(value) + '/' if value else ''
+
+    @staticmethod
+    def _bounds(prefix):
+        """Index range covering every path under ``prefix`` ('/' + 1 == '0')."""
+        return prefix, prefix[:-1] + '0'
+
+    def _under(self, column, prefix):
+        if not prefix:
+            return '1=1', []
+        low, high = self._bounds(prefix)
+        return f'{column}>=? AND {column}<?', [low, high]
+
+    def _folder_exists(self, c, space_id, prefix):
+        if not prefix:
+            return True
+        low, high = self._bounds(prefix)
+        return bool(c.execute('SELECT 1 FROM files WHERE space_id=? AND path>=? AND path<? LIMIT 1',
+                              (space_id, low, high)).fetchone()
+                    or c.execute('SELECT 1 FROM folders WHERE space_id=? AND (path=? OR (path>=? AND path<?)) LIMIT 1',
+                                 (space_id, prefix[:-1], low, high)).fetchone())
+
+    def list_folder(self, space, folder='', offset=0, limit=50, query=''):
+        """Direct child folders plus one page of the files directly in ``folder``.
+
+        With ``query`` the files are searched recursively below ``folder`` and
+        no child folders are returned.
+        """
+        self._integer(offset, 'offset', 0)
+        self._integer(limit, 'limit', 1)
+        limit = min(limit, 200)
+        prefix = self._folder(folder)
+        if not isinstance(query, str) or len(query) > 200:
+            raise FileHubError('Invalid file list filter', 400, 'invalid_filter')
+        query = query.strip()
+        size = len(prefix)
+        with self.connection() as c:
+            ns = self._space(c, space)
+            if prefix and not self._folder_exists(c, ns['id'], prefix):
+                raise FileHubError('Folder does not exist', 404, 'folder_not_found')
+            within, args = self._under('f.path', prefix)
+            where, values = [f'f.space_id=?', within], [ns['id'], *args]
+            folders = []
+            if query:
+                escaped = query.replace('\\', '\\\\').replace('%', '\\%').replace('_', '\\_')
+                where.append("(f.path LIKE ? ESCAPE '\\' OR f.name LIKE ? ESCAPE '\\')")
+                values.extend(['%' + escaped + '%'] * 2)
+            else:
+                where.append('instr(substr(f.path,?),\'/\')=0')
+                values.append(size + 1)
+                low_high = self._under('path', prefix)
+                rows = c.execute(f'''
+                    SELECT name FROM (
+                        SELECT substr(path,?,instr(substr(path,?),'/')-1) AS name FROM files
+                        WHERE space_id=? AND {low_high[0]} AND instr(substr(path,?),'/')>0
+                        UNION
+                        SELECT CASE WHEN instr(substr(path,?),'/')>0
+                                    THEN substr(path,?,instr(substr(path,?),'/')-1)
+                                    ELSE substr(path,?) END AS name FROM folders
+                        WHERE space_id=? AND {low_high[0]})
+                    ORDER BY name LIMIT ?''',
+                    (size + 1, size + 1, ns['id'], *low_high[1], size + 1,
+                     size + 1, size + 1, size + 1, size + 1, ns['id'], *low_high[1],
+                     LIST_FOLDER_LIMIT + 1)).fetchall()
+                folders = [{'name': row[0], 'path': prefix + row[0]} for row in rows[:LIST_FOLDER_LIMIT] if row[0]]
+            condition = ' AND '.join(where)
+            total = c.execute('SELECT count(*) FROM files f WHERE ' + condition, values).fetchone()[0]
+            files = c.execute(FILE_SELECT + 'WHERE ' + condition + ' ORDER BY f.path,f.id LIMIT ? OFFSET ?',
+                              (*values, limit + 1, offset)).fetchall()
+            return {'space': ns['slug'], 'space_id': ns['id'], 'namespace_id': ns['namespace_id'],
+                    'folder': prefix, 'folders': folders,
+                    'folders_truncated': not query and len(rows) > LIST_FOLDER_LIMIT,
+                    'items': [dict(row) for row in files[:limit]],
+                    'next_offset': offset + limit if len(files) > limit else None, 'total': total}
+
+    def make_folder(self, space, path, actor='local-admin', actor_kind='human'):
+        actor, actor_kind = self._identity(actor, actor_kind)
+        prefix = self._folder(path)
+        if not prefix:
+            raise FileHubError('The root folder always exists', 400, 'invalid_path')
+        with self.connection(True) as c:
+            ns = self._space(c, space, True)
+            if c.execute('SELECT 1 FROM files WHERE space_id=? AND path=?', (ns['id'], prefix[:-1])).fetchone():
+                raise FileHubError('A file already uses this path', 409, 'file_conflict')
+            created = c.execute('INSERT OR IGNORE INTO folders(space_id,path,creator,created) VALUES(?,?,?,?)',
+                                (ns['id'], prefix[:-1], actor, time.time())).rowcount
+            if created:
+                self._audit(c, 'folder.create', actor, actor_kind, ns['id'], prefix[:-1], {'path': prefix[:-1]})
+        return {'space': ns['slug'], 'namespace_id': ns['namespace_id'], 'path': prefix[:-1], 'created': bool(created)}
+
+    def _bulk_count(self, c, space_id, prefix):
+        within, args = self._under('path', prefix)
+        count = c.execute(f'SELECT count(*) FROM files WHERE space_id=? AND {within}', (space_id, *args)).fetchone()[0]
+        if count > BULK_LIMIT:
+            raise FileHubError(f'Folder holds more than {BULK_LIMIT} files; split the request', 413,
+                               'too_many_files', {'file_count': count, 'limit': BULK_LIMIT})
+        return count
+
+    def move_folder(self, space, source, target, actor='local-admin', actor_kind='human'):
+        """Rename/move a folder inside one space (metadata only)."""
+        actor, actor_kind = self._identity(actor, actor_kind)
+        src, dst = self._folder(source), self._folder(target)
+        if not src or not dst:
+            raise FileHubError('The root folder cannot be moved', 400, 'invalid_path')
+        if dst.startswith(src):
+            raise FileHubError('A folder cannot move into itself', 400, 'invalid_path')
+        with self.connection(True) as c:
+            ns = self._space(c, space, True)
+            if not self._folder_exists(c, ns['id'], src):
+                raise FileHubError('Folder does not exist', 404, 'folder_not_found')
+            count = self._bulk_count(c, ns['id'], src)
+            low, high = self._bounds(src)
+            longest = c.execute('SELECT COALESCE(max(length(path)),0) FROM files WHERE space_id=? AND path>=? AND path<?',
+                                (ns['id'], low, high)).fetchone()[0]
+            if longest - len(src) + len(dst) > 512:
+                raise FileHubError('A moved path would exceed 512 characters', 400, 'invalid_path')
+            if c.execute('SELECT 1 FROM files WHERE space_id=? AND path=?', (ns['id'], dst[:-1])).fetchone():
+                raise FileHubError('A file already uses the target path', 409, 'file_conflict')
+            # A target row that is itself moving (moving a folder up into its
+            # parent) is not a conflict.
+            clash = c.execute('''SELECT count(*) FROM files a JOIN files b ON b.space_id=a.space_id
+                                 AND b.path=?||substr(a.path,?) WHERE a.space_id=? AND a.path>=? AND a.path<?
+                                 AND NOT (b.path>=? AND b.path<?)''',
+                              (dst, len(src) + 1, ns['id'], low, high, low, high)).fetchone()[0]
+            if clash:
+                raise FileHubError('Target folder already holds files with the same paths', 409, 'file_conflict',
+                                   {'conflicts': clash})
+            # Two phases so a row never collides with a sibling that has not moved yet.
+            stage = '\x01' + uuid.uuid4().hex + '/'
+            now = time.time()
+            for table, extra in (('files', ',updated=?'), ('uploads', ',updated=?')):
+                c.execute(f"UPDATE {table} SET path=?||substr(path,?){extra} WHERE space_id=? AND path>=? AND path<?"
+                          + (" AND state='active'" if table == 'uploads' else ''),
+                          (stage, len(src) + 1, now, ns['id'], low, high))
+                c.execute(f"UPDATE {table} SET path=?||substr(path,?) WHERE space_id=? AND substr(path,1,?)=?",
+                          (dst, len(stage) + 1, ns['id'], len(stage), stage))
+            kept = c.execute('SELECT path,creator,created FROM folders WHERE space_id=? AND (path=? OR (path>=? AND path<?))',
+                             (ns['id'], src[:-1], low, high)).fetchall()
+            c.execute('DELETE FROM folders WHERE space_id=? AND (path=? OR (path>=? AND path<?))',
+                      (ns['id'], src[:-1], low, high))
+            for row in kept:
+                c.execute('INSERT OR IGNORE INTO folders(space_id,path,creator,created) VALUES(?,?,?,?)',
+                          (ns['id'], dst[:-1] + row['path'][len(src) - 1:], row['creator'], row['created']))
+            c.execute('INSERT OR IGNORE INTO folders(space_id,path,creator,created) VALUES(?,?,?,?)',
+                      (ns['id'], dst[:-1], actor, now))
+            self._audit(c, 'folder.move', actor, actor_kind, ns['id'], dst[:-1],
+                        {'from': src[:-1], 'to': dst[:-1], 'files': count})
+        return {'space': ns['slug'], 'namespace_id': ns['namespace_id'], 'from': src[:-1], 'to': dst[:-1],
+                'files': count}
+
+    def delete_folder(self, space, path, actor='local-admin', actor_kind='human'):
+        """Delete a folder and everything below it."""
+        actor, actor_kind = self._identity(actor, actor_kind)
+        prefix = self._folder(path)
+        if not prefix:
+            raise FileHubError('The root folder cannot be deleted', 400, 'invalid_path')
+        low, high = self._bounds(prefix)
+        with self.connection(True) as c:
+            ns = self._space(c, space, True)
+            if not self._folder_exists(c, ns['id'], prefix):
+                raise FileHubError('Folder does not exist', 404, 'folder_not_found')
+            count = self._bulk_count(c, ns['id'], prefix)
+            shas = [row[0] for row in c.execute(
+                'SELECT DISTINCT sha256 FROM files WHERE space_id=? AND path>=? AND path<?', (ns['id'], low, high))]
+            size = c.execute('SELECT COALESCE(sum(size),0) FROM files WHERE space_id=? AND path>=? AND path<?',
+                             (ns['id'], low, high)).fetchone()[0]
+            uploads = [row[0] for row in c.execute(
+                "SELECT id FROM uploads WHERE space_id=? AND state='active' AND path>=? AND path<?",
+                (ns['id'], low, high))]
+            now = time.time()
+            c.execute('DELETE FROM files WHERE space_id=? AND path>=? AND path<?', (ns['id'], low, high))
+            c.execute('DELETE FROM folders WHERE space_id=? AND (path=? OR (path>=? AND path<?))',
+                      (ns['id'], prefix[:-1], low, high))
+            for upload_id in uploads:
+                c.execute("UPDATE uploads SET state='aborted',updated=? WHERE id=?", (now, upload_id))
+            self._audit(c, 'folder.delete', actor, actor_kind, ns['id'], prefix[:-1],
+                        {'path': prefix[:-1], 'files': count, 'bytes': size, 'aborted_uploads': len(uploads)})
+        for upload_id in uploads:
+            self._remove_file(self.uploads / (upload_id + '.part'))
+        self._gc(shas)
+        return {'space': ns['slug'], 'namespace_id': ns['namespace_id'], 'path': prefix[:-1],
+                'files': count, 'bytes': size}
+
+    def copy(self, target_space, target_path, *, file_id=None, source_space=None, source_folder=None,
+             overwrite=False, actor='local-admin', actor_kind='human'):
+        """Copy a file or a folder, possibly into another space (domain).
+
+        Copies share the stored blob, so no bytes move: the copy is a new file
+        record with its own path and revision history. A later write to either
+        side installs a new blob and leaves the other untouched (copy on
+        write). The copy counts against the target space's quota.
+        """
+        actor, actor_kind = self._identity(actor, actor_kind)
+        old_shas = []
+        with self.connection(True) as c:
+            target = self._space(c, target_space, True)
+            if file_id is not None:
+                if source_folder is not None:
+                    raise FileHubError('Copy either a file or a folder', 400, 'invalid_file_selector')
+                source = dict(self._file(c, file_id))
+                source_ns = self._space(c, source['space_id'])
+                destination = target_path if isinstance(target_path, str) else ''
+                if not destination or destination.endswith('/'):
+                    destination = self._folder(destination) + source['name']
+                destination = self._path(destination)
+                plan = [(source, destination)]
+                folder_rows = []
+                label = {'file_id': file_id, 'from': source['path'], 'to': destination}
+            else:
+                src = self._folder(source_folder)
+                dst = self._folder(target_path)
+                source_ns = self._space(c, source_space if source_space is not None else target_space)
+                if source_ns['id'] == target['id'] and src and dst.startswith(src):
+                    raise FileHubError('A folder cannot be copied into itself', 400, 'invalid_path')
+                if src and not self._folder_exists(c, source_ns['id'], src):
+                    raise FileHubError('Folder does not exist', 404, 'folder_not_found')
+                self._bulk_count(c, source_ns['id'], src)
+                within, args = self._under('path', src)
+                rows = [dict(row) for row in c.execute(
+                    f'SELECT * FROM files WHERE space_id=? AND {within} ORDER BY path', (source_ns['id'], *args))]
+                plan = [(row, dst + row['path'][len(src):]) for row in rows]
+                if any(len(path) > 512 for _, path in plan):
+                    raise FileHubError('A copied path would exceed 512 characters', 400, 'invalid_path')
+                folder_rows = [dst + row[0][len(src):] for row in c.execute(
+                    f'SELECT path || \'/\' FROM folders WHERE space_id=? AND {within}', (source_ns['id'], *args))]
+                if dst:
+                    folder_rows.append(dst)
+                label = {'from': src[:-1], 'to': dst[:-1]}
+            existing = {}
+            paths = [path for _, path in plan]
+            for start in range(0, len(paths), 500):
+                batch = paths[start:start + 500]
+                marks = ','.join('?' * len(batch))
+                for row in c.execute(f'SELECT * FROM files WHERE space_id=? AND path IN ({marks})',
+                                     (target['id'], *batch)):
+                    existing[row['path']] = dict(row)
+            if existing and not overwrite:
+                raise FileHubError('Target already holds files with the same paths', 409, 'file_conflict',
+                                   {'conflicts': len(existing), 'sample': sorted(existing)[:5]})
+            incoming = sum(row['size'] for row, _ in plan)
+            replaced = sum(item['size'] for item in existing.values())
+            if target['quota_bytes']:
+                used, reserved = self._usage(c, target['id'])
+                if used + reserved + incoming - replaced > target['quota_bytes']:
+                    raise FileHubError('Space quota would be exceeded', 413, 'quota_exceeded', {
+                        'quota_bytes': target['quota_bytes'], 'used_bytes': used,
+                        'reserved_bytes': reserved, 'requested_bytes': incoming - replaced})
+            now = time.time()
+            results = []
+            for row, path in plan:
+                current = existing.get(path)
+                if current:
+                    if current['id'] == row['id']:
+                        continue
+                    if current['sha256'] != row['sha256']:
+                        old_shas.append(current['sha256'])
+                    c.execute('''UPDATE files SET mime=?,size=?,sha256=?,revision=revision+1,uploader=?,
+                                 uploader_kind=?,updated=? WHERE id=?''',
+                              (row['mime'], row['size'], row['sha256'], actor, actor_kind, now, current['id']))
+                    results.append(current['id'])
+                else:
+                    new_id = uuid.uuid4().hex
+                    c.execute('''INSERT INTO files(id,space_id,path,name,mime,size,sha256,revision,
+                                 uploader,uploader_kind,created,updated) VALUES(?,?,?,?,?,?,?,1,?,?,?,?)''',
+                              (new_id, target['id'], path, path.rsplit('/', 1)[-1], row['mime'], row['size'],
+                               row['sha256'], actor, actor_kind, now, now))
+                    results.append(new_id)
+            for folder in folder_rows:
+                c.execute('INSERT OR IGNORE INTO folders(space_id,path,creator,created) VALUES(?,?,?,?)',
+                          (target['id'], folder[:-1], actor, now))
+            self._audit(c, 'file.copy', actor, actor_kind, target['id'], results[0] if len(results) == 1 else
+                        (label.get('to') or target['id']), {
+                            **label, 'source_space_id': source_ns['id'],
+                            'source_namespace_id': source_ns['namespace_id'],
+                            'target_namespace_id': target['namespace_id'], 'files': len(results),
+                            'bytes': incoming, 'overwritten': len(existing)})
+            single = dict(self._file(c, results[0])) if file_id is not None and results else None
+        if old_shas:
+            self._gc(old_shas)
+        result = {'space': target['slug'], 'namespace_id': target['namespace_id'], 'files': len(results),
+                  'bytes': incoming, 'overwritten': len(existing)}
+        if single is not None:
+            result['file'] = single
+        return result
+
+    def consolidate_spaces(self, registry):
+        """Fold extra spaces of one domain into folders of its canonical space.
+
+        Each domain owns exactly one space. A space created by hand before that
+        rule becomes the folder ``<slug>/`` of its domain's space; file ids,
+        revisions and blobs are kept, and the merge is audited.
+        """
+        codes = {item['id']: item.get('code') for item in registry.get('namespaces', [])}
+        merged = []
+        with self.connection(True) as c:
+            groups = {}
+            for row in c.execute('SELECT * FROM spaces WHERE namespace_id IS NOT NULL ORDER BY created,id'):
+                groups.setdefault(row['namespace_id'], []).append(dict(row))
+            for namespace, spaces in groups.items():
+                if len(spaces) < 2:
+                    continue
+                canonical = next((row for row in spaces if row['slug'] == codes.get(namespace)), None) \
+                    or next((row for row in spaces if row['slug'] == 'default'), None) or spaces[0]
+                for space in spaces:
+                    if space['id'] == canonical['id']:
+                        continue
+                    base, folder, index = space['slug'], space['slug'] + '/', 1
+                    while self._folder_exists(c, canonical['id'], folder) or c.execute(
+                            'SELECT 1 FROM files WHERE space_id=? AND path=?', (canonical['id'], folder[:-1])).fetchone():
+                        index += 1
+                        folder = f'{base}-{index}/'
+                    longest = c.execute('SELECT COALESCE(max(length(path)),0) FROM files WHERE space_id=?',
+                                        (space['id'],)).fetchone()[0]
+                    if longest + len(folder) > 512:
+                        self._audit(c, 'space.merge_skipped', 'system', 'system', space['id'], space['id'],
+                                    {'reason': 'path_too_long', 'into': canonical['id']})
+                        continue
+                    count = c.execute('SELECT count(*) FROM files WHERE space_id=?', (space['id'],)).fetchone()[0]
+                    c.execute('UPDATE files SET space_id=?,path=?||path WHERE space_id=?',
+                              (canonical['id'], folder, space['id']))
+                    c.execute('UPDATE uploads SET space_id=?,path=?||path WHERE space_id=?',
+                              (canonical['id'], folder, space['id']))
+                    c.execute('UPDATE folders SET space_id=?,path=?||path WHERE space_id=?',
+                              (canonical['id'], folder, space['id']))
+                    c.execute('INSERT OR IGNORE INTO folders(space_id,path,creator,created) VALUES(?,?,?,?)',
+                              (canonical['id'], folder[:-1], 'system', time.time()))
+                    c.execute('DELETE FROM idempotency WHERE space_id=?', (space['id'],))
+                    c.execute('DELETE FROM spaces WHERE id=?', (space['id'],))
+                    self._audit(c, 'space.merge', 'system', 'system', canonical['id'], space['id'], {
+                        'slug': space['slug'], 'name': space['name'], 'into': canonical['slug'],
+                        'folder': folder[:-1], 'files': count, 'namespace_id': namespace})
+                    merged.append({'slug': space['slug'], 'into': canonical['slug'], 'folder': folder[:-1],
+                                   'files': count})
+        return merged
 
     def stat(self, file_id=None, space=None, path=None):
         if file_id is not None:
@@ -949,11 +1333,19 @@ class FileHub:
                               (path, path.rsplit('/', 1)[-1], uploader, uploader_kind, time.time(), file_id))
                 except sqlite3.IntegrityError:
                     raise FileHubError('Destination file path already exists', 409, 'file_conflict') from None
+                self._keep_parent(c, current['space_id'], current['path'], uploader)
             result = dict(self._file(c, file_id))
             self._audit(c, 'file.move', uploader, uploader_kind, current['space_id'], file_id, {
                 'from': current['path'], 'to': path, 'revision': result['revision'],
             })
             return result
+
+    @staticmethod
+    def _keep_parent(c, space_id, path, actor):
+        """A folder emptied by a move or delete stays visible until removed."""
+        if '/' in path:
+            c.execute('INSERT OR IGNORE INTO folders(space_id,path,creator,created) VALUES(?,?,?,?)',
+                      (space_id, path.rsplit('/', 1)[0], actor, time.time()))
 
     def delete(self, file_id, uploader='local-admin', uploader_kind='human'):
         uploader, uploader_kind = self._identity(uploader, uploader_kind)
@@ -961,6 +1353,7 @@ class FileHub:
             current = self._file(c, file_id)
             result = dict(current)
             c.execute('DELETE FROM files WHERE id=?', (file_id,))
+            self._keep_parent(c, current['space_id'], current['path'], uploader)
             self._audit(c, 'file.delete', uploader, uploader_kind, current['space_id'], file_id, {
                 'path': current['path'], 'size': current['size'], 'sha256': current['sha256'],
                 'revision': current['revision'],
@@ -1082,7 +1475,7 @@ class FileHub:
         with self.connection() as c:
             return self._public_upload(self._upload(c, upload_id, uploader))
 
-    def upload_commit(self, upload_id, uploader=None):
+    def upload_commit(self, upload_id, uploader=None, streamed_sha256=None):
         old_sha = None
         with self.connection(True) as c:
             row = self._upload(c, upload_id, uploader)
@@ -1096,7 +1489,7 @@ class FileHub:
             if row['received'] > MAX_FILE_SIZE:
                 raise FileHubError('File exceeds the 10 GiB limit', 413, 'file_too_large')
             self._check_quota(c, row['space_id'], row['path'], row['received'], upload_id)
-            actual_sha, _ = self._install_part(upload_id, row['received'], row['sha256'])
+            actual_sha, _ = self._install_part(upload_id, row['received'], row['sha256'], streamed_sha256)
             now = time.time()
             c.execute('INSERT OR IGNORE INTO blobs(sha256,size,created) VALUES(?,?,?)',
                       (actual_sha, row['received'], now))

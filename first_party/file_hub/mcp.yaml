@@ -5,7 +5,7 @@ id: file-hub
 title: 文件中转站
 version: 1.0.0
 contract: file-hub/v1
-description: 所有执行入口共享的持久文件空间：MCP 控制面 + HTTP 大文件数据面 + 人类管理页
+description: 按域划分、用文件夹组织的共享文件区：MCP 控制面 + HTTP 流式数据面（fh 命令行）+ 人类管理页
 
 service:
   transport: streamable_http
@@ -23,13 +23,15 @@ service:
   health:
     path: /health
     expected_tools:
-      - file_spaces
+      - file_domains
       - file_list
       - file_stat
       - file_put
       - file_get
+      - file_mkdir
       - file_move
       - file_delete
+      - file_copy
       - file_upload_start
       - file_upload_chunk
       - file_upload_status
@@ -37,7 +39,7 @@ service:
       - file_upload_abort
       - file_download_url
     probe_tool:
-      tool: file_spaces
+      tool: file_domains
       arguments: {}
     startup_timeout_seconds: 60
     interval_seconds: 30
@@ -70,13 +72,15 @@ permissions:
   session: same-origin-cookie
   api: [file.read, file.write, file.delete, quota.manage]
   service_tools:
-    - file_spaces
+    - file_domains
     - file_list
     - file_stat
     - file_put
     - file_get
+    - file_mkdir
     - file_move
     - file_delete
+    - file_copy
     - file_upload_start
     - file_upload_chunk
     - file_upload_status

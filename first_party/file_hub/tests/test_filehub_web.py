@@ -302,7 +302,11 @@ def test_governance_role_matrix_and_legacy_token_cannot_bypass(account_app):
     assert put_raw(client, 'accounts/viewer.bin').status_code == 403
     assert client.patch(f"/api/files/{protected['id']}", json={'path': 'accounts/no'}).status_code == 403
     assert client.delete(f"/api/files/{protected['id']}").status_code == 403
-    assert client.post('/api/files/spaces', json={'slug': 'viewer-space', 'name': 'Viewer'}).status_code == 403
+    default_space = next(row for row in client.get('/api/files/spaces').json() if row['slug'] == 'default')
+    quota = lambda value: client.put(f"/api/files/spaces/{default_space['id']}", json={'quota_bytes': value})
+    assert quota(100 * 1024 ** 3).status_code == 403
+    # Spaces follow domains; people no longer create them by hand.
+    assert client.post('/api/files/spaces', json={'slug': 'viewer-space', 'name': 'Viewer'}).status_code == 405
 
     login(client, 'developer', 'developer-password')
     created = put_raw(client, 'accounts/developer.bin', b'developer')
@@ -310,15 +314,11 @@ def test_governance_role_matrix_and_legacy_token_cannot_bypass(account_app):
     file_id = created.json()['id']
     assert client.patch(f'/api/files/{file_id}', json={'path': 'accounts/moved.bin'}).status_code == 200
     assert client.delete(f'/api/files/{file_id}').status_code == 200
-    assert client.post('/api/files/spaces', json={'slug': 'developer-space', 'name': 'Developer'}).status_code == 403
+    assert quota(100 * 1024 ** 3).status_code == 403
 
     login(client, 'domain-admin', 'domain-password')
-    space = client.post('/api/files/spaces', json={
-        'slug': 'domain-space', 'name': 'Domain', 'quota_bytes': 100,
-    })
-    assert space.status_code == 200
-    updated = client.put(f"/api/files/spaces/{space.json()['id']}", json={'quota_bytes': 200})
-    assert updated.status_code == 200 and updated.json()['quota_bytes'] == 200
+    updated = quota(200 * 1024 ** 3)
+    assert updated.status_code == 200 and updated.json()['quota_bytes'] == 200 * 1024 ** 3
     assert put_raw(client, 'accounts/domain-admin.bin', b'domain').status_code == 200
 
     service = gov.create_user('service-bot', user_type='service')

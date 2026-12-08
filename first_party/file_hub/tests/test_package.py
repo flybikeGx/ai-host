@@ -83,17 +83,16 @@ def test_disabled_package_does_not_start_or_mount_the_service(config):
 
 def test_disable_keeps_data_and_restart_restores_service(config):
     store = FileHub(config)
-    space = store.save_space({"slug": "package-a", "name": "包迁移", "description": "D3 数据保留"})
-    stored = store.put(space["id"], "keep.txt", b"file hub keeps bytes")
+    stored = store.put("default", "package-a/keep.txt", b"file hub keeps bytes")
     service = FileHubService(config)
     try:
         assert service.disable()["state"] == "disabled"
         assert (service.data_root / "file-hub.sqlite").is_file()
-        assert [item["slug"] for item in FileHub(config).spaces()] == ["default", "package-a"]
-        assert [item["path"] for item in FileHub(config).list_files(space["id"])["items"]] == ["keep.txt"]
+        assert [item["slug"] for item in FileHub(config).spaces()] == ["default"]
+        assert [item["path"] for item in FileHub(config).list_files("default")["items"]] == ["package-a/keep.txt"]
 
         assert service.enable()["state"] == "healthy"
-        assert [item["path"] for item in FileHub(config).list_files(space["id"])["items"]] == ["keep.txt"]
+        assert [item["path"] for item in FileHub(config).list_files("default")["items"]] == ["package-a/keep.txt"]
         assert FileHub(config).stat(file_id=stored["id"])["size"] == len(b"file hub keeps bytes")
         installation = default_registry(config.data).installation(
             default_registry(config.data).packages["file-hub"])
@@ -118,8 +117,7 @@ def test_legacy_disabled_marker_is_honoured_before_a_state_record(config):
 
 def test_uninstall_keeps_data_and_reinstall_restores_the_page(config):
     store = FileHub(config)
-    space = store.save_space({"slug": "reinstall", "name": "卸载重装"})
-    store.put(space["id"], "keep.txt", b"uninstall must not delete data")
+    store.put("default", "reinstall/keep.txt", b"uninstall must not delete data")
     registry = default_registry(config.data)
     package = registry.packages["file-hub"]
     service = FileHubService(config)
@@ -130,10 +128,10 @@ def test_uninstall_keeps_data_and_reinstall_restores_the_page(config):
         record = registry.installation(package)
         assert record.installed is False and record.enabled is False
         assert "file-hub" not in [item["id"] for item in registry.navigation()]
-        assert [item["path"] for item in FileHub(config).list_files(space["id"])["items"]] == ["keep.txt"]
+        assert [item["path"] for item in FileHub(config).list_files("default")["items"]] == ["reinstall/keep.txt"]
 
         assert activate(config, package, enabled=True)["state"] == "healthy"
         assert "file-hub" in [item["id"] for item in default_registry(config.data).navigation()]
-        assert [item["path"] for item in FileHub(config).list_files(space["id"])["items"]] == ["keep.txt"]
+        assert [item["path"] for item in FileHub(config).list_files("default")["items"]] == ["reinstall/keep.txt"]
     finally:
         service.disable()

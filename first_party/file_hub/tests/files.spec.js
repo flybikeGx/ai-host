@@ -20,13 +20,22 @@ async function upload(page,input,{name,mimeType='text/plain',buffer}){
   await input.setInputFiles({name,mimeType,buffer});
   await expect(page.locator('.fh-task').filter({hasText:name})).toBeVisible();
 }
-const statusPayload=overrides=>({
-  service:{state:'healthy'},permissions:['file.read'],can_read:true,can_write:false,can_delete:false,can_manage_quota:false,
-  spaces:[{id:'s1',slug:'default',name:'Default',description:'',enabled:1,quota_bytes:107374182400,used_bytes:2048,reserved_bytes:0,file_count:1,created:0,updated:0}],
-  usage:{file_count:1,used_bytes:2048,reserved_bytes:0,active_uploads:0},
-  limits:{max_file_bytes:BIG_TOTAL,inline_put_bytes:32*1024**2},
-  ...overrides,
-});
+const statusPayload=overrides=>{
+  const value={
+    service:{state:'healthy'},permissions:['file.read'],can_read:true,can_write:false,can_delete:false,can_manage_quota:false,
+    spaces:[{id:'s1',slug:'default',name:'Default',description:'',enabled:1,quota_bytes:107374182400,used_bytes:2048,reserved_bytes:0,file_count:1,created:0,updated:0}],
+    usage:{file_count:1,used_bytes:2048,reserved_bytes:0,active_uploads:0},
+    limits:{max_file_bytes:BIG_TOTAL,inline_put_bytes:32*1024**2},
+    namespace_mode:'shadow',can_assign_agents:false,
+    ...overrides,
+  };
+  // Rights are per domain; the stubbed domain mirrors the top-level flags.
+  value.domains=value.domains||[{id:'d1',code:'default',name:'默认域',state:'active',space_id:'s1',slug:'default',enabled:true,
+    quota_bytes:107374182400,used_bytes:2048,reserved_bytes:0,file_count:1,default:true,
+    can_read:value.can_read,can_write:value.can_write,can_delete:value.can_delete,can_manage_quota:value.can_manage_quota,
+    agents:[{kind:'repo',id:'r1',name:'报表 Agent',rights:['read','write'],enabled:true},{kind:'default',id:'default',name:'Default Agent',rights:['read','write']},{kind:'admin',id:'admin',name:'Admin Agent',rights:['manage']}]}];
+  return value;
+};
 const filePayload={id:'f1',space_id:'s1',space:'default',path:'报告.txt',name:'报告.txt',mime:'text/plain',size:12,sha256:'a'.repeat(64),revision:1,uploader:'local-admin',uploader_kind:'human',created:1700000000,updated:1700000000};
 
 test.beforeEach(async ({page})=>{
@@ -49,7 +58,7 @@ test('files page uploads, previews, downloads, moves and deletes',async({page})=
   });
   await page.goto('/chat');
   await page.getByRole('button',{name:'文件',exact:true}).click();
-  await expect(page).toHaveURL(/\/files\?space=default$/);
+  await expect(page).toHaveURL(/\/files\?domain=default$/);
   await expect(page.getByRole('heading',{name:'文件中转站',exact:true})).toBeVisible();
   await expect(page.getByRole('button',{name:'文件',exact:true})).toHaveClass(/active/);
   await expect(page.locator('.fh-quota')).toBeVisible();
@@ -68,9 +77,12 @@ test('files page uploads, previews, downloads, moves and deletes',async({page})=
   await expect.poll(()=>page.evaluate(()=>window.__closed)).toBe(true);
   expect(await page.evaluate(async()=>new TextDecoder().decode(await new Blob(window.__written).arrayBuffer()))).toBe(content);
   await page.getByRole('button',{name:'移动 '+name,exact:true}).click();
-  await page.getByLabel('文件新路径',{exact:true}).fill('归档/'+name);
+  await page.getByLabel('新路径',{exact:true}).fill('归档/'+name);
   await page.getByRole('button',{name:'保存',exact:true}).click();
-  await expect(page.locator('.fh-file').filter({hasText:'归档/'+name})).toBeVisible();
+  // The file now lives in a folder: open it from the listing.
+  await page.getByRole('button',{name:'打开文件夹 归档',exact:true}).click();
+  await expect(page).toHaveURL(/folder=/);
+  await expect(page.locator('.fh-file').filter({hasText:name})).toBeVisible();
   // Delete needs a second confirmation and Escape cancels it.
   await page.getByRole('button',{name:'删除 归档/'+name,exact:true}).click();
   await expect(page.getByRole('dialog',{name:'删除文件',exact:true})).toContainText('不可撤销');
@@ -78,7 +90,10 @@ test('files page uploads, previews, downloads, moves and deletes',async({page})=
   await expect(page.getByRole('dialog',{name:'删除文件',exact:true})).toHaveCount(0);
   await page.getByRole('button',{name:'删除 归档/'+name,exact:true}).click();
   await page.getByRole('dialog',{name:'删除文件',exact:true}).getByRole('button',{name:'删除',exact:true}).click();
-  await expect(page.locator('.fh-file').filter({hasText:'归档/'+name})).toHaveCount(0);
+  await expect(page.locator('.fh-file').filter({hasText:name})).toHaveCount(0);
+  // The emptied folder stays until it is removed; the root crumb goes back.
+  await expect(page.getByText('这个文件夹是空的')).toBeVisible();
+  await page.locator('.fh-crumbs button').first().click();
   // The upload control stays keyboard reachable.
   const chooser=page.waitForEvent('filechooser');
   await page.getByRole('button',{name:'选择文件',exact:true}).focus();
@@ -228,7 +243,9 @@ test('permission flags from the status API hide every mutating control',async({p
   await openFiles(page);
   await expect(page.locator('.fh-connect')).toContainText('只读浏览');
   await expect(page.getByRole('button',{name:'选择文件',exact:true})).toBeDisabled();
-  await expect(page.getByRole('button',{name:'新建空间',exact:true})).toHaveCount(0);
+  await expect(page.getByRole('button',{name:'新建文件夹',exact:true})).toHaveCount(0);
+  await expect(page.locator('.fh-agents')).toContainText('报表 Agent');
+  await expect(page.locator('.fh-shadow')).toContainText('影子模式');
   await expect(page.getByRole('button',{name:'移动 报告.txt',exact:true})).toHaveCount(0);
   await expect(page.getByRole('button',{name:'删除 报告.txt',exact:true})).toHaveCount(0);
   await expect(page.getByRole('button',{name:'下载 报告.txt',exact:true})).toBeVisible();
@@ -268,47 +285,89 @@ test('read failures and quota rejections surface the documented 401/403/413 erro
   await expect(page.getByRole('alert')).toContainText('无权限');
   await expect(page.getByRole('alert')).toContainText('file.read');
   await page.unroute('**/api/files/status');
-  // A real quota rejection: a 1 MiB space cannot take a 2 MiB upload.
-  const slug='quota-'+Date.now();
-  const created=await(await page.request.post('/api/files/spaces',{data:{slug,name:'配额测试',description:'',enabled:true,quota_bytes:1024*1024}})).json();
-  expect(created.slug).toBe(slug);
-  await page.reload();
-  await expect(page.getByRole('heading',{name:'文件中转站',exact:true})).toBeVisible();
-  await expect(page.locator('.fh-quota')).toBeVisible();
-  await page.getByLabel('切换空间',{exact:true}).selectOption({label:'配额测试'});
-  await upload(page,page.locator('input[aria-label="选择要上传的文件"]'),{name:'too-big.bin',mimeType:'application/octet-stream',buffer:Buffer.alloc(2*1024*1024)});
-  await expect(page.locator('.fh-task')).toContainText('空间配额不足',{timeout:30000});
-  await expect(page.locator('.fh-task')).toContainText('配额 1.0 MiB');
-  await expect(page.locator('.fh-task')).toContainText('本次需要 2.0 MiB');
+  // A real quota rejection: a 1 MiB domain cannot take a 2 MiB upload.
+  const space=(await(await page.request.get('/api/files/spaces')).json()).find(row=>row.slug==='default');
+  const setQuota=quota=>page.request.put('/api/files/spaces/'+space.id,{data:{quota_bytes:quota}});
+  const used=space.used_bytes+space.reserved_bytes;
+  expect((await setQuota(used+1024*1024)).ok()).toBeTruthy();
+  try{
+    await page.reload();
+    await expect(page.getByRole('heading',{name:'文件中转站',exact:true})).toBeVisible();
+    await expect(page.locator('.fh-quota')).toBeVisible();
+    await upload(page,page.locator('input[aria-label="选择要上传的文件"]'),{name:'too-big.bin',mimeType:'application/octet-stream',buffer:Buffer.alloc(2*1024*1024)});
+    await expect(page.locator('.fh-task')).toContainText('域配额不足',{timeout:30000});
+    await expect(page.locator('.fh-task')).toContainText('本次需要 2.0 MiB');
+  }finally{await setQuota(107374182400);}
 });
 
-test('space management creates quotas and the quota bar follows them',async({page})=>{
+test('domain quota edits drive the quota bar',async({page})=>{
   await openFiles(page);
   await expect(page.locator('.fh-quota')).toContainText('/ 100.0 GiB');
-  await page.getByRole('button',{name:'新建空间',exact:true}).click();
-  await page.getByLabel('空间标识',{exact:true}).fill('team-'+Date.now());
-  await page.getByLabel('空间名称',{exact:true}).fill('浏览器空间');
-  await page.getByLabel('空间说明',{exact:true}).fill('Playwright 配额场景');
-  await page.getByLabel('空间配额',{exact:true}).fill('0.5');
-  await page.getByRole('button',{name:'保存空间',exact:true}).click();
-  await expect(page.getByLabel('切换空间',{exact:true})).toContainText('浏览器空间');
-  await expect(page.locator('.fh-quota')).toContainText('512.0 MiB');
-  await page.getByRole('button',{name:'编辑当前空间',exact:true}).click();
-  await page.getByLabel('空间配额',{exact:true}).fill('');
-  await page.getByLabel('启用空间',{exact:true}).check();
-  await page.getByRole('button',{name:'保存空间',exact:true}).click();
-  await expect(page.locator('.fh-quota')).toContainText('不限配额');
-  // Invalid quotas are caught before the request leaves the page.
-  await page.getByRole('button',{name:'编辑当前空间',exact:true}).click();
-  await page.getByLabel('空间配额',{exact:true}).fill('-1');
-  await page.getByRole('button',{name:'保存空间',exact:true}).click();
-  await expect(page.getByRole('alert')).toContainText('配额必须是非负数字');
-  await page.getByRole('button',{name:'关闭空间表单',exact:true}).click();
+  await expect(page.getByRole('button',{name:'新建空间',exact:true})).toHaveCount(0);
+  try{
+    await page.getByRole('button',{name:'编辑域配额',exact:true}).click();
+    await page.getByLabel('域配额',{exact:true}).fill('5000');
+    await page.getByRole('button',{name:'保存配额',exact:true}).click();
+    await expect(page.locator('.fh-quota')).toContainText('4.9 TiB');
+    await page.getByRole('button',{name:'编辑域配额',exact:true}).click();
+    await page.getByLabel('域配额',{exact:true}).fill('');
+    await page.getByRole('button',{name:'保存配额',exact:true}).click();
+    await expect(page.locator('.fh-quota')).toContainText('不限配额');
+    // Invalid quotas are caught before the request leaves the page.
+    await page.getByRole('button',{name:'编辑域配额',exact:true}).click();
+    await page.getByLabel('域配额',{exact:true}).fill('-1');
+    await page.getByRole('button',{name:'保存配额',exact:true}).click();
+    await expect(page.getByRole('alert')).toContainText('配额必须是非负数字');
+    await page.getByRole('button',{name:'关闭配额表单',exact:true}).click();
+  }finally{
+    const space=(await(await page.request.get('/api/files/spaces')).json()).find(row=>row.slug==='default');
+    await page.request.put('/api/files/spaces/'+space.id,{data:{quota_bytes:107374182400}});
+  }
+});
+
+test('folders organize files: create, copy, move and delete recursively',async({page})=>{
+  const errors=[];page.on('pageerror',error=>errors.push(error.message));
+  const stamp=Date.now(),base='项目-'+stamp;
+  await openFiles(page);
+  await expect(page.locator('.fh-quota')).toBeVisible();
+  await page.getByRole('button',{name:'新建文件夹',exact:true}).click();
+  await page.getByLabel('文件夹路径',{exact:true}).fill(base+'/资料');
+  await page.getByRole('button',{name:'新建',exact:true}).click();
+  await page.getByRole('button',{name:'打开文件夹 '+base,exact:true}).click();
+  await page.getByRole('button',{name:'打开文件夹 '+base+'/资料',exact:true}).click();
+  await expect(page.getByText('这个文件夹是空的')).toBeVisible();
+  const name='笔记.txt';
+  await upload(page,page.locator('input[aria-label="选择要上传的文件"]'),{name,buffer:Buffer.from('folder body')});
+  await expect(page.locator('.fh-notice').filter({hasText:base+'/资料/'+name})).toBeVisible({timeout:30000});
+  // Copy the folder next to itself (same domain here; across domains uses the same dialog).
+  await page.locator('.fh-crumbs button').nth(1).click();
+  await page.getByRole('button',{name:'复制文件夹 '+base+'/资料',exact:true}).click();
+  await page.getByLabel('目标路径',{exact:true}).fill(base+'/副本');
+  await page.getByRole('dialog',{name:'复制到',exact:true}).getByRole('button',{name:'复制',exact:true}).click();
+  await expect(page.locator('.fh-notice')).toContainText('已复制 1 个文件');
+  await expect(page.getByRole('button',{name:'打开文件夹 '+base+'/副本',exact:true})).toBeVisible();
+  // A second copy without overwrite is refused as a whole.
+  await page.getByRole('button',{name:'复制文件夹 '+base+'/资料',exact:true}).click();
+  await page.getByLabel('目标路径',{exact:true}).fill(base+'/副本');
+  await page.getByRole('dialog',{name:'复制到',exact:true}).getByRole('button',{name:'复制',exact:true}).click();
+  await expect(page.getByRole('dialog',{name:'复制到',exact:true}).getByRole('alert')).toContainText('同名文件');
+  await page.getByRole('button',{name:'关闭复制表单',exact:true}).click();
+  await page.getByRole('button',{name:'移动文件夹 '+base+'/副本',exact:true}).click();
+  await page.getByLabel('新路径',{exact:true}).fill(base+'/归档/副本');
+  await page.getByRole('button',{name:'保存',exact:true}).click();
+  await expect(page.locator('.fh-notice')).toContainText('文件夹已移动');
+  await page.locator('.fh-crumbs button').first().click();
+  await page.getByRole('button',{name:'删除文件夹 '+base,exact:true}).click();
+  await expect(page.getByRole('dialog',{name:'删除文件夹',exact:true})).toContainText('全部文件和子文件夹');
+  await page.getByRole('dialog',{name:'删除文件夹',exact:true}).getByRole('button',{name:'删除',exact:true}).click();
+  await expect(page.locator('.fh-notice')).toContainText('2 个文件');
+  await expect(page.getByRole('button',{name:'打开文件夹 '+base,exact:true})).toHaveCount(0);
+  expect(errors).toEqual([]);
 });
 
 test('a resumable download pauses and continues with a Range request',async({page})=>{
   const name='range-'+Date.now()+'.bin',body=Buffer.alloc(2*1024*1024,5);
-  const response=await page.request.put('/api/files/content?space=default&path='+encodeURIComponent(name)+'&mime=application/octet-stream',{headers:{'Content-Type':'application/octet-stream'},data:body});
+  const response=await page.request.put('/api/files/content?domain=default&path='+encodeURIComponent(name)+'&mime=application/octet-stream',{headers:{'Content-Type':'application/octet-stream'},data:body});
   expect(response.ok()).toBeTruthy();
   const created=await response.json();
   await page.addInitScript(()=>{

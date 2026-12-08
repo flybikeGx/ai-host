@@ -1,5 +1,5 @@
 import React,{useCallback,useEffect,useMemo,useRef,useState} from 'react';
-import {AlertTriangle,Check,ChevronRight,Download,FileText,FileUp,FolderOpen,FolderPlus,HardDrive,LoaderCircle,Menu,Pause,Pencil,Play,RefreshCw,Search,Settings2,Trash2,Upload,X} from 'lucide-react';
+import {AlertTriangle,Bot,Check,ChevronRight,Copy,Download,FileText,FileUp,Folder,FolderOpen,FolderPlus,FolderUp,HardDrive,LoaderCircle,Menu,Pause,Pencil,Play,RefreshCw,Search,Settings2,Trash2,Upload,X} from 'lucide-react';
 import {domainHeaders} from '../../../_shared/frontend/api.js';
 import './files.css';
 
@@ -27,6 +27,7 @@ const speedText=value=>value>0?bytes(value)+'/s':'—';
 const etaText=value=>value===null||value===undefined?'—':value>=60?`${Math.floor(value/60)} 分 ${Math.round(value%60)} 秒`:`${Math.max(1,Math.round(value))} 秒`;
 const previewable=mime=>PREVIEW_IMAGES.includes(mime)||mime==='application/pdf'||(mime.startsWith('text/')&&!mime.startsWith('text/html'));
 const kindOf=mime=>PREVIEW_IMAGES.includes(mime)?'image':mime==='application/pdf'?'pdf':mime.startsWith('text/')?'text':'file';
+const parentOf=path=>path.includes('/')?path.slice(0,path.lastIndexOf('/')):'';
 const iconFor=mime=>kindOf(mime)==='text'?<FileText size={17}/>:kindOf(mime)==='image'?<FileText size={17}/>:<FolderOpen size={17}/>;
 
 // Client-side path validation mirrors the documented rules so obvious mistakes
@@ -139,12 +140,13 @@ function describe(error){
   if(error.status===403)return '无权限：'+(error.message||'当前账号不能执行该操作。');
   if(error.status===413){
     const data=error.data||{};
-    if(data.quota_bytes!==undefined)return `空间配额不足：已用 ${bytes(data.used_bytes)} / 配额 ${bytes(data.quota_bytes)}${data.requested_bytes!==undefined?`，本次需要 ${bytes(data.requested_bytes)}`:''}。`;
+    if(data.quota_bytes!==undefined)return `域配额不足：已用 ${bytes(data.used_bytes)} / 配额 ${bytes(data.quota_bytes)}${data.requested_bytes!==undefined?`，本次需要 ${bytes(data.requested_bytes)}`:''}。`;
     if(data.max_file_bytes!==undefined)return `文件超过单文件上限 ${bytes(data.max_file_bytes)}。`;
     return error.message||'文件超过服务端限制。';
   }
   if(error.status===416)return '请求的字节范围不可用，请重新下载。';
-  if(error.status===404)return '文件或上传会话不存在，可能已被删除或过期。';
+  if(error.status===404)return error.code==='namespace_not_found'?'该域不存在或你不可见。':error.code==='folder_not_found'?'文件夹不存在，可能已被移动或删除。':'文件或上传会话不存在，可能已被删除或过期。';
+  if(error.status===409&&error.data?.conflicts)return `目标位置已有 ${error.data.conflicts} 个同名文件${error.data.sample?`（如 ${error.data.sample.slice(0,3).join('、')}）`:''}；勾选覆盖后重试，或换一个目标路径。`;
   if(error.status===507)return '服务器磁盘剩余空间不足，请清理后重试。';
   return error.message||'操作失败，请重试。';
 }
@@ -153,9 +155,9 @@ function QuotaBar({space}){
   if(!space)return null;
   const used=space.used_bytes||0,reserved=space.reserved_bytes||0,quota=space.quota_bytes||0;
   const percent=quota?Math.min(100,Math.round(((used+reserved)/quota)*1000)/10):0;
-  return <div className="fh-quota" role="status" aria-label="空间用量">
+  return <div className="fh-quota" role="status" aria-label="域用量">
     <div className="fh-quota-head"><span><HardDrive size={13}/>{space.name} · 已用 <strong>{bytes(used)}</strong>{quota?` / ${bytes(quota)}`:' · 不限配额'}{reserved>0?` · 预订 ${bytes(reserved)}`:''}</span><span className="fh-quota-files">{space.file_count||0} 个文件</span></div>
-    <div className={'fh-bar'+(quota&&percent>=90?' hot':'')} role="progressbar" aria-valuemin={0} aria-valuemax={100} aria-valuenow={quota?percent:0} aria-label="空间配额使用比例"><i style={{width:(quota?percent:0)+'%'}}/></div>
+    <div className={'fh-bar'+(quota&&percent>=90?' hot':'')} role="progressbar" aria-valuemin={0} aria-valuemax={100} aria-valuenow={quota?percent:0} aria-label="域配额使用比例"><i style={{width:(quota?percent:0)+'%'}}/></div>
     <small>{quota?`剩余 ${bytes(Math.max(0,quota-used-reserved))}（${percent}%）`:'配额不限；单文件上限见右侧限制'}</small>
   </div>;
 }
@@ -212,38 +214,48 @@ function Dialog({label,children,onClose}){
   return <div className="modal-overlay"><section className="fh-dialog" role="dialog" aria-modal="true" aria-label={label}>{children}</section></div>;
 }
 
-function SpaceDialog({value,onClose,onSubmit,busy,error}){
-  const [name,setName]=useState(value.name||''),[slug,setSlug]=useState(value.slug||''),[description,setDescription]=useState(value.description||''),[quota,setQuota]=useState(value.quota_bytes?String(Math.round(value.quota_bytes/GIB*100)/100):''),[enabled,setEnabled]=useState(value.enabled!==false);
+function QuotaDialog({value,onClose,onSubmit,busy,error}){
+  const [quota,setQuota]=useState(value.quota_bytes?String(Math.round(value.quota_bytes/GIB*100)/100):'');
   const [localError,setLocalError]=useState('');
   const submit=event=>{
     event.preventDefault();
-    const value=quota.trim();
-    if(value===''){setLocalError('');onSubmit({slug:slug.trim(),name:name.trim(),description:description.trim(),enabled,quota_bytes:0});return;}
-    const gib=Number(value);
+    const text=quota.trim();
+    if(text===''){setLocalError('');onSubmit({quota_bytes:0});return;}
+    const gib=Number(text);
     if(!Number.isFinite(gib)||gib<0){setLocalError('配额必须是非负数字（GiB）');return;}
-    setLocalError('');
-    onSubmit({slug:slug.trim(),name:name.trim(),description:description.trim(),enabled,quota_bytes:Math.round(gib*GIB)});
+    setLocalError('');onSubmit({quota_bytes:Math.round(gib*GIB)});
   };
-  return <Dialog label={value.id?'编辑空间':'新建空间'} onClose={onClose}><form onSubmit={submit} className="fh-form">
-    <div className="fh-dialog-head"><h2>{value.id?'编辑空间':'新建空间'}</h2><button type="button" className="icon-button" aria-label="关闭空间表单" onClick={onClose}><X size={17}/></button></div>
-    <label>空间标识<input aria-label="空间标识" required pattern="[a-z0-9][a-z0-9_-]*" maxLength={64} disabled={!!value.id} value={slug} onChange={e=>setSlug(e.target.value)} placeholder="如 team-files"/></label>
-    <label>显示名称<input aria-label="空间名称" required maxLength={100} value={name} onChange={e=>setName(e.target.value)}/></label>
-    <label>说明<textarea aria-label="空间说明" rows={2} maxLength={1000} value={description} onChange={e=>setDescription(e.target.value)}/></label>
-    <label>配额（GiB，留空表示不限）<input aria-label="空间配额" inputMode="decimal" value={quota} onChange={e=>setQuota(e.target.value)} placeholder="100"/></label>
-    <label className="fh-check"><input type="checkbox" aria-label="启用空间" checked={enabled} onChange={e=>setEnabled(e.target.checked)}/>启用该空间（停用后不能新上传）</label>
+  return <Dialog label="编辑域配额" onClose={onClose}><form onSubmit={submit} className="fh-form">
+    <div className="fh-dialog-head"><h2>「{value.name}」的文件配额</h2><button type="button" className="icon-button" aria-label="关闭配额表单" onClick={onClose}><X size={17}/></button></div>
+    <label>配额（GiB，留空表示不限）<input aria-label="域配额" inputMode="decimal" value={quota} onChange={e=>setQuota(e.target.value)} placeholder="100" autoFocus/></label>
     {(localError||error)&&<div className="error-banner" role="alert">{localError||error}</div>}
-    <button className="fh-primary" type="submit" disabled={busy}>{busy?<LoaderCircle size={14} className="spin"/>:'保存空间'}</button>
+    <button className="fh-primary" type="submit" disabled={busy}>{busy?<LoaderCircle size={14} className="spin"/>:'保存配额'}</button>
   </form></Dialog>;
 }
 
-function MoveDialog({file,onClose,onSubmit,busy,error}){
-  const [path,setPath]=useState(file.path);
-  return <Dialog label="移动或重命名文件" onClose={onClose}><form className="fh-form" onSubmit={e=>{e.preventDefault();onSubmit(path.trim());}}>
-    <div className="fh-dialog-head"><h2>移动 / 重命名</h2><button type="button" className="icon-button" aria-label="关闭移动表单" onClick={onClose}><X size={17}/></button></div>
-    <p>当前：<code>{file.path}</code>（{bytes(file.size)}）</p>
-    <label>新路径<input aria-label="文件新路径" required maxLength={512} value={path} onChange={e=>setPath(e.target.value)} autoFocus/><small>相对路径，使用 / 分隔；同目录修改最后一段即为重命名。</small></label>
+function PathDialog({title,label,hint,initial,submitText,onClose,onSubmit,busy,error}){
+  const [path,setPath]=useState(initial||'');
+  return <Dialog label={title} onClose={onClose}><form className="fh-form" onSubmit={e=>{e.preventDefault();onSubmit(path.trim().replace(/^\/+|\/+$/g,''));}}>
+    <div className="fh-dialog-head"><h2>{title}</h2><button type="button" className="icon-button" aria-label={'关闭'+title} onClick={onClose}><X size={17}/></button></div>
+    <label>{label}<input aria-label={label} required maxLength={512} value={path} onChange={e=>setPath(e.target.value)} autoFocus/>{hint&&<small>{hint}</small>}</label>
     {error&&<div className="error-banner" role="alert">{error}</div>}
-    <button className="fh-primary" type="submit" disabled={busy||!path.trim()}>{busy?<LoaderCircle size={14} className="spin"/>:'保存'}</button>
+    <button className="fh-primary" type="submit" disabled={busy||!path.trim()}>{busy?<LoaderCircle size={14} className="spin"/>:submitText}</button>
+  </form></Dialog>;
+}
+
+function CopyDialog({item,domains,current,folder,onClose,onSubmit,busy,error}){
+  const targets=domains.filter(row=>row.can_write);
+  const [target,setTarget]=useState(targets.some(row=>row.code!==current)?targets.find(row=>row.code!==current).code:(targets[0]?.code||''));
+  const [path,setPath]=useState(item.kind==='folder'?item.path:(folder||''));
+  const [overwrite,setOverwrite]=useState(false);
+  return <Dialog label="复制到" onClose={onClose}><form className="fh-form" onSubmit={e=>{e.preventDefault();onSubmit({target,path:path.trim().replace(/^\/+|\/+$/g,''),overwrite});}}>
+    <div className="fh-dialog-head"><h2>复制{item.kind==='folder'?'文件夹':'文件'}</h2><button type="button" className="icon-button" aria-label="关闭复制表单" onClick={onClose}><X size={17}/></button></div>
+    <p>来源：<code>{item.path}{item.kind==='folder'?'/':''}</code>。复制不传输字节：两边共享同一份内容，任一方修改时才各自分开；复制的大小计入目标域配额。</p>
+    <label>目标域<select aria-label="目标域" value={target} onChange={e=>setTarget(e.target.value)}>{targets.map(row=><option key={row.code} value={row.code}>{row.name}（{row.code}）</option>)}</select>{!targets.length&&<small>你没有任何域的写权限。</small>}</label>
+    <label>{item.kind==='folder'?'目标文件夹':'目标文件夹（文件名保持不变）'}<input aria-label="目标路径" maxLength={512} value={path} onChange={e=>setPath(e.target.value)} placeholder="留空为根目录"/></label>
+    <label className="fh-check"><input type="checkbox" aria-label="覆盖同名文件" checked={overwrite} onChange={e=>setOverwrite(e.target.checked)}/>目标已有同名文件时覆盖（否则整个复制失败，不做部分复制）</label>
+    {error&&<div className="error-banner" role="alert">{error}</div>}
+    <button className="fh-primary" type="submit" disabled={busy||!target}>{busy?<LoaderCircle size={14} className="spin"/>:'复制'}</button>
   </form></Dialog>;
 }
 
@@ -255,22 +267,40 @@ function ConfirmDialog({title,body,confirm,onClose,onConfirm,busy}){
   </div></Dialog>;
 }
 
+const AGENT_KIND={repo:'仓库 Agent',default:'Default Agent',admin:'Admin Agent'};
+function AgentPanel({domain,domains,mode,canAssign,onAssign,busy}){
+  if(!domain)return null;
+  const agents=domain.agents||[];
+  return <section className="fh-card fh-agents" aria-label="可访问此域的 Agent">
+    <div className="fh-card-head"><h3><Bot size={16}/>可访问「{domain.name}」的 Agent</h3><span>Agent 只能访问自己所在域的文件；把仓库 Agent 移到其他域，下一次运行起生效（同时影响知识库与信息台）。</span></div>
+    {mode!=='enforce'&&<div className="fh-shadow" role="note"><AlertTriangle size={14}/><span>当前为影子模式：越域访问只记入审计、不拦截，所有 Agent 实际上仍能访问所有域。在 <code>agent-base.toml</code> 加入 <code>[namespaces] enforce = ["file-hub"]</code> 并重启后才真正隔离。</span></div>}
+    <div className="fh-agent-list" role="list">{agents.map(agent=><div className="fh-agent" role="listitem" key={agent.kind+agent.id}>
+      <span className="fh-agent-kind">{AGENT_KIND[agent.kind]||agent.kind}</span>
+      <div className="fh-agent-main"><strong title={agent.origin||agent.name}>{agent.name}</strong><small>{agent.note||(agent.origin?agent.origin:'')}{agent.kind==='repo'&&!agent.enabled?' · 已停用':''}</small></div>
+      <span className="fh-agent-rights">{(agent.rights||[]).includes('manage')?'所有域 · 管理':(agent.rights||[]).includes('write')?'读写':'只读'}</span>
+      {agent.kind==='repo'&&canAssign&&domains.length>1&&<label className="fh-agent-move">移到<select aria-label={'把 '+agent.name+' 移到其他域'} value={domain.code} disabled={busy} onChange={e=>onAssign(agent,e.target.value)}>{domains.map(row=><option key={row.code} value={row.code}>{row.name}</option>)}</select></label>}
+    </div>)}{!agents.some(agent=>agent.kind==='repo')&&<p className="fh-hint">还没有仓库 Agent 属于这个域。</p>}</div>
+  </section>;
+}
+
 export default function FilesPage({token,onOpenNav}){
+  const params=new URLSearchParams(location.search);
   const [status,setStatus]=useState(null),[fatal,setFatal]=useState('');
-  const [space,setSpace]=useState(()=>new URLSearchParams(location.search).get('space')||'');
-  const [items,setItems]=useState([]),[total,setTotal]=useState(0),[nextOffset,setNextOffset]=useState(null),[offset,setOffset]=useState(0);
+  const [domain,setDomain]=useState(()=>params.get('domain')||params.get('space')||'');
+  const [folder,setFolder]=useState(()=>(params.get('folder')||'').replace(/^\/+|\/+$/g,''));
+  const [items,setItems]=useState([]),[folders,setFolders]=useState([]),[total,setTotal]=useState(0),[nextOffset,setNextOffset]=useState(null),[offset,setOffset]=useState(0);
   const [search,setSearch]=useState(''),[query,setQuery]=useState(''),[sort,setSort]=useState('name'),[order,setOrder]=useState('asc');
   const [loading,setLoading]=useState(true),[error,setError]=useState(''),[notice,setNotice]=useState('');
   const [tasks,setTasks]=useState([]),[downloads,setDownloads]=useState([]),[pending,setPending]=useState([]);
   const [drag,setDrag]=useState(false);
-  const [spaceForm,setSpaceForm]=useState(null),[moveForm,setMoveForm]=useState(null),[confirm,setConfirm]=useState(null);
+  const [quotaForm,setQuotaForm]=useState(null),[pathForm,setPathForm]=useState(null),[copyForm,setCopyForm]=useState(null),[confirm,setConfirm]=useState(null);
   const [preview,setPreview]=useState(null);
   const [dialogError,setDialogError]=useState(''),[busy,setBusy]=useState(false);
   const [canResume,setCanResume]=useState(false);
 
   const tasksRef=useRef(new Map()),downloadsRef=useRef(new Map());
   const pumping=useRef(false),runTaskRef=useRef(null),abortRef=useRef(null);
-  const fileInput=useRef(null),resumeInput=useRef(null),resumeKey=useRef(null),downloadAbort=useRef(new Map()),tokenRef=useRef(token);
+  const fileInput=useRef(null),folderInput=useRef(null),resumeInput=useRef(null),resumeKey=useRef(null),downloadAbort=useRef(new Map()),tokenRef=useRef(token);
   tokenRef.current=token;
 
   const auth=useCallback(extra=>domainHeaders({...(tokenRef.current?{Authorization:'Bearer '+tokenRef.current}:{}),...extra}),[]);
@@ -278,8 +308,8 @@ export default function FilesPage({token,onOpenNav}){
   // only reads FastAPI's `detail`, so this page keeps the full body so 413
   // quota details and 403 reasons can be shown verbatim.
   const request=useCallback(async(path,options={})=>{
-    const {method='GET',body,signal,headers={}}=options;
-    const response=await fetch('/api/files'+(path.startsWith('?')?'':'/')+path,{method,signal,credentials:'same-origin',cache:'no-store',
+    const {method='GET',body,signal,headers={},root='/api/files'}=options;
+    const response=await fetch(root+(path.startsWith('?')||!path?'':'/')+path,{method,signal,credentials:'same-origin',cache:'no-store',
       headers:{...(body!==undefined?{'Content-Type':'application/json'}:{}),...auth(),...headers},
       body:body===undefined?undefined:JSON.stringify(body)});
     if(!response.ok)throw failure(response,await payloadOf(response));
@@ -297,20 +327,24 @@ export default function FilesPage({token,onOpenNav}){
   const loadStatus=useCallback(async()=>{
     const value=await request('status');
     setStatus(value);
-    const spaces=value.spaces||[];
-    setSpace(current=>spaces.some(item=>item.slug===current)?current:spaces[0]?.slug||'');
+    const list=value.domains||[];
+    setDomain(current=>list.some(item=>item.code===current)?current:(list.find(item=>item.default)||list[0])?.code||'');
     return value;
   },[request]);
 
   const loadFiles=useCallback(async()=>{
-    if(!space)return;
+    if(!domain)return;
     setLoading(true);setError('');
     try{
-      const value=await request('?space='+encodeURIComponent(space)+'&query='+encodeURIComponent(query)+'&offset='+offset+'&limit='+PAGE_SIZE);
-      setItems(value.items||[]);setTotal(value.total||0);setNextOffset(value.next_offset===undefined?null:value.next_offset);
-    }catch(failure){setItems([]);setTotal(0);setNextOffset(null);setError(describe(failure));}
+      const value=await request('?domain='+encodeURIComponent(domain)+'&folder='+encodeURIComponent(folder)+'&query='+encodeURIComponent(query)+'&offset='+offset+'&limit='+PAGE_SIZE);
+      setItems(value.items||[]);setFolders(value.folders||[]);setTotal(value.total||0);setNextOffset(value.next_offset===undefined?null:value.next_offset);
+    }catch(failure){
+      setItems([]);setFolders([]);setTotal(0);setNextOffset(null);
+      if(failure?.code==='folder_not_found'&&folder){setFolder(parentOf(folder));return;}
+      setError(describe(failure));
+    }
     finally{setLoading(false);}
-  },[space,query,offset,request]);
+  },[domain,folder,query,offset,request]);
 
   useEffect(()=>{
     // A transient status failure (busy server, restart) is retried before the
@@ -326,22 +360,25 @@ export default function FilesPage({token,onOpenNav}){
     return ()=>{alive=false;};
   },[loadStatus]);
   useEffect(()=>{loadFiles();},[loadFiles]);
-  useEffect(()=>{if(space)history.replaceState(null,'','/files?space='+encodeURIComponent(space));},[space]);
+  useEffect(()=>{if(domain)history.replaceState(null,'','/files?domain='+encodeURIComponent(domain)+(folder?'&folder='+encodeURIComponent(folder):''));},[domain,folder]);
   useEffect(()=>{const timer=setTimeout(()=>{setQuery(search.trim());setOffset(0);},320);return()=>clearTimeout(timer);},[search]);
   useEffect(()=>{const before=e=>{const active=[...tasksRef.current.values()].some(task=>['uploading','hashing','queued'].includes(task.status));if(!active)return;e.preventDefault();e.returnValue='';};addEventListener('beforeunload',before);return()=>removeEventListener('beforeunload',before);},[]);
   useEffect(()=>()=>{for(const controller of downloadAbort.current.values())controller.abort();},[]);
 
-  const currentSpace=(status?.spaces||[]).find(item=>item.slug===space)||null;
-  // Rights are per domain: a space reports its own can_* flags when the account is domain-scoped.
-  const spaceRight=key=>currentSpace&&key in currentSpace?!!currentSpace[key]:!!status?.[key];
-  const canWrite=spaceRight('can_write'),canDelete=spaceRight('can_delete'),canManage=spaceRight('can_manage_quota');
+  const domains=status?.domains||[];
+  const currentDomain=domains.find(item=>item.code===domain)||null;
+  const canWrite=!!currentDomain?.can_write,canDelete=!!currentDomain?.can_delete,canManage=!!currentDomain?.can_manage_quota;
   const maxFile=status?.limits?.max_file_bytes||10*GIB;
+  const openFolder=path=>{setFolder(path);setOffset(0);setSearch('');setQuery('');};
+  const switchDomain=code=>{setDomain(code);setFolder('');setOffset(0);};
+  const crumbs=folder?folder.split('/').map((name,index,list)=>({name,path:list.slice(0,index+1).join('/')})):[];
 
   const visible=useMemo(()=>{
     const list=[...items],direction=order==='asc'?1:-1;
     const value=sort==='size'?file=>file.size:sort==='updated'?file=>file.updated:file=>file.path.toLowerCase();
     return list.sort((a,b)=>{const x=value(a),y=value(b);return x<y?-direction:x>y?direction:0;});
   },[items,sort,order]);
+  const refresh=()=>Promise.all([loadFiles(),loadStatus().catch(()=>{})]);
 
   // ---- upload engine -------------------------------------------------------
   const headOffset=async uploadId=>{
@@ -365,9 +402,9 @@ export default function FilesPage({token,onOpenNav}){
         updateTask(key,{sha256:checksum});
       }
       if(!task.uploadId){
-        const created=await request('uploads',{method:'POST',body:{space:task.space,path:task.path,size:task.total,mime:task.file.type||'application/octet-stream',...(checksum?{sha256:checksum}:{}),idempotency_key:task.key}});
+        const created=await request('uploads',{method:'POST',body:{domain:task.domain,path:task.path,size:task.total,mime:task.file.type||'application/octet-stream',...(checksum?{sha256:checksum}:{}),idempotency_key:task.key}});
         task.uploadId=created.upload_id||created.id;
-        rememberUpload({uploadId:task.uploadId,space:task.space,path:task.path,name:task.name,size:task.total,lastModified:task.file.lastModified||0,sha256:checksum});
+        rememberUpload({uploadId:task.uploadId,space:task.domain,path:task.path,name:task.name,size:task.total,lastModified:task.file.lastModified||0,sha256:checksum});
         syncPending();
         updateTask(key,{uploadId:task.uploadId});
       }
@@ -409,7 +446,7 @@ export default function FilesPage({token,onOpenNav}){
       updateTask(key,{status:'done',received:task.total,speed:0,eta:0,sha256:file.sha256||checksum});
       forgetUpload(task.uploadId);syncPending();
       setNotice(`「${task.path}」已上传${file.revision>1?`（覆盖为 v${file.revision}）`:''}`);
-      await Promise.all([loadFiles(),loadStatus().catch(()=>{})]);
+      await refresh();
       setTimeout(()=>{tasksRef.current.delete(key);setTasks([...tasksRef.current.values()]);},5000);
     }catch(failure){
       if(failure?.name==='AbortError'){
@@ -440,14 +477,15 @@ export default function FilesPage({token,onOpenNav}){
   },[]);
 
   const addFiles=files=>{
-    if(!canWrite||!space)return;
+    if(!canWrite||!domain)return;
     const existing=new Set(items.map(item=>item.path));
     let rejected='';
     for(const file of files||[]){
       if(file.size>maxFile){rejected=`「${file.name}」超过单文件上限 ${bytes(maxFile)}，已跳过。`;continue;}
       const key=(globalThis.crypto?.randomUUID?.()||('u-'+Date.now()+'-'+Math.random().toString(36).slice(2)));
-      const path=(file.webkitRelativePath||file.name).replace(/^\/+/,'');
-      tasksRef.current.set(key,{key,file,name:file.name,path,space,total:file.size,received:0,status:'queued',sha256:'',hashProgress:0,error:'',overwrite:existing.has(path),speed:0,eta:null});
+      const relative=(file.webkitRelativePath||file.name).replace(/^\/+/,'');
+      const path=folder?folder+'/'+relative:relative;
+      tasksRef.current.set(key,{key,file,name:file.name,path,domain,total:file.size,received:0,status:'queued',sha256:'',hashProgress:0,error:'',overwrite:existing.has(path),speed:0,eta:null});
     }
     setTasks([...tasksRef.current.values()]);
     setError(rejected);
@@ -483,9 +521,9 @@ export default function FilesPage({token,onOpenNav}){
       setError(`选择的文件与待恢复记录不一致：需要「${record.name}」（${bytes(record.size)}）。`);
       return;
     }
-    loadStatus().then(()=>setSpace(record.space)).catch(()=>{});
+    loadStatus().then(()=>setDomain(record.space)).catch(()=>{});
     const key=(globalThis.crypto?.randomUUID?.()||('r-'+Date.now()));
-    tasksRef.current.set(key,{key,file,name:record.name,path:record.path,space:record.space,total:record.size,received:0,status:'queued',sha256:record.sha256||'',hashProgress:0,error:'',overwrite:false,speed:0,eta:null,uploadId:record.uploadId});
+    tasksRef.current.set(key,{key,file,name:record.name,path:record.path,domain:record.space,total:record.size,received:0,status:'queued',sha256:record.sha256||'',hashProgress:0,error:'',overwrite:false,speed:0,eta:null,uploadId:record.uploadId});
     setTasks([...tasksRef.current.values()]);setNotice(`继续上次未完成的上传：${record.path}`);pump();
   };
 
@@ -547,7 +585,7 @@ export default function FilesPage({token,onOpenNav}){
   };
   const cancelDownload=id=>{downloadAbort.current.get(id)?.abort();downloadAbort.current.delete(id);const task=downloadsRef.current.get(id);if(task?.writable){task.writable.abort().catch(()=>{});}downloadsRef.current.delete(id);syncDownloads();};
 
-  // ---- file actions --------------------------------------------------------
+  // ---- file and folder actions ---------------------------------------------
   const openPreview=async file=>{
     if(!previewable(file.mime))return;
     const kind=kindOf(file.mime);
@@ -561,32 +599,43 @@ export default function FilesPage({token,onOpenNav}){
     }catch(failure){setPreview({file,kind,loading:false,text:'',error:describe(failure),truncated:false});}
   };
 
-  const submitMove=async path=>{
-    const problem=pathProblem(path);
-    if(problem){setDialogError(problem);return;}
+  const act=async(work,done)=>{
     setBusy(true);setDialogError('');
-    try{await request(moveForm.id,{method:'PATCH',body:{path}});setMoveForm(null);setNotice('文件已移动');await Promise.all([loadFiles(),loadStatus().catch(()=>{})]);}
+    try{const value=await work();setPathForm(null);setCopyForm(null);setConfirm(null);setQuotaForm(null);if(done)setNotice(done(value));await refresh();}
     catch(failure){setDialogError(describe(failure));}
     finally{setBusy(false);}
   };
-  const removeFile=async file=>{
-    setBusy(true);setDialogError('');
-    try{await request(file.id,{method:'DELETE'});setConfirm(null);setNotice(`已删除「${file.path}」`);setItems(list=>list.filter(item=>item.id!==file.id));await Promise.all([loadFiles(),loadStatus().catch(()=>{})]);}
-    catch(failure){setDialogError(describe(failure));if(failure.status===404){setConfirm(null);setError(describe(failure));loadFiles();}}
-    finally{setBusy(false);}
+  const submitPath=path=>{
+    const problem=pathProblem(path);
+    if(problem){setDialogError(problem);return;}
+    const form=pathForm;
+    if(form.mode==='mkdir')return act(()=>request('folders',{method:'POST',body:{domain,path}}),()=>`已新建文件夹「${path}」`);
+    if(form.mode==='move-file')return act(()=>request(form.item.id,{method:'PATCH',body:{path}}),()=>'文件已移动');
+    return act(()=>request('folders/move',{method:'POST',body:{domain,from:form.item.path,to:path}}),value=>`文件夹已移动到「${path}」（${value.files} 个文件）`);
   };
-  const submitSpace=async value=>{
-    setBusy(true);setDialogError('');
+  const submitCopy=({target,path,overwrite})=>{
+    const item=copyForm;
+    if(path){const problem=pathProblem(path);if(problem){setDialogError(problem);return;}}
+    const body=item.kind==='folder'?{from_domain:domain,folder:item.path,to_domain:target,to_path:path,overwrite}:{file_id:item.id,to_domain:target,to_path:path?path+'/':'',overwrite};
+    return act(()=>request('copy',{method:'POST',body}),value=>`已复制 ${value.files} 个文件到「${target}」${path?'/'+path:''}（共享内容，未传输字节）`);
+  };
+  const removeItem=item=>item.kind==='folder'
+    ?act(()=>request('folders?domain='+encodeURIComponent(domain)+'&path='+encodeURIComponent(item.path),{method:'DELETE'}),value=>`已删除文件夹「${item.path}」（${value.files} 个文件）`)
+    :act(()=>request(item.id,{method:'DELETE'}),()=>`已删除「${item.path}」`);
+  const submitQuota=value=>act(()=>request('spaces/'+quotaForm.space_id,{method:'PUT',body:value}),()=>'配额已保存');
+  const assignAgent=async(agent,code)=>{
+    if(code===domain)return;
+    setBusy(true);setError('');
     try{
-      const saved=spaceForm.id?await request('spaces/'+spaceForm.id,{method:'PUT',body:value}):await request('spaces',{method:'POST',body:value});
-      setSpaceForm(null);setSpace(saved.slug||space);setNotice('空间已保存');
-      await loadStatus();await loadFiles();
-    }catch(failure){setDialogError(describe(failure));}
+      await request('repos/'+encodeURIComponent(agent.id)+'/domain',{root:'/api',method:'PUT',body:{domain:code}});
+      setNotice(`「${agent.name}」已移到域「${code}」，下一次运行起生效`);await loadStatus();
+    }catch(failure){setError(describe(failure));}
     finally{setBusy(false);}
   };
 
   const limits=`单文件上限 ${bytes(maxFile)}${status?.limits?.inline_put_bytes?` · 单次直传 ${bytes(status.limits.inline_put_bytes)}`:''}`;
   const hasActive=[...tasksRef.current.values()].some(task=>['uploading','hashing','queued','committing'].includes(task.status));
+  const quotaSource=currentDomain?{...currentDomain,name:currentDomain.name}:null;
 
   if(fatal)return <main className="main-panel fh-panel">
     <header className="topbar"><button className="icon-button mobile-only" aria-label="打开侧栏" onClick={onOpenNav}><Menu size={20}/></button><div className="conversation-heading"><div className="breadcrumb">项目空间<ChevronRight size={12}/><span>文件</span></div><div className="title-row"><h1>文件中转站</h1></div></div></header>
@@ -601,33 +650,35 @@ export default function FilesPage({token,onOpenNav}){
     <header className="topbar">
       <button className="icon-button mobile-only" aria-label="打开侧栏" onClick={onOpenNav}><Menu size={20}/></button>
       <div className="conversation-heading"><div className="breadcrumb">项目空间<ChevronRight size={12}/><span>文件</span></div><div className="title-row"><h1>文件中转站</h1></div></div>
-      <div className="topbar-actions"><span className="fh-limits">{limits}</span><button className="icon-button" aria-label="刷新文件列表" disabled={loading} onClick={()=>{loadFiles();loadStatus().catch(()=>{});}}><RefreshCw size={16}/></button></div>
+      <div className="topbar-actions"><span className="fh-limits">{limits}</span><button className="icon-button" aria-label="刷新文件列表" disabled={loading} onClick={refresh}><RefreshCw size={16}/></button></div>
     </header>
     <div className="fh-scroll">
       <div className="fh-intro">
-        <div><span className="eyebrow">FILE HUB</span><h2>把文件交给 Agent，在浏览器里收发。</h2><p>空间按配额计量；大文件分片续传，刷新或断网后可从断点继续。</p></div>
+        <div><span className="eyebrow">FILE HUB</span><h2>按域存放，用文件夹组织。</h2><p>每个域一块文件区，只有该域的成员和 Agent 能访问；有权限时可把文件复制到其他域（共享内容，不重复上传）。</p></div>
         <div className="fh-space-select">
-          <label>当前空间<select aria-label="切换空间" value={space} onChange={e=>{setSpace(e.target.value);setOffset(0);}} disabled={!status}>{(status?.spaces||[]).map(item=><option key={item.slug} value={item.slug}>{item.name}{item.enabled?'':'（停用）'}</option>)}</select></label>
-          {canManage&&<button className="icon-button" aria-label="新建空间" title="新建空间" onClick={()=>{setDialogError('');setSpaceForm({slug:'',name:'',description:'',quota_bytes:0,enabled:true});}}><FolderPlus size={18}/></button>}
+          <label>当前域<select aria-label="切换域" value={domain} onChange={e=>switchDomain(e.target.value)} disabled={!status}>{domains.map(item=><option key={item.code} value={item.code}>{item.name}{item.state!=='active'?'（只读）':''}</option>)}</select></label>
+          {canManage&&currentDomain&&<button className="icon-button" aria-label="编辑域配额" title="域配额" onClick={()=>{setDialogError('');setQuotaForm(quotaSource);}}><Settings2 size={16}/></button>}
         </div>
       </div>
 
-      <QuotaBar space={currentSpace}/>
+      <QuotaBar space={currentDomain}/>
 
-      {!canWrite&&<div className="fh-connect" role="status"><strong>当前为只读浏览</strong><p>上传、移动和删除需要管理连接：在本机终端配置 <code>AGENT_BASE_WEB_TOKEN</code> 并在侧栏「本机引导」连接，或使用具备 <code>file.write</code> 权限的治理账号登录。</p></div>}
+      {!canWrite&&<div className="fh-connect" role="status"><strong>当前为只读浏览</strong><p>上传、移动和删除需要该域的写权限：本机工作区请在侧栏「本机引导」连接，或使用在该域具备 <code>file.write</code> 权限的账号登录。</p></div>}
       {error&&<div className="error-banner" role="alert"><span>{error}</span><button className="icon-button" aria-label="关闭文件错误" onClick={()=>setError('')}><X size={14}/></button></div>}
       {notice&&<div className="fh-notice" role="status"><Check size={14}/><span>{notice}</span><button className="icon-button" aria-label="关闭操作提示" onClick={()=>setNotice('')}><X size={13}/></button></div>}
 
       <section className="fh-card" aria-label="上传">
-        <div className="fh-card-head"><h3><FileUp size={16}/>上传</h3><span>{canWrite?'拖拽文件到此处，或选择文件；多个文件按顺序逐个上传。':'只读模式：没有 file.write 权限。'}</span></div>
+        <div className="fh-card-head"><h3><FileUp size={16}/>上传</h3><span>{canWrite?'拖拽文件到此处，或选择文件/文件夹；多个文件按顺序逐个上传。':'只读模式：没有 file.write 权限。'}</span></div>
         <div className={'fh-drop'+(drag?' over':'')}
           onDragOver={event=>{if(!canWrite)return;event.preventDefault();setDrag(true);}}
           onDragLeave={()=>setDrag(false)}
           onDrop={event=>{event.preventDefault();setDrag(false);if(!canWrite)return;addFiles([...(event.dataTransfer?.files||[])]);}}>
           <Upload size={22}/>
-          <div><strong>{space?`上传到「${currentSpace?.name||space}」`:'选择空间后上传'}</strong><small>单文件 ≤ {bytes(maxFile)}；分片 {bytes(CHUNK)} 串行发送，不把整个文件读入内存。</small></div>
-          <button type="button" className="fh-primary" disabled={!canWrite||!space} onClick={()=>{fileInput.current.value='';fileInput.current.click();}}>选择文件</button>
+          <div><strong>{domain?`上传到「${currentDomain?.name||domain}」/${folder}`:'选择域后上传'}</strong><small>单文件 ≤ {bytes(maxFile)}；分片 {bytes(CHUNK)} 串行发送，不把整个文件读入内存。上传文件夹会保留其目录结构。</small></div>
+          <button type="button" className="fh-ghost" disabled={!canWrite||!domain} onClick={()=>{folderInput.current.value='';folderInput.current.click();}}><FolderUp size={13}/>选择文件夹</button>
+          <button type="button" className="fh-primary" disabled={!canWrite||!domain} onClick={()=>{fileInput.current.value='';fileInput.current.click();}}>选择文件</button>
           <input ref={fileInput} type="file" multiple aria-label="选择要上传的文件" className="fh-hidden-input" onChange={event=>{addFiles([...(event.target.files||[])]);event.target.value='';}}/>
+          <input ref={folderInput} type="file" webkitdirectory="" directory="" multiple aria-label="选择要上传的文件夹" className="fh-hidden-input" onChange={event=>{addFiles([...(event.target.files||[])]);event.target.value='';}}/>
         </div>
         {pending.length>0&&<div className="fh-resume" role="group" aria-label="待恢复的上传">
           <div><strong>有 {pending.length} 个未完成的上传</strong><small>刷新或断网不会丢失上传会话；重新选择同一文件即可从服务端已收字节继续。</small></div>
@@ -642,42 +693,61 @@ export default function FilesPage({token,onOpenNav}){
 
       <section className="fh-card" aria-label="文件列表">
         <div className="fh-list-head">
-          <h3><FolderOpen size={16}/>文件 <span className="fh-count">{total}</span></h3>
+          <nav className="fh-crumbs" aria-label="当前位置">
+            <button type="button" onClick={()=>openFolder('')} className={folder?'':'current'}><HardDrive size={14}/>{currentDomain?.name||domain||'—'}</button>
+            {crumbs.map(crumb=><React.Fragment key={crumb.path}><ChevronRight size={12}/><button type="button" className={crumb.path===folder?'current':''} onClick={()=>openFolder(crumb.path)}>{crumb.name}</button></React.Fragment>)}
+            <span className="fh-count">{query?`${total} 个匹配`:`${folders.length} 个文件夹 · ${total} 个文件`}</span>
+          </nav>
           <div className="fh-toolbar">
-            <label className="fh-search"><Search size={14}/><input aria-label="搜索文件" placeholder="搜索文件名或路径…" value={search} onChange={event=>setSearch(event.target.value)}/></label>
+            <label className="fh-search"><Search size={14}/><input aria-label="搜索文件" placeholder="在此文件夹下搜索…" value={search} onChange={event=>setSearch(event.target.value)}/></label>
             <label className="fh-sort">排序<select aria-label="排序方式" value={sort} onChange={event=>setSort(event.target.value)}><option value="name">名称</option><option value="size">大小</option><option value="updated">更新时间</option></select><select aria-label="排序方向" value={order} onChange={event=>setOrder(event.target.value)}><option value="asc">升序</option><option value="desc">降序</option></select></label>
-            {canManage&&currentSpace&&<button type="button" className="fh-ghost" aria-label="编辑当前空间" onClick={()=>{setDialogError('');setSpaceForm({...currentSpace});}}><Settings2 size={13}/>空间设置</button>}
+            {canWrite&&<button type="button" className="fh-ghost" aria-label="新建文件夹" onClick={()=>{setDialogError('');setPathForm({mode:'mkdir',initial:folder?folder+'/':''});}}><FolderPlus size={13}/>新建文件夹</button>}
           </div>
         </div>
-        <p className="fh-hint">排序与筛选作用于当前页（服务端按路径分页返回）；共 {total} 个文件。{canResume?'':' 当前浏览器不支持网页内断点下载，下载将交给浏览器直接处理（服务端仍支持 Range）。'}</p>
+        <p className="fh-hint">{query?'搜索结果包含所有子文件夹中的文件。':'排序作用于当前页的文件（服务端按路径分页）；文件夹始终排在前面。'}{canResume?'':' 当前浏览器不支持网页内断点下载，下载将交给浏览器直接处理（服务端仍支持 Range）。'}</p>
         {loading?<div className="fh-loading" role="status"><LoaderCircle size={20} className="spin"/>正在读取文件…</div>
-          :!visible.length?<div className="fh-empty">{query?<><Search size={28}/><h3>没有匹配的文件</h3><p>换一个关键词，或清空搜索查看全部文件。</p></>:<><FolderOpen size={28}/><h3>这个空间还没有文件</h3><p>{canWrite?'拖拽文件到上方区域，或点击「选择文件」开始上传。':'有写权限的成员上传后，文件会显示在这里。'}</p></>}</div>
+          :!visible.length&&!folders.length?<div className="fh-empty">{query?<><Search size={28}/><h3>没有匹配的文件</h3><p>换一个关键词，或清空搜索查看全部文件。</p></>:<><FolderOpen size={28}/><h3>{folder?'这个文件夹是空的':'这个域还没有文件'}</h3><p>{canWrite?'拖拽文件到上方区域，或点击「选择文件」开始上传。':'有写权限的成员上传后，文件会显示在这里。'}</p></>}</div>
           :<div className="fh-list" role="list">
+            {!query&&folders.map(item=><div className="fh-file fh-folder" role="listitem" key={'f:'+item.path}>
+              <span className="fh-file-icon"><Folder size={17}/></span>
+              <button type="button" className="fh-file-main fh-folder-open" aria-label={'打开文件夹 '+item.path} onClick={()=>openFolder(item.path)}><strong title={item.path}>{item.name}/</strong><small>文件夹</small></button>
+              <div className="fh-file-actions">
+                <button type="button" aria-label={'复制文件夹 '+item.path} title="复制到其他位置或域" onClick={()=>{setDialogError('');setCopyForm({...item,kind:'folder'});}}><Copy size={13}/>复制</button>
+                {canWrite&&<button type="button" aria-label={'移动文件夹 '+item.path} title="移动或重命名" onClick={()=>{setDialogError('');setPathForm({mode:'move-folder',item,initial:item.path});}}><Pencil size={13}/>移动</button>}
+                {canDelete&&<button type="button" aria-label={'删除文件夹 '+item.path} title="删除" onClick={()=>{setDialogError('');setConfirm({...item,kind:'folder'});}}><Trash2 size={13}/>删除</button>}
+              </div>
+            </div>)}
             {visible.map(file=><div className="fh-file" role="listitem" key={file.id}>
               <span className="fh-file-icon">{iconFor(file.mime)}</span>
               <div className="fh-file-main">
-                <strong title={file.path}>{file.path}</strong>
+                <strong title={file.path}>{query||!folder?file.path:file.name}</strong>
                 <small>{bytes(file.size)} · {file.mime||'application/octet-stream'} · v{file.revision} · {stamp(file.updated)}{file.uploader?` · ${file.uploader}`:''}</small>
               </div>
               <div className="fh-file-actions">
                 {previewable(file.mime)&&<button type="button" aria-label={'预览 '+file.path} title="预览" onClick={()=>openPreview(file)}>预览</button>}
                 <button type="button" aria-label={'下载 '+file.path} title="下载" onClick={()=>downloadFile(file)}><Download size={13}/>下载</button>
-                {canWrite&&<button type="button" aria-label={'移动 '+file.path} title="移动或重命名" onClick={()=>{setDialogError('');setMoveForm({id:file.id,path:file.path,name:file.name});}}><Pencil size={13}/>移动</button>}
-                {canDelete&&<button type="button" aria-label={'删除 '+file.path} title="删除" onClick={()=>{setDialogError('');setConfirm(file);}}><Trash2 size={13}/>删除</button>}
+                <button type="button" aria-label={'复制 '+file.path} title="复制到其他位置或域" onClick={()=>{setDialogError('');setCopyForm({...file,kind:'file'});}}><Copy size={13}/>复制</button>
+                {canWrite&&<button type="button" aria-label={'移动 '+file.path} title="移动或重命名" onClick={()=>{setDialogError('');setPathForm({mode:'move-file',item:file,initial:file.path});}}><Pencil size={13}/>移动</button>}
+                {canDelete&&<button type="button" aria-label={'删除 '+file.path} title="删除" onClick={()=>{setDialogError('');setConfirm({...file,kind:'file'});}}><Trash2 size={13}/>删除</button>}
               </div>
             </div>)}
           </div>}
         <div className="fh-pagination">
-          <span>{total?`第 ${offset+1}–${offset+items.length} 个，共 ${total} 个`:'共 0 个'}</span>
+          <span>{total?`文件第 ${offset+1}–${offset+items.length} 个，共 ${total} 个`:'共 0 个文件'}</span>
           <div><button type="button" disabled={!offset} onClick={()=>setOffset(Math.max(0,offset-PAGE_SIZE))}>上一页</button><button type="button" disabled={nextOffset===null} onClick={()=>setOffset(nextOffset||0)}>下一页</button></div>
         </div>
       </section>
+
+      <AgentPanel domain={currentDomain} domains={domains} mode={status?.namespace_mode} canAssign={!!status?.can_assign_agents} onAssign={assignAgent} busy={busy}/>
       {hasActive&&<p className="fh-foot-note">上传过程中请不要关闭页面；中断后可在「待恢复的上传」继续。</p>}
     </div>
 
-    {spaceForm&&<SpaceDialog value={spaceForm} busy={busy} error={dialogError} onClose={()=>setSpaceForm(null)} onSubmit={submitSpace}/>}
-    {moveForm&&<MoveDialog file={moveForm} busy={busy} error={dialogError} onClose={()=>setMoveForm(null)} onSubmit={submitMove}/>}
-    {confirm&&<ConfirmDialog title="删除文件" confirm="删除" busy={busy} body={<>确定删除「{confirm.path}」？文件内容会从空间中移除，此操作不可撤销。</>} onClose={()=>setConfirm(null)} onConfirm={()=>removeFile(confirm)}/>}
+    {quotaForm&&<QuotaDialog value={quotaForm} busy={busy} error={dialogError} onClose={()=>setQuotaForm(null)} onSubmit={submitQuota}/>}
+    {pathForm&&<PathDialog title={pathForm.mode==='mkdir'?'新建文件夹':pathForm.mode==='move-file'?'移动 / 重命名文件':'移动 / 重命名文件夹'} label={pathForm.mode==='mkdir'?'文件夹路径':'新路径'}
+      hint={pathForm.mode==='mkdir'?'相对当前域根目录，可一次建多级，如 reports/2026':pathForm.mode==='move-folder'?'整个文件夹（含子文件夹）一起移动，只改元数据，不复制内容。':'相对路径，使用 / 分隔；同目录修改最后一段即为重命名。'}
+      initial={pathForm.initial} submitText={pathForm.mode==='mkdir'?'新建':'保存'} busy={busy} error={dialogError} onClose={()=>setPathForm(null)} onSubmit={submitPath}/>}
+    {copyForm&&<CopyDialog item={copyForm} domains={domains} current={domain} folder={folder} busy={busy} error={dialogError} onClose={()=>setCopyForm(null)} onSubmit={submitCopy}/>}
+    {confirm&&<ConfirmDialog title={confirm.kind==='folder'?'删除文件夹':'删除文件'} confirm="删除" busy={busy} body={confirm.kind==='folder'?<>确定删除文件夹「{confirm.path}」及其中的全部文件和子文件夹？此操作不可撤销。</>:<>确定删除「{confirm.path}」？文件内容会从该域中移除，此操作不可撤销。</>} onClose={()=>setConfirm(null)} onConfirm={()=>removeItem(confirm)}/>}
     {preview&&<Dialog label={'预览 '+preview.file.path} onClose={()=>setPreview(null)}><div className="fh-form fh-preview">
       <div className="fh-dialog-head"><h2 title={preview.file.path}>{preview.file.path}</h2><button type="button" className="icon-button" aria-label="关闭预览" onClick={()=>setPreview(null)}><X size={17}/></button></div>
       <p>{bytes(preview.file.size)} · {preview.file.mime} · v{preview.file.revision}</p>

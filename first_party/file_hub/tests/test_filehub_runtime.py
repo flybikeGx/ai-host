@@ -54,8 +54,8 @@ def assert_mount(patch, prompt, workspace=None):
 def assert_file_spaces_artifact(workspace):
     result = json.loads((workspace / "artifacts/file-hub.json").read_text(encoding="utf-8"))
     assert result["server"] == "file-hub"
-    assert "file_spaces" in result["tools"]
-    assert any(space["slug"] == "default" for space in result["spaces"])
+    assert "file_domains" in result["tools"]
+    assert any(domain["domain"] == "default" for domain in result["domains"])
     return result
 
 
@@ -109,12 +109,12 @@ def seed_external_deployment(config, source, alias="tickets"):
     return store, agent, binding
 
 
-async def call_file_spaces(config, bearer):
+async def call_file_domains(config, bearer):
     async with httpx.AsyncClient(headers={"Authorization": bearer}, trust_env=False, timeout=10) as client:
         async with streamable_http_client(config["url"], http_client=client) as streams:
             async with ClientSession(streams[0], streams[1]) as session:
                 await session.initialize()
-                answer = await session.call_tool("file_spaces", {})
+                answer = await session.call_tool("file_domains", {})
                 assert not answer.isError, answer
                 return json.loads(answer.content[0].text)
 
@@ -151,19 +151,21 @@ def test_direct_resolver_mounts_all_callers_without_leaking_or_restarting(config
             assert private_content.decode() not in exposed
         assert [name for name, value in env.items() if raw_token in value] == ["AGENT_BASE_FILE_HUB_AUTH"]
         catalog = json.loads(resources_text)["file_hub"]
-        assert set(catalog) == {"server", "available", "spaces", "limits", "tools"}
-        assert {"file_spaces", "file_put", "file_get", "file_download_url"} <= set(catalog["tools"])
+        assert set(catalog) == {"server", "available", "domains", "limits", "tools", "cli"}
+        assert {"file_domains", "file_put", "file_get", "file_copy", "file_download_url"} <= set(catalog["tools"])
+        assert env["AGENT_BASE_FILE_HUB_URL"].startswith("http://127.0.0.1:")
+        assert Path(env["AGENT_BASE_FILE_HUB_CLI"]).is_file()
         assert catalog["limits"]["file_put_bytes"] == 1024 * 1024
         assert catalog["limits"]["max_file_bytes"] == 10 * 1024 ** 3
         assert catalog["limits"]["default_quota_bytes"] == 100 * 1024 ** 3
-        assert any(space["slug"] == "default" for space in catalog["spaces"])
+        assert any(domain["domain"] == "default" for domain in catalog["domains"])
         status = service.status()
         assert status["state"] == "healthy"
         pids.append(status["pid"])
         last = mounted, bearer
     assert len(set(pids)) == 1
-    result = asyncio.run(call_file_spaces(*last))
-    assert any(space["slug"] == "default" for space in result["spaces"])
+    result = asyncio.run(call_file_domains(*last))
+    assert any(domain["domain"] == "default" for domain in result["domains"])
 
 
 @pytest.mark.parametrize("mode", ["disabled", "stopped"])
@@ -193,7 +195,7 @@ def test_unavailable_file_hub_is_fail_soft_and_generic_service_still_mounts(conf
     assert sum(plugin["config"]["serverName"] == "tickets" for plugin in plugins(patch)) == 1
     catalog = json.loads((workspace / ".agent/resources.json").read_text(encoding="utf-8"))
     assert catalog["file_hub"]["available"] is False
-    assert catalog["file_hub"]["spaces"] == []
+    assert catalog["file_hub"]["domains"] == []
     assert [service["alias"] for service in catalog["services"]] == ["tickets"]
 
 

@@ -158,3 +158,28 @@
   .fh-pagination{justify-content:center}
   .fh-dialog{padding:19px}
 }
+
+/* Domain + folder navigation */
+.fh-crumbs{display:flex;align-items:center;flex-wrap:wrap;gap:4px;min-width:0;color:#a4b1c5}
+.fh-crumbs button{display:inline-flex;align-items:center;gap:6px;border:0;background:none;padding:4px 6px;border-radius:5px;font-size:14px;color:#7088ad;font-weight:500}
+.fh-crumbs button:hover{background:#f1f5fb;color:#526c90}
+.fh-crumbs button.current{color:#526c90;font-weight:600}
+.fh-crumbs .fh-count{margin-left:8px}
+.fh-folder .fh-file-icon{color:#c79f55;background:#fbf6ea}
+.fh-folder-open{border:0;background:none;text-align:left;padding:0;cursor:pointer}
+.fh-folder-open:hover strong{color:#4f6c9c;text-decoration:underline}
+
+/* Agents with access to the current domain */
+.fh-shadow{display:flex;gap:8px;align-items:flex-start;background:#f9f5eb;border:1px solid #ede2c8;border-radius:8px;padding:10px 13px;font-size:10px;color:#a38c65;line-height:1.8;margin-bottom:12px}
+.fh-shadow svg{flex-shrink:0;margin-top:3px}
+.fh-shadow code{background:#f2ecde;border-radius:3px;padding:1px 4px}
+.fh-agent-list{display:flex;flex-direction:column;gap:7px}
+.fh-agent{display:flex;align-items:center;gap:12px;border:1px solid #e6ecf5;border-radius:8px;padding:10px 12px;background:#fbfcfe}
+.fh-agent-kind{font-size:9px;color:#7d93b7;background:#eef2f9;border-radius:4px;padding:3px 7px;white-space:nowrap}
+.fh-agent-main{flex:1;min-width:0}
+.fh-agent-main strong{display:block;font-size:11px;color:#5f7699;font-weight:550;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.fh-agent-main small{display:block;font-size:9px;color:#a4b1c5;margin-top:3px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.fh-agent-rights{font-size:9px;color:#789c86;white-space:nowrap}
+.fh-agent-move{display:flex;align-items:center;gap:6px;font-size:9px;color:#8fa0ba}
+.fh-agent-move select{border:1px solid #e0e7f2;background:#fff;border-radius:5px;padding:4px 6px;font-size:10px;color:#526986}
+.fh-form select{border:1px solid #e0e7f2;background:#fff;border-radius:6px;padding:8px 10px;font-size:11px;color:#526986}

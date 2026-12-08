@@ -17,6 +17,7 @@ from fastapi.responses import JSONResponse, Response, StreamingResponse
 
 from .filehub import INLINE_PUT_LIMIT, MAX_FILE_SIZE, FileHub, FileHubError
 from .filehub_http import download_headers, etag_matches, parse_range, stream_file
+from .scope import mode as namespace_mode
 from .service import FileHubService
 from first_party._shared.python.auth import admin_secret
 
@@ -153,10 +154,87 @@ def register(app, config):
     def upload_fields(body: dict) -> dict:
         if not isinstance(body, dict):
             raise FileHubError('Invalid upload fields', 400, 'invalid_upload_fields')
-        allowed = {'space', 'path', 'size', 'mime', 'sha256', 'idempotency_key'}
+        allowed = {'space', 'domain', 'path', 'size', 'mime', 'sha256', 'idempotency_key'}
         if set(body) - allowed:
             raise FileHubError('Invalid upload fields', 400, 'invalid_upload_fields')
+        body = dict(body)
+        body['space'] = located(body.pop('domain', None), body.get('space'))
         return body
+
+    def located(domain=None, space=None):
+        """Space selector for a request: a domain (id or code), a legacy space, or the default domain."""
+        from .scope import default_domain, resolve_domain
+        if domain:
+            return resolve_domain(config, domain)
+        if space:
+            return space
+        return default_domain(config) or 'default'
+
+    def agents_for(domain_id, default_id):
+        """Agents whose File Hub view includes ``domain_id`` (design §3)."""
+        from agent_base.repositories import Repositories
+        seen, rows = set(), []
+        for item in Repositories(config).list():
+            if item['repo_id'] in seen:
+                continue
+            seen.add(item['repo_id'])
+            if (item.get('domain_id') or default_id) != domain_id:
+                continue
+            manifest = item.get('manifest') or {}
+            rows.append({'kind': 'repo', 'id': item['repo_id'], 'installation_id': item['id'],
+                         'name': manifest.get('name') or item['repo_id'], 'origin': item.get('origin'),
+                         'rights': ['read', 'write'], 'enabled': bool(item.get('enabled'))})
+        rows.append({'kind': 'default', 'id': 'default', 'name': 'Default Agent', 'rights': ['read', 'write'],
+                     'note': '在本域发起的对话；权限不超过发起人本人在本域的权限'})
+        rows.append({'kind': 'admin', 'id': 'admin', 'name': 'Admin Agent', 'rights': ['manage'],
+                     'note': '平台管理员的管理对话，可访问所有域'})
+        return rows
+
+    def domain_rows(current):
+        from .scope import default_domain, domains, mode
+        spaces = {row['namespace_id']: row for row in store.spaces()}
+        default_id = default_domain(config)
+        enforced = mode(config) == 'enforce'
+        result = []
+        for item in domains(config):
+            space = spaces.get(item['id'])
+            if space is None:
+                continue
+            if current.person is not None:
+                rights = current.person.rights(item['id'])
+                if not rights['can_read'] and enforced:
+                    continue
+            else:
+                rights = {'can_read': 'file.read' in current.permissions,
+                          'can_write': 'file.write' in current.permissions,
+                          'can_delete': 'file.delete' in current.permissions,
+                          'can_manage_quota': 'quota.manage' in current.permissions}
+            result.append({'id': item['id'], 'code': item['code'], 'name': item['name'], 'state': item['state'],
+                           'space_id': space['id'], 'slug': space['slug'], 'enabled': bool(space['enabled']),
+                           'quota_bytes': space['quota_bytes'], 'used_bytes': space['used_bytes'],
+                           'reserved_bytes': space['reserved_bytes'], 'file_count': space['file_count'],
+                           'default': item['id'] == default_id, **rights,
+                           'agents': agents_for(item['id'], default_id)})
+        if not result and current.person is None:
+            # No governance domains yet: the default space is the only file area.
+            for space in store.spaces():
+                result.append({'id': space.get('namespace_id') or space['slug'], 'code': space['slug'],
+                               'name': space['name'], 'state': 'active', 'space_id': space['id'],
+                               'slug': space['slug'], 'enabled': bool(space['enabled']),
+                               'quota_bytes': space['quota_bytes'], 'used_bytes': space['used_bytes'],
+                               'reserved_bytes': space['reserved_bytes'], 'file_count': space['file_count'],
+                               'default': space['slug'] == 'default', **{
+                                   'can_read': 'file.read' in current.permissions,
+                                   'can_write': 'file.write' in current.permissions,
+                                   'can_delete': 'file.delete' in current.permissions,
+                                   'can_manage_quota': 'quota.manage' in current.permissions},
+                               'agents': agents_for(space.get('namespace_id'), space.get('namespace_id'))})
+        return result
+
+    def can_assign(current):
+        if current.person is not None:
+            return bool(current.person.platform_admin)
+        return current.actor == 'local-admin'
 
     @app.post('/api/files/connect')
     def connect(request: Request, body: dict = Body(...)):
@@ -187,6 +265,9 @@ def register(app, config):
             'can_delete': 'file.delete' in current.permissions,
             'can_manage_quota': 'quota.manage' in current.permissions,
             'spaces': shown(current, stats['spaces']),
+            'domains': domain_rows(current),
+            'namespace_mode': namespace_mode(config),
+            'can_assign_agents': can_assign(current),
             'usage': {key: value for key, value in stats.items() if key != 'spaces'},
             'limits': {'max_file_bytes': MAX_FILE_SIZE, 'inline_put_bytes': INLINE_PUT_LIMIT},
         }
@@ -195,25 +276,62 @@ def register(app, config):
     def spaces(request: Request):
         return shown(identity(request, 'file.read'), store.spaces())
 
-    @app.post('/api/files/spaces')
-    def create_space(request: Request, body: dict = Body(...)):
-        current = identity(request, 'quota.manage')
-        from agent_base import namespaces as ns
-        from .scope import check_person
-        body = dict(body) if isinstance(body, dict) else body
-        namespace = body.pop('namespace_id', None) if isinstance(body, dict) else None
-        if namespace is None:
-            namespace = ns.default_domain_id(ns.control_store(config))
-        if current.person is not None:
-            check_person(config, store, current.person, 'quota.manage', namespace, current.actor)
-        return store.save_space(body, actor=current.actor, actor_kind=current.actor_kind,
-                                namespace_id=namespace)
+    @app.get('/api/files/domains')
+    def list_domains(request: Request):
+        return domain_rows(identity(request, 'file.read'))
 
     @app.put('/api/files/spaces/{space_id}')
     def update_space(space_id: str, request: Request, body: dict = Body(...)):
         current = identity(request, 'quota.manage')
         guard(current, 'quota.manage', space=space_id)
         return store.save_space(body, space_id, current.actor, current.actor_kind)
+
+    @app.post('/api/files/folders')
+    def make_folder(request: Request, body: dict = Body(...)):
+        current = identity(request, 'file.write')
+        if not isinstance(body, dict) or set(body) - {'domain', 'space', 'path'}:
+            raise FileHubError('Invalid folder fields', 400, 'invalid_path')
+        space = located(body.get('domain'), body.get('space'))
+        guard(current, 'file.write', space=space)
+        return store.make_folder(space, body.get('path'), current.actor, current.actor_kind)
+
+    @app.post('/api/files/folders/move')
+    def move_folder(request: Request, body: dict = Body(...)):
+        current = identity(request, 'file.write')
+        if not isinstance(body, dict) or set(body) - {'domain', 'space', 'from', 'to'}:
+            raise FileHubError('Invalid folder fields', 400, 'invalid_path')
+        space = located(body.get('domain'), body.get('space'))
+        guard(current, 'file.write', space=space)
+        return store.move_folder(space, body.get('from'), body.get('to'), current.actor, current.actor_kind)
+
+    @app.delete('/api/files/folders')
+    def delete_folder(request: Request, path: str, domain: str | None = None, space: str | None = None):
+        current = identity(request, 'file.delete')
+        selected = located(domain, space)
+        guard(current, 'file.delete', space=selected)
+        return {'deleted': True, **store.delete_folder(selected, path, current.actor, current.actor_kind)}
+
+    @app.post('/api/files/copy')
+    def copy_files(request: Request, body: dict = Body(...)):
+        """Copy a file or folder, possibly across domains: read at the source,
+        write at the target. No bytes are copied (shared, copy-on-write blobs)."""
+        current = identity(request, 'file.write')
+        allowed = {'file_id', 'from_domain', 'folder', 'to_domain', 'to_path', 'overwrite'}
+        if not isinstance(body, dict) or set(body) - allowed:
+            raise FileHubError('Invalid copy fields', 400, 'invalid_arguments')
+        target = located(body.get('to_domain'))
+        guard(current, 'file.write', space=target)
+        overwrite = bool(body.get('overwrite', False))
+        if body.get('file_id'):
+            guard(current, 'file.read', file_id=body['file_id'])
+            return store.copy(target, body.get('to_path') or '', file_id=body['file_id'], overwrite=overwrite,
+                              actor=current.actor, actor_kind=current.actor_kind)
+        if 'folder' not in body:
+            raise FileHubError('Provide file_id or folder', 400, 'invalid_file_selector')
+        source = located(body.get('from_domain'))
+        guard(current, 'file.read', space=source)
+        return store.copy(target, body.get('to_path') or '', source_space=source, source_folder=body['folder'],
+                          overwrite=overwrite, actor=current.actor, actor_kind=current.actor_kind)
 
     @app.post('/api/files/uploads')
     def create_upload(request: Request, body: dict = Body(...)):
@@ -270,8 +388,10 @@ def register(app, config):
         return _upload_result(store.upload_abort(upload_id, current.actor))
 
     @app.put('/api/files/content')
-    async def put_content(request: Request, space: str, path: str, mime: str | None = None):
+    async def put_content(request: Request, path: str, space: str | None = None, domain: str | None = None,
+                          mime: str | None = None):
         current = identity(request, 'file.write')
+        space = located(domain, space)
         guard(current, 'file.write', space=space)
         size = _integer_header(request, 'Content-Length', required=False)
         if size is not None and size > INLINE_PUT_LIMIT:
@@ -303,10 +423,14 @@ def register(app, config):
             raise
 
     @app.get('/api/files')
-    def files(request: Request, space: str, query: str = '', prefix: str = '',
-              offset: int = 0, limit: int = 50):
+    def files(request: Request, space: str | None = None, domain: str | None = None, folder: str | None = None,
+              query: str = '', prefix: str = '', offset: int = 0, limit: int = 50):
+        space = located(domain, space)
         guard(identity(request, 'file.read'), 'file.read', space=space)
-        return store.list_files(space, query, prefix, offset, limit)
+        if folder is None and prefix:
+            # Legacy flat listing filtered by a path prefix.
+            return store.list_files(space, query, prefix, offset, limit)
+        return store.list_folder(space, folder or '', offset, limit, query)
 
     @app.get('/api/files/{file_id}/download')
     def download(file_id: str, request: Request, inline: str | None = None,
