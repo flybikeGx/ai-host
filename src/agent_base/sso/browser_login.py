@@ -16,11 +16,18 @@ SQLite，CLI 自检/单测注入内存），因此多 worker / 重启后仍能�
 """
 from __future__ import annotations
 
+import hashlib
 import ipaddress
 import json
 import os
+import re
 import secrets
 import sqlite3
+import ssl
+import subprocess
+import sys
+import tempfile
+import threading
 import time
 import urllib.parse
 from contextlib import contextmanager
@@ -184,13 +191,182 @@ def _is_loopback_url(url: str) -> bool:
     return _is_loopback(urllib.parse.urlsplit(url).hostname or "")
 
 
+_CA_ENV_VARS = ("REQUESTS_CA_BUNDLE", "SSL_CERT_FILE")
+_CA_BUNDLE_CACHE_VERSION = 1
+_CA_BUNDLE_CACHE: dict[tuple, str | None] = {}
+_SSL_CONTEXT_CACHE: dict[tuple[str, int], ssl.SSLContext] = {}
+_CA_BUNDLE_LOCK = threading.Lock()
+_PEM_PATTERN = re.compile(
+    r"-----BEGIN CERTIFICATE-----.*?-----END CERTIFICATE-----", re.DOTALL)
+
+# 常见 Linux 发行版的系统根证书合并文件；按优先级尝试。
+LINUX_CA_FILES = (
+    "/etc/ssl/certs/ca-certificates.crt",
+    "/etc/pki/ca-trust/extracted/pem/tls-ca-bundle.pem",
+    "/etc/pki/tls/certs/ca-bundle.crt",
+    "/etc/ssl/ca-bundle.pem",
+    "/etc/ssl/cert.pem",
+)
+
+
+def _pem_blocks(text: str) -> list[str]:
+    return [match.group(0).strip() + "\n" for match in _PEM_PATTERN.finditer(text or "")]
+
+
+def _certifi_pem_blocks() -> list[str]:
+    try:
+        import certifi
+
+        return _pem_blocks(Path(certifi.where()).read_text(
+            encoding="ascii", errors="ignore"))
+    except (ImportError, OSError):
+        return []
+
+
+def _pem_blocks_from_windows() -> list[str]:
+    """导出 Windows 证书存储（ROOT/CA）中的证书为 PEM。"""
+    if not hasattr(ssl, "enum_certificates"):
+        return []
+    blocks: list[str] = []
+    for store in ("ROOT", "CA"):
+        try:
+            certificates = ssl.enum_certificates(store)
+        except (OSError, ValueError):
+            continue
+        for cert, _encoding, _trust in certificates:
+            try:
+                blocks.append(ssl.DER_cert_to_PEM_cert(cert))
+            except (TypeError, ValueError):
+                # 个别存储项已经是 PEM 文本。
+                if isinstance(cert, bytes):
+                    blocks.extend(_pem_blocks(cert.decode("ascii", errors="ignore")))
+    return blocks
+
+
+def _pem_blocks_from_macos() -> list[str]:
+    """用 ``security`` 导出 macOS 系统/默认钥匙串中的证书为 PEM。"""
+    commands = (
+        ["/usr/bin/security", "find-certificate", "-a", "-p",
+         "/System/Library/Keychains/SystemRootCertificates.keychain"],
+        ["/usr/bin/security", "find-certificate", "-a", "-p"],
+    )
+    blocks: list[str] = []
+    for command in commands:
+        try:
+            result = subprocess.run(command, capture_output=True, text=True, timeout=10)
+        except (OSError, subprocess.SubprocessError):
+            continue
+        if result.returncode == 0:
+            blocks.extend(_pem_blocks(result.stdout))
+    return blocks
+
+
+def _pem_blocks_from_linux() -> list[str]:
+    """读取 Linux 发行版维护的系统根证书包。"""
+    for filename in LINUX_CA_FILES:
+        path = Path(filename)
+        try:
+            if path.is_file():
+                return _pem_blocks(path.read_text(encoding="ascii", errors="ignore"))
+        except OSError:
+            continue
+    return []
+
+
+def _platform_pem_blocks() -> list[str]:
+    if sys.platform == "win32":
+        return _pem_blocks_from_windows()
+    if sys.platform == "darwin":
+        return _pem_blocks_from_macos()
+    return _pem_blocks_from_linux()
+
+
+def _ca_cache_dir() -> Path:
+    return Path(tempfile.gettempdir()) / "agent-base-ca"
+
+
+def _merged_bundle_path() -> str | None:
+    """把 certifi 与当前平台系统证书存储合并成去重后的 PEM，并按内容寻址缓存。"""
+    blocks = _certifi_pem_blocks() + _platform_pem_blocks()
+    unique: list[str] = []
+    seen: set[str] = set()
+    for block in blocks:
+        normalized = "".join(block.split())
+        if not normalized or normalized in seen:
+            continue
+        seen.add(normalized)
+        unique.append(block.strip() + "\n")
+    if not unique:
+        return None
+    content = "".join(unique)
+    digest = hashlib.sha256(content.encode("ascii", errors="ignore")).hexdigest()[:16]
+    directory = _ca_cache_dir()
+    target = directory / f"ca-bundle-{sys.platform}-{digest}.pem"
+    try:
+        if target.is_file() and target.stat().st_size > 0:
+            return str(target)
+    except OSError:
+        pass
+    temporary = None
+    try:
+        directory.mkdir(parents=True, exist_ok=True, mode=0o700)
+        temporary = target.with_name(f".{target.name}.{os.getpid()}.tmp")
+        temporary.write_text(content, encoding="ascii", errors="ignore")
+        os.replace(temporary, target)
+    except OSError:
+        if temporary is not None:
+            try:
+                temporary.unlink(missing_ok=True)
+            except OSError:
+                pass
+        # 另一个进程可能已经写好同一份内容。
+        try:
+            if target.is_file() and target.stat().st_size > 0:
+                return str(target)
+        except OSError:
+            pass
+        return None
+    return str(target)
+
+
+def _ssl_verify():
+    """把企业 CA PEM 转成 httpx 的 SSLContext（带进程内缓存）。"""
+    bundle = enterprise_ca_bundle()
+    if not bundle:
+        return True
+    try:
+        key = (bundle, Path(bundle).stat().st_mtime_ns)
+    except OSError:
+        return True
+    with _CA_BUNDLE_LOCK:
+        context = _SSL_CONTEXT_CACHE.get(key)
+        if context is None:
+            context = ssl.create_default_context(cafile=bundle)
+            _SSL_CONTEXT_CACHE[key] = context
+        return context
+
+
 def enterprise_ca_bundle() -> str | None:
-    """企业 CA 证书路径：兼容 requests 与 OpenSSL 两套环境变量。"""
-    for name in ("REQUESTS_CA_BUNDLE", "SSL_CERT_FILE"):
+    """企业 CA 证书路径，供 httpx/OpenSSL 校验内网 HTTPS。
+
+    优先级：``REQUESTS_CA_BUNDLE`` → ``SSL_CERT_FILE`` → 系统证书存储。系统证书
+    存储按平台处理：Windows 导出 ROOT/CA 存储、macOS 导出 Keychain、Linux 读取
+    发行版 CA bundle；再与 certifi 合并成 PEM 并缓存，解决企业根证书只装在
+    操作系统里、certifi/httpx 不认的问题。返回 ``None`` 表示没有可用证书源。
+    """
+    for name in _CA_ENV_VARS:
         value = os.environ.get(name)
-        if value and Path(value).expanduser().is_file():
-            return str(Path(value).expanduser())
-    return None
+        if not value:
+            continue
+        path = Path(value).expanduser()
+        if path.is_file():
+            return str(path)
+    key = (_CA_BUNDLE_CACHE_VERSION, sys.platform,
+           tuple(os.environ.get(name, "") for name in _CA_ENV_VARS))
+    with _CA_BUNDLE_LOCK:
+        if key not in _CA_BUNDLE_CACHE:
+            _CA_BUNDLE_CACHE[key] = _merged_bundle_path()
+        return _CA_BUNDLE_CACHE[key]
 
 
 class OssProxyLoginManager:
@@ -227,19 +403,22 @@ class OssProxyLoginManager:
                             transport=self.http_transport, verify=verify)
 
     def _request(self, method: str, url: str, **kwargs) -> httpx.Response:
-        """企业网请求策略：非 loopback 先走系统代理，代理失败再直连 + 企业 CA。
+        """企业网请求策略：非 loopback 先走系统代理，代理失败再直连。
 
         loopback（本地 mock / 自检）永远直连，避免系统代理把 127.0.0.1 也劫持。
-        直连时显式读取 ``REQUESTS_CA_BUNDLE`` / ``SSL_CERT_FILE`` 的内网企业根证书。
+        两次尝试都显式使用 ``enterprise_ca_bundle()``：环境变量优先，否则使用
+        certifi + 系统证书存储合并出的企业 CA，避免只有系统存储里的根证书不被
+        httpx 认可。
         """
+        verify = _ssl_verify()
         if _is_loopback_url(url):
-            with self._client(trust_env=False) as client:
+            with self._client(trust_env=False, verify=verify) as client:
                 return client.request(method, url, **kwargs)
         try:
-            with self._client(trust_env=True) as client:
+            with self._client(trust_env=True, verify=verify) as client:
                 return client.request(method, url, **kwargs)
         except httpx.TransportError:
-            with self._client(trust_env=False, verify=enterprise_ca_bundle() or True) as client:
+            with self._client(trust_env=False, verify=verify) as client:
                 return client.request(method, url, **kwargs)
 
     def _redirect_uri(self, client_code: str) -> str:

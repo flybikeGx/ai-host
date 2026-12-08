@@ -8,10 +8,13 @@ from __future__ import annotations
 import json
 import re
 import socket
+import ssl
 import threading
 import time
 import urllib.parse
+from pathlib import Path
 
+import certifi
 import httpx
 import pytest
 from fastapi.testclient import TestClient
@@ -124,7 +127,7 @@ def test_request_uses_system_proxy_then_direct_with_enterprise_ca(monkeypatch, t
     import agent_base.sso.browser_login as browser_login
 
     ca = tmp_path / "corp-ca.pem"
-    ca.write_text("test-ca", encoding="utf-8")
+    ca.write_text(Path(certifi.where()).read_text(encoding="ascii"), encoding="ascii")
     monkeypatch.setenv("REQUESTS_CA_BUNDLE", str(ca))
     monkeypatch.delenv("SSL_CERT_FILE", raising=False)
     calls = []
@@ -149,7 +152,9 @@ def test_request_uses_system_proxy_then_direct_with_enterprise_ca(monkeypatch, t
     manager = _manager("https://codeagent.example.com")
     assert manager._get_token("client-code") == "token-1"
     assert [call["trust_env"] for call in calls] == [True, False]
-    assert calls[1]["verify"] == str(ca)
+    # 代理尝试和直连回退都必须使用同一份企业 CA。
+    assert all(isinstance(call["verify"], ssl.SSLContext) for call in calls)
+    assert calls[0]["verify"] is calls[1]["verify"]
 
 
 def test_request_loopback_always_direct(monkeypatch):
@@ -177,6 +182,102 @@ def test_request_loopback_always_direct(monkeypatch):
     manager = _manager("http://127.0.0.1:9")
     assert manager._get_token("client-code") == "token-2"
     assert [call["trust_env"] for call in calls] == [False]
+
+
+_PEM_A = "-----BEGIN CERTIFICATE-----\nAAA\n-----END CERTIFICATE-----\n"
+_PEM_B = "-----BEGIN CERTIFICATE-----\nBBB\n-----END CERTIFICATE-----\n"
+
+
+def test_enterprise_ca_env_takes_priority(monkeypatch, tmp_path):
+    """环境变量优先：REQUESTS_CA_BUNDLE > SSL_CERT_FILE > 系统证书存储。"""
+    import agent_base.sso.browser_login as browser_login
+
+    preferred = tmp_path / "preferred.pem"
+    other = tmp_path / "other.pem"
+    preferred.write_text(_PEM_A, encoding="ascii")
+    other.write_text(_PEM_B, encoding="ascii")
+    monkeypatch.setenv("REQUESTS_CA_BUNDLE", str(preferred))
+    monkeypatch.setenv("SSL_CERT_FILE", str(other))
+    assert browser_login.enterprise_ca_bundle() == str(preferred)
+
+    monkeypatch.delenv("REQUESTS_CA_BUNDLE")
+    assert browser_login.enterprise_ca_bundle() == str(other)
+
+
+def test_enterprise_ca_merges_certifi_and_system_store_and_caches(monkeypatch, tmp_path):
+    """未配置环境变量时合并 certifi + 系统证书，并同时命中内存/文件缓存。"""
+    import agent_base.sso.browser_login as browser_login
+
+    monkeypatch.delenv("REQUESTS_CA_BUNDLE", raising=False)
+    monkeypatch.delenv("SSL_CERT_FILE", raising=False)
+    monkeypatch.setattr(browser_login, "_CA_BUNDLE_CACHE", {})
+    monkeypatch.setattr(browser_login, "_ca_cache_dir", lambda: tmp_path)
+    monkeypatch.setattr(browser_login, "_certifi_pem_blocks", lambda: [_PEM_A])
+    monkeypatch.setattr(browser_login, "_platform_pem_blocks", lambda: [_PEM_B])
+
+    path = browser_login.enterprise_ca_bundle()
+    assert path and Path(path).is_file()
+    content = Path(path).read_text(encoding="ascii")
+    assert _PEM_A.strip() in content and _PEM_B.strip() in content
+
+    assert browser_login.enterprise_ca_bundle() == path  # 内存缓存
+    mtime = Path(path).stat().st_mtime_ns
+    monkeypatch.setattr(browser_login, "_CA_BUNDLE_CACHE", {})
+    assert browser_login.enterprise_ca_bundle() == path  # 文件缓存，不重写
+    assert Path(path).stat().st_mtime_ns == mtime
+
+
+def test_platform_pem_blocks_dispatch(monkeypatch):
+    """按平台选择 Windows / macOS / Linux 的系统证书导出实现。"""
+    import agent_base.sso.browser_login as browser_login
+
+    monkeypatch.setattr(browser_login, "_pem_blocks_from_windows", lambda: ["win"])
+    monkeypatch.setattr(browser_login, "_pem_blocks_from_macos", lambda: ["mac"])
+    monkeypatch.setattr(browser_login, "_pem_blocks_from_linux", lambda: ["linux"])
+    monkeypatch.setattr(browser_login.sys, "platform", "win32")
+    assert browser_login._platform_pem_blocks() == ["win"]
+    monkeypatch.setattr(browser_login.sys, "platform", "darwin")
+    assert browser_login._platform_pem_blocks() == ["mac"]
+    monkeypatch.setattr(browser_login.sys, "platform", "linux")
+    assert browser_login._platform_pem_blocks() == ["linux"]
+
+
+def test_windows_pem_blocks_export_root_and_ca_store(monkeypatch):
+    """Windows 导出 ROOT/CA 证书存储并把 DER 转 PEM。"""
+    import agent_base.sso.browser_login as browser_login
+
+    monkeypatch.setattr(browser_login.ssl, "enum_certificates",
+                        lambda store: [(b"der-" + store.encode(), "x509", True)],
+                        raising=False)
+    monkeypatch.setattr(
+        browser_login.ssl, "DER_cert_to_PEM_cert",
+        lambda cert: f"-----BEGIN CERTIFICATE-----\n{cert.decode()}\n"
+                     f"-----END CERTIFICATE-----\n")
+    blocks = browser_login._pem_blocks_from_windows()
+    assert len(blocks) == 2
+    assert "der-ROOT" in blocks[0] and "der-CA" in blocks[1]
+
+
+def test_macos_pem_blocks_use_security(monkeypatch):
+    """macOS 通过 security 命令导出钥匙串证书。"""
+    import agent_base.sso.browser_login as browser_login
+
+    class Result:
+        returncode = 0
+        stdout = _PEM_A
+
+    monkeypatch.setattr(browser_login.subprocess, "run", lambda *args, **kwargs: Result())
+    assert any(_PEM_A.strip() in block for block in browser_login._pem_blocks_from_macos())
+
+
+def test_linux_pem_blocks_read_system_bundle(monkeypatch, tmp_path):
+    """Linux 读取发行版维护的 CA bundle。"""
+    import agent_base.sso.browser_login as browser_login
+
+    bundle = tmp_path / "ca-certificates.crt"
+    bundle.write_text(_PEM_B, encoding="ascii")
+    monkeypatch.setattr(browser_login, "LINUX_CA_FILES", (str(bundle),))
+    assert browser_login._pem_blocks_from_linux() == [_PEM_B.strip() + "\n"]
 
 
 def test_get_token_posts_client_code_and_exact_redirect_url():
