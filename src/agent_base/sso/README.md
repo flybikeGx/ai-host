@@ -6,9 +6,13 @@
   轮询 getToken → getUserDetail 取身份；pending 状态持久化到 store）。
 - `web.py`：`/api/auth/oss/browser/start|status` 路由（平台侧只有这两个端点，SSO 回跳
   发生在 CodeAgent CLI 内网固定地址，不再回到平台）。
-- `config.py`：`[oss]` 配置解析。只要求 `endpoint`（CodeAgent CLI 代理基址，会自动
-  归一到 `…/codeAgentPro`）；`authorize_url` 默认使用内网 SSO 授权页，可显式覆盖；
-  `client_id`/`scope`/`scope_resource` 有内网默认值。
+- `config.py`：`[oss]` 与 `[ldap]` 配置解析。`[oss]` 只要求 `endpoint`（CodeAgent CLI
+  代理基址，会自动归一到 `…/codeAgentPro`）；`authorize_url` 默认使用内网 SSO 授权页，
+  可显式覆盖；`client_id`/`scope`/`scope_resource` 有内网默认值。`[ldap]` 只要求 `host`
+  与 `base_dn`（匿名、明文 389）。
+- `ldap_directory.py`：企业 AD 目录查询（`EmployeeInfo` 数据类 + `LdapDirectory` 接口：
+  连接 / 域账号查询 / 工号查询 / 关闭）。`getUserDetail` 缺部门/姓名时由
+  `IdentityEnricher` 按 `w3account`（域账号）补全；`MockLdapDirectory` 供开发/测试。
 - `mock_oss.py`：外网开发用模拟服务（SSO 授权页 + CodeAgent CLI 代理的
   callback/getToken/getUserDetail），假目录、假 token，不用于生产。
 

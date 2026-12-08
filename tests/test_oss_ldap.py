@@ -1,0 +1,203 @@
+"""LDAP 目录查询 + OSS 登录后部门/姓名补全（端到端）。
+
+覆盖：域账号/工号归一化、mock 目录两种查询、补全器（域账号主查 + 工号兜底）、
+``[ldap]`` 配置解析，以及 ``OssProxyLoginManager.exchange`` 在 getUserDetail 缺
+部门/姓名时用 AD 目录补全（含真实 HTTP mock 与 live uvicorn mock 两条链路）。
+"""
+from __future__ import annotations
+
+import json
+
+import httpx
+import pytest
+
+from agent_base.sso import (IdentityEnricher, MockLdapDirectory, account_to_employee_id,
+                            parse_ldap)
+from agent_base.sso.browser_login import MemoryLoginStore, OssProxyLoginManager
+from agent_base.sso.config import DEFAULT_CLIENT_ID
+from agent_base.sso.mock_oss import create_app
+
+CALLBACK = "http://testserver/codeAgentPro/oauth/callback"
+
+
+def _manager(endpoint, *, store=None, http_transport=None, enricher=None) -> OssProxyLoginManager:
+    return OssProxyLoginManager(
+        authorize_url=f"{endpoint}/ssoproxysvr/oauth2/authorize", client_id=DEFAULT_CLIENT_ID,
+        scope="1000", scope_resource="devuc",
+        callback_url=f"{endpoint}/codeAgentPro/oauth/callback",
+        get_token_url=f"{endpoint}/codeAgentPro/oauth/getToken",
+        get_user_detail_url=f"{endpoint}/codeAgentPro/auth/internal/getUserDetail",
+        store=store, http_transport=http_transport, enricher=enricher)
+
+
+# ---- 归一化 ---------------------------------------------------------------
+
+@pytest.mark.parametrize("account, expected", [
+    ("t00123123", "00123123"),     # 首字母 + 8 位数字
+    ("t123", "00000123"),          # 不足 8 位左补 0
+    ("t12345678", "12345678"),
+    ("00123123", "00123123"),      # 已经是纯数字工号
+    ("", ""),
+])
+def test_account_to_employee_id(account, expected):
+    assert account_to_employee_id(account) == expected
+
+
+def test_escape_filter_neutralizes_ldap_specials():
+    from agent_base.sso.ldap_directory import escape_filter
+    assert escape_filter("a*b(c)") == r"a\2ab\28c\29"
+    assert escape_filter("t00123123") == "t00123123"
+
+
+# ---- mock 目录与补全器 -----------------------------------------------------
+
+def test_mock_directory_lookup_by_account_and_employee_id():
+    directory = MockLdapDirectory()
+    emp = directory.lookup_by_account("t00123123")
+    assert emp is not None
+    assert (emp.display_name, emp.employee_id, emp.department) == ("王伟", "00123123", "平台部")
+    assert directory.lookup_by_account("t99999999") is None
+    # 工号也能命中同一条
+    assert directory.lookup_by_employee_id("00123123") == emp
+
+
+def test_enricher_account_primary_and_employee_id_fallback():
+    enricher = IdentityEnricher(MockLdapDirectory())
+    # 域账号主查命中
+    out = enricher.enrich({"w3account": "t00123123"})
+    assert out == {"name": "王伟", "department": "平台部", "employee_id": "00123123"}
+    # 工号兜底命中（域账号查不到时用去首字母的工号）
+    out = enricher.enrich({"w3account": "t00456002"})
+    assert out["department"] == "研发部" and out["name"] == "李娜"
+    # 查不到返回空、不抛错
+    assert enricher.enrich({"w3account": "t99999999"}) == {}
+    assert enricher.enrich({}) == {}
+    assert enricher.enrich({"w3account": ""}) == {}
+
+
+# ---- 配置解析 -------------------------------------------------------------
+
+def test_parse_ldap_empty_disables():
+    assert parse_ldap({}) == {}
+
+
+def test_parse_ldap_host_and_base_dn_with_defaults():
+    assert parse_ldap({"host": "china.huawei.com", "base_dn": "DC=china,DC=huawei,DC=com"}) == {
+        "host": "china.huawei.com", "base_dn": "DC=china,DC=huawei,DC=com",
+        "port": 389, "use_ssl": False}
+
+
+def test_parse_ldap_requires_base_dn():
+    with pytest.raises(ValueError, match="base_dn"):
+        parse_ldap({"host": "china.huawei.com"})
+
+
+def test_parse_ldap_rejects_unknown_and_bad_port():
+    with pytest.raises(ValueError, match="不支持的字段"):
+        parse_ldap({"host": "h", "base_dn": "dc", "extra": 1})
+    with pytest.raises(ValueError, match="port"):
+        parse_ldap({"host": "h", "base_dn": "dc", "port": 0})
+
+
+# ---- exchange 补全（HTTP mock transport）----------------------------------
+
+def _oss_http_handler(detail: dict):
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path.endswith("/oauth/getToken"):
+            return httpx.Response(200, json={"access_token": "tok-1"})
+        if request.url.path.endswith("/auth/internal/getUserDetail"):
+            return httpx.Response(200, json={"data": detail})
+        return httpx.Response(404)
+    return handler
+
+
+def test_exchange_enriches_empty_department_and_name():
+    manager = _manager(
+        "http://127.0.0.1:9",
+        store=MemoryLoginStore(),
+        http_transport=httpx.MockTransport(
+            _oss_http_handler({"w3account": "t00123123"})),   # 缺 department/name
+        enricher=IdentityEnricher(MockLdapDirectory()))
+    started = manager.start()
+    identity = manager.exchange(started["client_code"])
+    assert identity["w3account"] == "t00123123"
+    assert identity["department"] == "平台部"
+    assert identity["name"] == "王伟"
+    assert identity["employee_id"] == "00123123"
+
+
+def test_exchange_skips_enrich_when_department_and_name_present():
+    manager = _manager(
+        "http://127.0.0.1:9",
+        store=MemoryLoginStore(),
+        http_transport=httpx.MockTransport(
+            _oss_http_handler({"w3account": "t00123123", "department": "已有部门", "name": "已有名"})),
+        enricher=IdentityEnricher(MockLdapDirectory()))
+    started = manager.start()
+    identity = manager.exchange(started["client_code"])
+    # 两者都在 → 不触发补全，保持 getUserDetail 原值（目录里是「王伟/平台部」）。
+    assert identity["department"] == "已有部门"
+    assert identity["name"] == "已有名"
+
+
+# ---- 端到端：live uvicorn mock OSS + LDAP 补全 -----------------------------
+
+def test_full_flow_against_live_mock_with_ldap_enrich():
+    import socket
+    import threading
+    import time
+
+    import uvicorn
+
+    sock = socket.socket()
+    sock.bind(("127.0.0.1", 0))
+    port = sock.getsockname()[1]
+    sock.close()
+    endpoint = f"http://127.0.0.1:{port}"
+
+    # getUserDetail 只回 w3account，department/name 留空 → 触发 LDAP 补全。
+    app = create_app(directory={
+        "t00123123": {"password": "demo-pass-1", "department": "", "name": "", "region": "y"},
+    })
+    server = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=port, log_level="error"))
+    thread = threading.Thread(target=server.run, daemon=True)
+    thread.start()
+    for _ in range(200):
+        if server.started:
+            break
+        time.sleep(0.05)
+    assert server.started
+    try:
+        manager = _manager(endpoint, store=MemoryLoginStore(),
+                           enricher=IdentityEnricher(MockLdapDirectory()))
+        started = manager.start()
+
+        with httpx.Client(follow_redirects=False, timeout=10) as client:
+            page = client.get(started["authorize_url"])
+            import re
+            match = re.search(r'name="login_id" value="([^"]+)"', page.text)
+            submitted = client.post(f"{endpoint}/ssoproxysvr/oauth2/authorize",
+                                    data={"login_id": match.group(1), "account": "t00123123",
+                                          "password": "demo-pass-1"})
+            assert submitted.status_code == 302
+
+        identity = manager.exchange(started["client_code"])
+        assert identity["w3account"] == "t00123123"
+        assert identity["department"] == "平台部"     # 由 LDAP 目录补全
+        assert identity["name"] == "王伟"
+    finally:
+        server.should_exit = True
+        thread.join(timeout=5)
+
+
+# ---- 治理层：补全后的部门/姓名落到账号 -------------------------------------
+
+def test_login_with_identity_uses_enriched_department_and_name(config):
+    from agent_base.governance.service import Governance
+
+    gov = Governance(config)
+    session = gov.login_with_identity({
+        "w3account": "t00123123", "department": "平台部/基础设施",
+        "name": "王伟", "region": "y"})
+    assert session["user"]["huawei_w3account"] == "t00123123"
+    assert session["user"]["display_name"] == "王伟"

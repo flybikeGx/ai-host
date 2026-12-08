@@ -90,3 +90,30 @@ def parse_oss(raw) -> dict:
         raise ValueError("oss.scope_resource 必须是非空字符串")
     result["scope_resource"] = scope_resource.strip()
     return result
+
+
+def parse_ldap(raw) -> dict:
+    """``[ldap]`` 配置解析：OSS 登录后查 AD 目录补部门/姓名。
+
+    匿名、明文（389）是内网现状；只要求 ``host``（启用开关）与 ``base_dn``。
+    """
+    if not isinstance(raw, dict):
+        raise ValueError("ldap 必须是表")
+    unknown = set(raw) - {"host", "base_dn", "port", "use_ssl"}
+    if unknown:
+        raise ValueError(f"ldap 包含不支持的字段：{sorted(unknown)}")
+    host = raw.get("host")
+    if host is None:
+        return {}
+    if not isinstance(host, str) or not host or any(ch.isspace() for ch in host):
+        raise ValueError("ldap.host 必须是非空且不含空白的主机名")
+    base_dn = raw.get("base_dn")
+    if not isinstance(base_dn, str) or not base_dn.strip():
+        raise ValueError("ldap.base_dn 必须配置（如 DC=china,DC=huawei,DC=com）")
+    port = raw.get("port", 389)
+    if not isinstance(port, int) or isinstance(port, bool) or not 1 <= port <= 65535:
+        raise ValueError("ldap.port 必须是 1–65535 的整数")
+    use_ssl = raw.get("use_ssl", False)
+    if not isinstance(use_ssl, bool):
+        raise ValueError("ldap.use_ssl 必须是布尔值")
+    return {"host": host, "base_dn": base_dn.strip(), "port": port, "use_ssl": use_ssl}

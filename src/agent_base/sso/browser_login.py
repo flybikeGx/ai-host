@@ -375,7 +375,8 @@ class OssProxyLoginManager:
     def __init__(self, *, authorize_url: str, client_id: str, scope: str,
                  scope_resource: str, callback_url: str, get_token_url: str,
                  get_user_detail_url: str, store: LoginStore | None = None,
-                 http_transport=None, timeout: float = 10.0, ttl: float = 600.0):
+                 http_transport=None, timeout: float = 10.0, ttl: float = 600.0,
+                 enricher=None):
         self.authorize_url = authorize_url.rstrip("/")
         self.client_id = client_id
         self.scope = scope
@@ -387,16 +388,19 @@ class OssProxyLoginManager:
         self.http_transport = http_transport
         self.timeout = timeout
         self.ttl = ttl
+        self.enricher = enricher
 
     @classmethod
-    def from_oss(cls, oss: dict, *, store: LoginStore | None = None, http_transport=None) -> "OssProxyLoginManager":
+    def from_oss(cls, oss: dict, *, store: LoginStore | None = None, http_transport=None,
+                 enricher=None) -> "OssProxyLoginManager":
         callback_url, get_token_url, get_user_detail_url = derive_urls(oss["endpoint"])
         return cls(
             authorize_url=oss.get("authorize_url") or DEFAULT_AUTHORIZE_URL,
             client_id=oss.get("client_id", DEFAULT_CLIENT_ID),
             scope=oss.get("scope", "1000"), scope_resource=oss.get("scope_resource", "devuc"),
             callback_url=callback_url, get_token_url=get_token_url,
-            get_user_detail_url=get_user_detail_url, store=store, http_transport=http_transport)
+            get_user_detail_url=get_user_detail_url, store=store, http_transport=http_transport,
+            enricher=enricher)
 
     def _client(self, *, trust_env: bool, verify=True) -> httpx.Client:
         return httpx.Client(timeout=self.timeout, trust_env=trust_env,
@@ -476,6 +480,12 @@ class OssProxyLoginManager:
         if token is None:
             return None
         identity = self._get_user_detail(token)
+        # 部门/姓名缺省时，用 AD 目录（LDAP）补全；查不到保持原值，不阻断登录。
+        if self.enricher is not None and (not identity.get("department") or not identity.get("name")):
+            try:
+                identity = {**identity, **self.enricher.enrich(identity)}
+            except Exception:  # noqa: BLE001 - 目录不可达/异常只降级，不影响登录
+                pass
         self.store.update(client_code, identity=identity)
         return identity
 

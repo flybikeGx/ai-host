@@ -9,7 +9,7 @@ from ipaddress import IPv4Address
 from pathlib import Path
 from urllib.parse import urlparse
 
-from .sso.config import parse_oss
+from .sso.config import parse_oss, parse_ldap
 
 
 PROJECT = Path(__file__).resolve().parents[2]
@@ -130,6 +130,7 @@ class Config:
     max_concurrent: int = 2
     guardian: dict = field(default_factory=dict)
     oss: dict = field(default_factory=dict)
+    ldap: dict = field(default_factory=dict)
     web: dict = field(default_factory=dict)
     per_user_max_turns: int = 8
     per_user_max_streams: int = 4
@@ -181,6 +182,7 @@ class Config:
             raise ValueError("timeout_seconds 必须在 1–86400 之间")
         guardian = _parse_guardian(raw.get("guardian", {}))
         oss = parse_oss(raw.get("oss", {}))
+        ldap = parse_ldap(raw.get("ldap", {}))
         web = raw.get("web", {})
         if not isinstance(web, dict):
             raise ValueError("web 必须是表")
@@ -200,8 +202,8 @@ class Config:
         file_hub = _parse_file_hub(raw.get("file_hub", {}))
         sandbox = _parse_sandbox(raw.get("sandbox", {}))
         service_credentials = _parse_services(raw.get("services", {}))
-        result = cls(path, data, runtime, cap, guardian, oss=oss, web=web, file_hub=file_hub,
-                     sandbox=sandbox, service_credentials=service_credentials,
+        result = cls(path, data, runtime, cap, guardian, oss=oss, ldap=ldap, web=web,
+                     file_hub=file_hub, sandbox=sandbox, service_credentials=service_credentials,
                      namespaces=_parse_namespaces(raw.get("namespaces", {})))
         result.web_auth_mode()
         result.per_user_max_turns = _web_limit(
@@ -441,6 +443,14 @@ def initialize(path: Path, *, engine: str = "dsh", command: str | None = None) -
         '# client_id = "com.huawei.devmind.codebot.apibot"\n'
         '# scope = "1000"\n'
         '# scope_resource = "devuc"\n'
+        '\n'
+        '# 企业 AD 目录（LDAP，可选）：OSS 登录后查部门/姓名（匿名、明文）。\n'
+        '# 只配 host 即可启用；域账号=首字母+8位数字，工号=8位数字（不足左补0）。\n'
+        '# [ldap]\n'
+        '# host = "china.huawei.com"\n'
+        '# base_dn = "DC=china,DC=huawei,DC=com"\n'
+        '# port = 389\n'
+        '# use_ssl = false\n'
         '\n'
         '# 服务注册凭据白名单（可选）：只有列出的环境变量可被 credential_ref 引用；默认不允许。\n'
         '# [services]\n'

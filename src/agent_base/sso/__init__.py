@@ -8,7 +8,11 @@ from __future__ import annotations
 
 from .browser_login import (LoginStore, MemoryLoginStore, OssProxyLoginManager,
                             SqliteLoginStore, derive_urls)
-from .config import parse_oss
+from .config import parse_oss, parse_ldap
+from .ldap_directory import (AdLdapDirectory, EmployeeInfo, IdentityEnricher,
+                             LdapDirectory, MockLdapDirectory, account_to_employee_id)
 
-__all__ = ["OssProxyLoginManager", "parse_oss", "derive_urls", "LoginStore",
-           "MemoryLoginStore", "SqliteLoginStore"]
+__all__ = ["OssProxyLoginManager", "parse_oss", "parse_ldap", "derive_urls",
+           "LoginStore", "MemoryLoginStore", "SqliteLoginStore",
+           "EmployeeInfo", "LdapDirectory", "AdLdapDirectory", "MockLdapDirectory",
+           "IdentityEnricher", "account_to_employee_id"]
