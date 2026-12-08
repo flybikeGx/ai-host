@@ -199,6 +199,11 @@ class FileHub:
                 space = self._space(c, 'default')
                 self._audit(c, 'space.create', 'system', 'system', space['id'], space['id'],
                             {'slug': 'default', 'quota_bytes': DEFAULT_QUOTA})
+            columns = {row['name'] for row in c.execute('PRAGMA table_info(spaces)')}
+            if 'namespace_id' not in columns:
+                # Additive: NULL means "not yet assigned"; assign_namespaces maps
+                # it to the default domain without moving any data.
+                c.execute('ALTER TABLE spaces ADD COLUMN namespace_id TEXT')
         self._cleanup_uploads()
 
     @contextmanager
@@ -676,7 +681,61 @@ class FileHub:
             ''').fetchall()
             return [dict(row) for row in rows]
 
-    def save_space(self, value, space_id=None, actor='local-admin', actor_kind='human'):
+    # -- namespaces (docs/McpNamespaceDesign.md §5.1) -------------------------
+    def assign_namespaces(self, default_namespace):
+        """Tag spaces that predate namespaces with the default domain (audited)."""
+        if not default_namespace:
+            return 0
+        with self.connection(True) as c:
+            rows = c.execute('SELECT id,slug FROM spaces WHERE namespace_id IS NULL').fetchall()
+            for row in rows:
+                c.execute('UPDATE spaces SET namespace_id=? WHERE id=?', (default_namespace, row['id']))
+                self._audit(c, 'space.namespace', 'system', 'system', row['id'], row['id'],
+                            {'namespace_id': default_namespace, 'reason': 'legacy-default-domain'})
+        return len(rows)
+
+    def ensure_namespace_spaces(self, registry):
+        """Give every active domain namespace one space (slug = domain code)."""
+        created = []
+        with self.connection(True) as c:
+            owned = {row[0] for row in c.execute('SELECT DISTINCT namespace_id FROM spaces')}
+            for item in registry.get('namespaces', []):
+                if item.get('domain_id') is None or item['id'] in owned or item.get('state') != 'active':
+                    continue
+                slug = re.sub(r'[^a-z0-9_-]', '-', str(item['code']).lower())[:48].strip('-') or 'space'
+                if not re.match(r'[a-z0-9]', slug):
+                    slug = 'ns-' + slug
+                if c.execute('SELECT 1 FROM spaces WHERE slug=?', (slug,)).fetchone():
+                    slug = f"{slug}-{item['id'][:8]}"
+                now = time.time()
+                object_id = uuid.uuid4().hex
+                c.execute('INSERT INTO spaces(id,slug,name,description,enabled,quota_bytes,created,updated,'
+                          'namespace_id) VALUES(?,?,?,?,?,?,?,?,?)',
+                          (object_id, slug, str(item.get('name') or slug)[:100], '', 1, DEFAULT_QUOTA,
+                           now, now, item['id']))
+                self._audit(c, 'space.create', 'system', 'system', object_id, object_id,
+                            {'slug': slug, 'namespace_id': item['id'], 'reason': 'namespace'})
+                created.append(slug)
+        return created
+
+    def namespace_of(self, *, space=None, file_id=None, upload_id=None):
+        """Namespace that owns a space, file or upload (None for an unknown object)."""
+        with self.connection() as c:
+            if space is not None:
+                row = c.execute('SELECT namespace_id FROM spaces WHERE id=? OR slug=?', (space, space)).fetchone()
+            elif file_id is not None:
+                row = c.execute('SELECT s.namespace_id FROM files f JOIN spaces s ON s.id=f.space_id '
+                                'WHERE f.id=?', (file_id,)).fetchone()
+            else:
+                row = c.execute('SELECT s.namespace_id FROM uploads u JOIN spaces s ON s.id=u.space_id '
+                                'WHERE u.id=?', (upload_id,)).fetchone()
+        return row[0] if row else None
+
+    def audit_event(self, action, actor, actor_kind, space_id, object_id, data):
+        with self.connection(True) as c:
+            self._audit(c, action, actor, actor_kind, space_id, object_id, data)
+
+    def save_space(self, value, space_id=None, actor='local-admin', actor_kind='human', namespace_id=None):
         actor, actor_kind = self._identity(actor, actor_kind)
         if not isinstance(value, dict) or set(value) - {'slug', 'name', 'description', 'enabled', 'quota_bytes'}:
             raise FileHubError('Invalid space fields', 400, 'invalid_space_fields')
@@ -709,13 +768,15 @@ class FileHub:
                 action = 'space.create'
                 try:
                     c.execute(
-                        'INSERT INTO spaces(id,slug,name,description,enabled,quota_bytes,created,updated) VALUES(?,?,?,?,?,?,?,?)',
-                        (object_id, slug, name.strip(), description, enabled, quota, now, now))
+                        'INSERT INTO spaces(id,slug,name,description,enabled,quota_bytes,created,updated,namespace_id)'
+                        ' VALUES(?,?,?,?,?,?,?,?,?)',
+                        (object_id, slug, name.strip(), description, enabled, quota, now, now, namespace_id))
                 except sqlite3.IntegrityError:
                     raise FileHubError('Space slug already exists', 409, 'space_conflict') from None
             self._audit(c, action, actor, actor_kind, object_id, object_id, {
                 'slug': slug, 'name': name.strip(), 'description': description,
                 'enabled': enabled, 'quota_bytes': quota,
+                **({'namespace_id': namespace_id} if not old and namespace_id else {}),
             })
         return next(item for item in self.spaces() if item['id'] == object_id)
 

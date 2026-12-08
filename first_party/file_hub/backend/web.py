@@ -28,6 +28,7 @@ class Identity:
     actor: str
     actor_kind: str
     permissions: frozenset[str]
+    person: object = None  # scope.Person for governance accounts (per-domain checks)
 
 
 def _bearer(request: Request) -> str | None:
@@ -98,7 +99,8 @@ def register(app, config):
         permissions = set(governance.effective_permissions(user_id, None))
         for membership in governance.store.list_memberships(user_id):
             permissions.update(governance.effective_permissions(user_id, membership['domain_id']))
-        return Identity(user_id, 'human', frozenset(permissions))
+        from .scope import Person
+        return Identity(user_id, 'human', frozenset(permissions), Person(config, user_id))
 
     def identity(request: Request, permission: str) -> Identity:
         if browser.required():
@@ -127,6 +129,26 @@ def register(app, config):
         if permission not in current.permissions:
             raise FileHubError(f'Missing permission: {permission}', 403, 'forbidden')
         return current
+
+    def guard(current: Identity, permission: str, *, space=None, file_id=None) -> None:
+        """The permission must hold in the domain that owns the space or file."""
+        from .scope import check_person
+        if current.person is None:
+            return
+        namespace = store.namespace_of(space=space) if space is not None else store.namespace_of(file_id=file_id)
+        check_person(config, store, current.person, permission, namespace, current.actor)
+
+    def shown(current: Identity, rows):
+        """Spaces a person may see, each with the rights they hold there."""
+        from .scope import mode
+        if current.person is None:
+            return rows
+        result = []
+        for row in rows:
+            rights = current.person.rights(row.get('namespace_id'))
+            if rights['can_read'] or mode(config) != 'enforce':
+                result.append({**row, **rights})
+        return result
 
     def upload_fields(body: dict) -> dict:
         if not isinstance(body, dict):
@@ -164,30 +186,40 @@ def register(app, config):
             'can_write': 'file.write' in current.permissions,
             'can_delete': 'file.delete' in current.permissions,
             'can_manage_quota': 'quota.manage' in current.permissions,
-            'spaces': stats['spaces'],
+            'spaces': shown(current, stats['spaces']),
             'usage': {key: value for key, value in stats.items() if key != 'spaces'},
             'limits': {'max_file_bytes': MAX_FILE_SIZE, 'inline_put_bytes': INLINE_PUT_LIMIT},
         }
 
     @app.get('/api/files/spaces')
     def spaces(request: Request):
-        identity(request, 'file.read')
-        return store.spaces()
+        return shown(identity(request, 'file.read'), store.spaces())
 
     @app.post('/api/files/spaces')
     def create_space(request: Request, body: dict = Body(...)):
         current = identity(request, 'quota.manage')
-        return store.save_space(body, actor=current.actor, actor_kind=current.actor_kind)
+        from agent_base import namespaces as ns
+        from .scope import check_person
+        body = dict(body) if isinstance(body, dict) else body
+        namespace = body.pop('namespace_id', None) if isinstance(body, dict) else None
+        if namespace is None:
+            namespace = ns.default_domain_id(ns.control_store(config))
+        if current.person is not None:
+            check_person(config, store, current.person, 'quota.manage', namespace, current.actor)
+        return store.save_space(body, actor=current.actor, actor_kind=current.actor_kind,
+                                namespace_id=namespace)
 
     @app.put('/api/files/spaces/{space_id}')
     def update_space(space_id: str, request: Request, body: dict = Body(...)):
         current = identity(request, 'quota.manage')
+        guard(current, 'quota.manage', space=space_id)
         return store.save_space(body, space_id, current.actor, current.actor_kind)
 
     @app.post('/api/files/uploads')
     def create_upload(request: Request, body: dict = Body(...)):
         current = identity(request, 'file.write')
         value = upload_fields(body)
+        guard(current, 'file.write', space=value.get('space'))
         created = store.upload_start(
             value.get('space'), value.get('path'), value.get('size'), value.get('mime'),
             value.get('sha256'), value.get('idempotency_key'), current.actor, current.actor_kind,
@@ -240,6 +272,7 @@ def register(app, config):
     @app.put('/api/files/content')
     async def put_content(request: Request, space: str, path: str, mime: str | None = None):
         current = identity(request, 'file.write')
+        guard(current, 'file.write', space=space)
         size = _integer_header(request, 'Content-Length', required=False)
         if size is not None and size > INLINE_PUT_LIMIT:
             raise FileHubError('Single-shot uploads are limited to 32 MiB; use an upload session',
@@ -272,13 +305,14 @@ def register(app, config):
     @app.get('/api/files')
     def files(request: Request, space: str, query: str = '', prefix: str = '',
               offset: int = 0, limit: int = 50):
-        identity(request, 'file.read')
+        guard(identity(request, 'file.read'), 'file.read', space=space)
         return store.list_files(space, query, prefix, offset, limit)
 
     @app.get('/api/files/{file_id}/download')
     def download(file_id: str, request: Request, inline: str | None = None,
                  verify: str | None = None):
         current = identity(request, 'file.read')
+        guard(current, 'file.read', file_id=file_id)
         metadata = store.stat(file_id=file_id)
         headers = download_headers(metadata, inline=inline == '1')
         if etag_matches(request.headers.get('if-none-match'), headers['ETag']):
@@ -306,12 +340,13 @@ def register(app, config):
 
     @app.get('/api/files/{file_id}')
     def file(file_id: str, request: Request):
-        identity(request, 'file.read')
+        guard(identity(request, 'file.read'), 'file.read', file_id=file_id)
         return store.stat(file_id=file_id)
 
     @app.patch('/api/files/{file_id}')
     def move_file(file_id: str, request: Request, body: dict = Body(...)):
         current = identity(request, 'file.write')
+        guard(current, 'file.write', file_id=file_id)
         if not isinstance(body, dict) or set(body) != {'path'}:
             raise FileHubError('Exactly one path field is required', 400, 'invalid_path')
         return store.move(file_id, body['path'], current.actor, current.actor_kind)
@@ -319,4 +354,5 @@ def register(app, config):
     @app.delete('/api/files/{file_id}')
     def delete_file(file_id: str, request: Request):
         current = identity(request, 'file.delete')
+        guard(current, 'file.delete', file_id=file_id)
         return {'deleted': True, 'file': store.delete(file_id, current.actor, current.actor_kind)}

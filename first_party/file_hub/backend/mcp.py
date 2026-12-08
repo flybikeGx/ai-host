@@ -31,7 +31,7 @@ def definition(name, description, properties, required=()):
 
 
 TOOLS = [
-    definition('file_spaces', '列出所有可用空间、用量和配额；只读。', {}),
+    definition('file_spaces', '列出你可见的空间（按所属域划分）、用量和配额；只读。', {}),
     definition('file_list', '分页列出文件元数据，不返回正文。', {
         'space': STRING, 'query': STRING, 'prefix': STRING, 'offset': OFFSET,
         'limit': {'type': 'integer', 'minimum': 1, 'maximum': 100, 'default': 50}}, ('space',)),
@@ -128,9 +128,13 @@ def call(store, grant, name, arguments, base_url=None):
     args = dict(arguments)
     actor = grant.get('actor') or grant.get('agent_id') or 'agent'
     kind = grant.get('actor_kind') or 'agent'
+    from . import scope
+    scope.check_tool(store.config, store, grant, name, args)
     if name == 'file_spaces':
-        keys = ('id', 'slug', 'name', 'enabled', 'quota_bytes', 'used_bytes', 'reserved_bytes', 'file_count')
-        return bounded({'spaces': [{key: row[key] for key in keys} for row in store.spaces()
+        keys = ('id', 'slug', 'name', 'enabled', 'quota_bytes', 'used_bytes', 'reserved_bytes', 'file_count',
+                'namespace_id')
+        rows = scope.visible_spaces(store.config, grant.get('view'), store.spaces())
+        return bounded({'spaces': [{key: row.get(key) for key in keys} for row in rows
                                    if row['enabled']]}, 'spaces')
     if name == 'file_list':
         offset = args.get('offset', 0)

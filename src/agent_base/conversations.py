@@ -622,6 +622,7 @@ class Conversations:
                 self.event(turn_id, "turn.started", {"status": "running"})
                 env = runtime_environment(runtime, home / "dsh-home")
                 env.update(personal_env)
+                from .namespaces import principal_for_chat
                 if chat["target"] == "default":
                     from . import default_agent
                     prompt = default_agent.prepare_workspace(workspace) + "\n\n用户本轮消息：\n" + turn["user_text"]
@@ -630,7 +631,7 @@ class Conversations:
                     prompt = ServiceResolver(self.config).attach(
                         patch=patch, env=env, workspace=workspace, manifest=None, installation=None,
                         actor=default_agent.ACTOR, run_id=None, turn_id=turn_id, deadline=deadline,
-                        packages=False) + prompt
+                        packages=False, principal=principal_for_chat(self.config, chat, turn_id=turn_id)) + prompt
                     try:
                         default_agent.ensure_knowledge_binding(self.config)
                     except Exception:  # Knowledge is optional for this agent.
@@ -646,7 +647,8 @@ class Conversations:
                     from .service_resolver import ServiceResolver
                     prompt = ServiceResolver(self.config).attach(
                         patch=patch, env=env, workspace=workspace, manifest=None, installation=None,
-                        actor="admin", run_id=run_id, turn_id=turn_id, deadline=deadline) + prompt
+                        actor="admin", run_id=run_id, turn_id=turn_id, deadline=deadline,
+                        principal=principal_for_chat(self.config, chat, run_id=run_id, turn_id=turn_id)) + prompt
                 else:
                     job = self.store.get(run_id)
                     self.store.update(run_id, workspace=str(workspace), started_at=time.time(), deadline=deadline, session_status="starting")
@@ -661,7 +663,9 @@ class Conversations:
                     from .service_resolver import ServiceResolver
                     prompt = ServiceResolver(self.config).attach(
                         patch=patch, env=env, workspace=workspace, manifest=item["manifest"],
-                        installation=item, run_id=run_id, turn_id=turn_id, deadline=deadline) + prompt
+                        installation=item, run_id=run_id, turn_id=turn_id, deadline=deadline,
+                        principal=principal_for_chat(self.config, chat, run_id=run_id, turn_id=turn_id,
+                                                     installation=item)) + prompt
                     self.store.update(run_id, status="running")
                 from first_party.knowledge.backend.service import attach
                 actor = chat['target'] if chat['target'] in ('admin', 'default') else 'repo:' + item['repo_id']

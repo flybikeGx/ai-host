@@ -265,7 +265,7 @@ class MCPDiscovery:
             "reason": "文件中转站由平台按 Run/Turn 自动挂载，不开放通用授权端点" if status == "running"
                       else "文件中转站当前不可用；可由 agent-base filehub start 显式启动",
             "usage": {"headers": {"Authorization": "Bearer <Run/Turn 短期授权>"},
-                      "notes": "所有执行入口共享同一服务与空间，本期无 Agent 隔离；大文件走返回的 data URL"},
+                      "notes": "空间按 Agent 域划分，grant 携带命名空间视图；大文件走返回的 data URL"},
         }]
 
     def well_known(self) -> dict:

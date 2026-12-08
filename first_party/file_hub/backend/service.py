@@ -69,6 +69,18 @@ class FileHubService:
         else:
             registry.installations.disable(package)
 
+    def sync_namespaces(self):
+        """Keep spaces aligned with domain namespaces; never blocks the service."""
+        if not self.legacy_root:
+            return []
+        try:
+            from .scope import sync
+            return sync(self.config)
+        except Exception:  # noqa: BLE001 - namespace upkeep must not stop file service
+            import logging
+            logging.getLogger(__name__).warning('File Hub namespace sync failed', exc_info=True)
+            return []
+
     def enable(self):
         """Enable the package record, clear the stop marker and start the service."""
         (self.root / 'disabled').unlink(missing_ok=True)
@@ -111,6 +123,7 @@ class FileHubService:
         return result
 
     def ensure(self, explicit=False):
+        self.sync_namespaces()
         with installation_lock(self.root / 'service.lock', 30):
             if not self.enabled and not explicit:
                 raise ValueError('文件中转站已在配置中停用')
