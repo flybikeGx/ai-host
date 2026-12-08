@@ -26,8 +26,9 @@ from starlette.responses import JSONResponse
 from starlette.routing import Route
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
-if (REPO_ROOT / "src").is_dir() and str(REPO_ROOT / "src") not in sys.path:
-    sys.path.insert(0, str(REPO_ROOT / "src"))
+for entry in (REPO_ROOT / "src", REPO_ROOT):
+    if entry.is_dir() and str(entry) not in sys.path:
+        sys.path.insert(0, str(entry))
 
 
 def _verify_bearer(control: str | None, header: str) -> bool:
@@ -36,6 +37,16 @@ def _verify_bearer(control: str | None, header: str) -> bool:
     token = header.removeprefix("Bearer ")
     if secrets.compare_digest(token, control):
         return True
+    key_file = os.environ.get("AGENT_BASE_NAMESPACE_PUBLIC_KEY")
+    if key_file and token.count(".") == 2 and not token.startswith("v1."):
+        # Per-domain packages receive the Ed25519 v2 view grant; claims["view"]
+        # lists the namespaces this caller may use (see the namespace SDK).
+        from first_party._shared.python.namespaces import NamespaceDenied, verify_grant as verify_view
+        try:
+            verify_view(token, Path(key_file).read_bytes())
+            return True
+        except (NamespaceDenied, OSError):
+            return False
     try:
         from agent_base.mcp_runtime import verify_grant
         verify_grant(control, token)

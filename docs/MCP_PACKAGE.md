@@ -159,6 +159,7 @@ permissions:
 | `frontend` | 否 | 省略表示无人类前端，见 4.4 |
 | `installation` | 否 | 安装策略，见 4.5；缺省按“需显式安装、保留数据” |
 | `permissions` | 是 | 权限边界，见 4.6 |
+| `namespaces` | 否 | 数据按 Agent 域划分，见 4.7；省略 = `mode: none`（全局） |
 
 ### 4.3 `service`
 
@@ -218,6 +219,32 @@ permissions:
 | `service_tools` | MCP 工具名数组；是能力声明，不是授权；实际调用仍按现有绑定/grant 校验 |
 
 前端永远不直接访问数据根或数据库，只经同源 HTTP API；服务凭证、SQLite 文件、blob 目录不得进入浏览器。第三方包不得读取主应用 cookie 或本地存储。
+
+### 4.7 `namespaces`（按域划分数据）
+
+完整模型见 [MCP 域命名空间权限方案](McpNamespaceDesign.md)。每个治理域在包上对应一个命名空间（id = 域 id），另有 `platform` 公共命名空间。
+
+```yaml
+namespaces:
+  mode: per-domain            # none（默认）| per-domain
+  platform_namespace: true
+  tool_rights: {notes_add: write, notes_list: read}   # 只能引用 health.expected_tools
+  permission_rights: {write: [notes.write]}           # 可选：治理权限 → 人类在该域的 write/manage
+  sync: {path: /namespaces/sync}                      # 可选：接收平台推送
+```
+
+| 平台提供 | 说明 |
+| --- | --- |
+| 启动环境 | `AGENT_BASE_NAMESPACE_PUBLIC_KEY`（Ed25519 公钥 PEM 路径）、`AGENT_BASE_NAMESPACE_MODE`（`shadow`/`enforce`）、有 Web 服务时 `AGENT_BASE_PLATFORM_URL` |
+| Agent 授权 | `Authorization: Bearer <v2 视图授权>`：compact JWS（`typ: agent-base-ns+jwt`，`alg: EdDSA`，`aud` = 包 id），载荷 `view = {home, namespaces: {ns: [rights]}}` |
+| `GET /api/mcp/v1/keys` | 公钥集合 |
+| `GET /api/mcp/v1/packages/{id}/namespaces` | 命名空间注册表，`ETag` = revision；用包的 `service-token` 认证 |
+| `POST /api/mcp/v1/grants/introspect` | `{package_id, token}` → `{active, view}`；写操作在 enforce 下应实时复核 |
+| 推送 `POST <sync.path>` | 包健康后与域变化时推送注册表；用 `service-token` 认证，返回 `{applied_revision}` |
+
+包端用自包含 SDK `first_party/_shared/python/namespaces.py`（不依赖 `agent_base`，第三方直接拷贝）：`verify_grant`、`resolve`（`namespace` 参数 id/code → id，缺省 home，Admin 必须显式）、`require`、`Enforcer`（shadow 只回调审计、enforce 抛 404/403）、`PlatformClient`（注册表拉取、推送接收、introspect 短缓存）。视图外对象一律 404 `namespace_not_found`，权限不足 403 `namespace_forbidden`。
+
+强制开关归运营方：配置 `[namespaces] enforce = ["包 id", ...]` 或 `"all"`，未列出的包为 shadow（行为不变，记录 `namespace.shadow_deny`）；切换后需重启包进程。enforce 下包应拒绝不带视图的旧 v1 授权。参考实现：`examples/mcp-packages/echo_panel`（第三方）与 `first_party/info_board`。
 
 ## 5. 安装状态与生命周期
 
@@ -281,7 +308,7 @@ D1 只定义接口与状态；进程管理在 D2（知识库试点）实现，D3
 
 ## 8. 权限与安全边界
 
-- **授权不搬家**：Agent 工具授权继续由 `ServiceCatalog` 绑定、知识 grant、文件枢纽 scope 管理；包清单只声明“需要什么能力”，不直接授予。
+- **授权不搬家**：Agent 工具授权继续由 `ServiceCatalog` 绑定、知识 grant、文件枢纽 scope 管理；包清单只声明“需要什么能力”，不直接授予。声明 `namespaces.mode: per-domain` 的包另由平台按域计算视图并签发 v2 授权（4.7）。
 - **会话**：第一方前端使用同源 HttpOnly cookie（`agent_base_session`），沿用 `web_auth`/`AuthShell` 的登录与工作区校验；第三方使用短期能力票据，见 MCP_FRONTEND。
 - **权限名**：`permissions.api` 使用现有治理权限名（`file.read` 等）或新增的包内只读/写权限；服务端按路由逐项校验，前端隐藏按钮不作为安全边界。
 - **凭证**：服务控制凭证由平台生成，放 `<data>/service-token`（0600），只用于健康探测和平台→服务调用；不进入前端、日志、清单或资源目录。

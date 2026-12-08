@@ -3,6 +3,13 @@
 Demonstrates that an external package outside ``first_party/`` follows the exact
 same ``mcp.yaml`` manifest, ``agent-base mcp install <path>`` lifecycle, loopback
 control-token auth, browser Origin guard, and data-retention semantics.
+
+It is also the reference for per-domain namespaces from a third party
+(docs/McpNamespaceDesign.md §4): notes belong to a namespace; the platform's
+Ed25519 v2 view grant is verified with the public key only, through the
+self-contained SDK (``first_party/_shared/python/namespaces.py``, which a real
+third-party package vendors); the namespace registry arrives by push on
+``/namespaces/sync``.
 """
 from __future__ import annotations
 
@@ -26,8 +33,11 @@ from starlette.responses import JSONResponse
 from starlette.routing import Route
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
-if (REPO_ROOT / "src").is_dir() and str(REPO_ROOT / "src") not in sys.path:
-    sys.path.insert(0, str(REPO_ROOT / "src"))
+for entry in (REPO_ROOT / "src", REPO_ROOT):
+    if entry.is_dir() and str(entry) not in sys.path:
+        sys.path.insert(0, str(entry))
+
+from first_party._shared.python import namespaces as sdk  # noqa: E402  (vendor this file)
 
 
 class NoteStore:
@@ -40,40 +50,56 @@ class NoteStore:
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
                 text TEXT NOT NULL,
                 created REAL NOT NULL)""")
+            if "namespace_id" not in {row[1] for row in conn.execute("PRAGMA table_info(notes)")}:
+                conn.execute(f"ALTER TABLE notes ADD COLUMN namespace_id TEXT NOT NULL DEFAULT '{sdk.PLATFORM}'")
 
-    def add(self, text: str) -> dict:
+    def add(self, text: str, namespace: str = sdk.PLATFORM) -> dict:
         text = text.strip()
         if not text or len(text) > 500:
             raise ValueError("note text 必须是 1–500 字符")
         now = time.time()
         with sqlite3.connect(self.db) as conn:
-            cursor = conn.execute("INSERT INTO notes(text, created) VALUES(?, ?)", (text, now))
+            cursor = conn.execute("INSERT INTO notes(text, created, namespace_id) VALUES(?, ?, ?)",
+                                  (text, now, namespace))
             note_id = cursor.lastrowid
-        return {"id": note_id, "text": text, "created": now}
+        return {"id": note_id, "text": text, "created": now, "namespace_id": namespace}
 
-    def list(self, limit: int = 20) -> list[dict]:
+    def list(self, limit: int = 20, namespaces: list[str] | None = None) -> list[dict]:
         limit = max(1, min(int(limit), 50))
+        where, args = "", []
+        if namespaces is not None:
+            where = "WHERE namespace_id IN (" + ",".join("?" * len(namespaces)) + ")" if namespaces else "WHERE 0"
+            args = list(namespaces)
         with sqlite3.connect(self.db) as conn:
             rows = conn.execute(
-                "SELECT id, text, created FROM notes ORDER BY id DESC LIMIT ?", (limit,)
-            ).fetchall()
-        return [{"id": row[0], "text": row[1], "created": row[2]} for row in rows]
+                f"SELECT id, text, created, namespace_id FROM notes {where} ORDER BY id DESC LIMIT ?",
+                (*args, limit)).fetchall()
+        return [{"id": row[0], "text": row[1], "created": row[2], "namespace_id": row[3]} for row in rows]
 
     def count(self) -> int:
         with sqlite3.connect(self.db) as conn:
             return int(conn.execute("SELECT COUNT(*) FROM notes").fetchone()[0])
 
 
-def _verify_bearer(control: str, header: str) -> bool:
+def _grant(control: str, header: str, enforcer: sdk.Enforcer) -> dict | None:
+    """Caller identity and view; ``None`` when the credential is not accepted."""
     token = header.removeprefix("Bearer ")
     if secrets.compare_digest(token, control):
-        return True
+        return {"actor": "operator", "view": None}
+    key_file = os.environ.get("AGENT_BASE_NAMESPACE_PUBLIC_KEY")
+    if key_file and token.count(".") == 2 and not token.startswith("v1."):
+        try:
+            claims = sdk.verify_grant(token, Path(key_file).read_bytes(), audience="echo-panel")
+        except (sdk.NamespaceDenied, OSError):
+            return None
+        return {"actor": claims["sub"].get("id"), "view": claims["view"]}
+    if enforcer.enforcing:
+        return None  # legacy grants carry no view
     try:
         from agent_base.mcp_runtime import verify_grant
-        verify_grant(control, token)
-        return True
+        return {**verify_grant(control, token), "view": None}
     except (ImportError, ValueError):
-        return False
+        return None
 
 
 def application(data: Path):
@@ -86,6 +112,10 @@ def application(data: Path):
 
     server = Server("echo-panel")
     manager = StreamableHTTPSessionManager(server, json_response=True, stateless=True)
+    enforcer = sdk.Enforcer(on_shadow_deny=lambda event: print("namespace.shadow_deny",
+                                                               json.dumps(event, ensure_ascii=False),
+                                                               file=sys.stderr))
+    platform = sdk.PlatformClient("echo-panel", control)
 
     @server.list_tools()
     async def list_tools():
@@ -98,13 +128,14 @@ def application(data: Path):
             ),
             types.Tool(
                 name="panel_note_add",
-                description="保存一条持久便签",
-                inputSchema={"type": "object", "properties": {"text": {"type": "string"}},
+                description="保存一条持久便签到命名空间（默认你所在的域）",
+                inputSchema={"type": "object", "properties": {"text": {"type": "string"},
+                                                              "namespace": {"type": "string"}},
                              "required": ["text"], "additionalProperties": False},
             ),
             types.Tool(
                 name="panel_note_list",
-                description="列出最近保存的便签",
+                description="列出你可见命名空间里最近保存的便签",
                 inputSchema={"type": "object", "properties": {"limit": {"type": "integer"}},
                              "additionalProperties": False},
             ),
@@ -113,12 +144,24 @@ def application(data: Path):
     @server.call_tool()
     async def call_tool(name: str, arguments: dict):
         try:
+            caller = _grant(control, server.request_context.request.headers.get("authorization", ""),
+                            enforcer) or {"view": {}}
+            view = caller["view"]
             if name == "panel_echo":
                 payload = {"echo": str(arguments["text"]), "package": "echo-panel"}
             elif name == "panel_note_add":
-                payload = store.add(str(arguments["text"]))
+                namespace = arguments.get("namespace") or sdk.PLATFORM
+                if view is not None:
+                    try:
+                        namespace = sdk.resolve(view, arguments.get("namespace"), registry=platform.registry())
+                    except sdk.NamespaceDenied:
+                        if enforcer.enforcing:
+                            raise
+                enforcer.require(view, namespace, "write", tool=name)
+                payload = store.add(str(arguments["text"]), namespace)
             elif name == "panel_note_list":
-                payload = {"items": store.list(arguments.get("limit", 20))}
+                visible = sdk.visible(view) if view is not None and enforcer.enforcing else None
+                payload = {"items": store.list(arguments.get("limit", 20), visible)}
             else:
                 raise ValueError(f"未知工具：{name}")
             return [types.TextContent(type="text", text=json.dumps(payload, ensure_ascii=False))]
@@ -136,11 +179,18 @@ def application(data: Path):
     async def health(request):
         return JSONResponse({"ok": True, "pid": os.getpid(), "stats": {"notes": store.count()}})
 
+    async def namespaces_sync(request):
+        try:
+            return JSONResponse(platform.accept(await request.json()))
+        except (sdk.NamespaceDenied, ValueError) as error:
+            return JSONResponse({"error": str(error)}, status_code=400)
+
     class Endpoint:
         async def __call__(self, scope, receive, send):
             await manager.handle_request(scope, receive, send)
 
     app = Starlette(routes=[Route("/health", health),
+                            Route("/namespaces/sync", namespaces_sync, methods=["POST"]),
                             Route("/mcp", Endpoint(), methods=["GET", "POST", "DELETE"])],
                     lifespan=lifespan)
 
@@ -151,10 +201,10 @@ def application(data: Path):
                 if request.headers.get("origin"):
                     return await JSONResponse({"error": "MCP 不接受浏览器来源"}, status_code=403)(scope, receive, send)
                 auth = request.headers.get("authorization", "")
-                if request.url.path == "/health":
+                if request.url.path in ("/health", "/namespaces/sync"):
                     if not secrets.compare_digest(auth, "Bearer " + control):
                         return await JSONResponse({"error": "需要服务凭证"}, status_code=401)(scope, receive, send)
-                elif not _verify_bearer(control, auth):
+                elif _grant(control, auth, enforcer) is None:
                     return await JSONResponse({"error": "授权无效或已过期"}, status_code=401)(scope, receive, send)
             await app(scope, receive, send)
 

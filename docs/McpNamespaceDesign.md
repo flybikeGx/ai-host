@@ -1,6 +1,6 @@
 # MCP 域命名空间权限方案
 
-状态：2026-12-08 已批准，§10 全部采用建议项；按 §8 分期在 develop 分支实施。本文提出把所有 MCP（第一方与第三方）的数据访问统一到“治理域 → MCP 命名空间”的模型上，并给出平台对 MCP 的通用接口契约、各第一方包的落地方式、迁移与分期。
+状态：2026-12-08 已批准，§10 全部采用建议项；P0–P4 已在 develop 分支实施（实施中的调整见 §11）。本文提出把所有 MCP（第一方与第三方）的数据访问统一到“治理域 → MCP 命名空间”的模型上，并给出平台对 MCP 的通用接口契约、各第一方包的落地方式、迁移与分期。
 
 ## 0. 目标与非目标
 
@@ -88,8 +88,9 @@ namespaces:
     knowledge_submit: write
   sync:                     # 可选：平台主动推送命名空间期望状态
     path: /namespaces/sync
-  enforce: shadow           # shadow | enforce（迁移开关，见 §7）
 ```
+
+强制开关不在清单里，由运营方在平台配置中决定（见 §11）：`[namespaces] enforce = ["knowledge", ...]` 或 `"all"`。
 
 - `mode: none` 的包保持现状（全局、署名 grant），第三方包按需迁移。
 - `tool_rights` 让平台在挂载时，对视图中最高权限不足的主体隐藏写工具（与 `deployment_gateway` 过滤工具的方式一致）；MCP 仍必须逐次校验，平台过滤不是唯一防线。
@@ -197,7 +198,7 @@ Authorization: Bearer <平台→包控制凭据>
 ## 7. 迁移与兼容
 
 1. **只打标签，不搬数据**：存量对象加 `namespace_id`，数据位置不变。
-2. **影子模式（shadow）**：每个包先以 `enforce: shadow` 运行。视图照常计算、照常签发，MCP 记录“若强制将被拒绝”的审计事件但不拒绝。评审审计后切 `enforce`。
+2. **影子模式（shadow）**：每个包先以 shadow 运行（配置 `[namespaces] enforce` 未列出即 shadow）。视图照常计算、照常签发，MCP 记录“若强制将被拒绝”的审计事件但不拒绝。评审审计后切 `enforce`。
 3. **存量归属**（决策点 3）：给出与 `scripts/migrate_permission_legacy.py` 同风格的迁移脚本，默认只出报告，`--apply` 前做 SQLite 备份；归属映射可由管理员逐项调整。
 4. **兼容**：`mode: none` 的包继续接受 v1 grant；包切到 `enforce` 后拒绝 v1。
 5. **回滚**：把包切回 `shadow` 即恢复旧行为，命名空间标签保留无害。
@@ -235,3 +236,18 @@ Authorization: Bearer <平台→包控制凭据>
 | 6 | grant 签名 | 沿用每包 HMAC / 改 Ed25519 公钥 | **Ed25519**，第三方只能验签 |
 | 7 | 域停用后的命名空间 | 只读 / 不可见 | **只读**，便于导出和审计 |
 | 8 | Admin Agent 写操作 | 允许默认 home / 必须显式指定命名空间 | **必须显式** |
+
+## 11. 实施记录与调整（2026-12-08）
+
+| 项 | 实施 |
+|---|---|
+| 强制开关 | 从清单字段改为运营配置 `[namespaces] enforce`（包 id 列表或 `"all"`），默认全部 shadow。理由：是否强制是部署方的迁移决定，不应由包作者写死；回滚只改配置不改包。 |
+| 平台模块 | `src/agent_base/namespaces.py`：注册表、视图（§3）、Ed25519 签名与公钥、introspect、推送、`/api/mcp/v1/*` 路由、`principal_for_actor`（把 `admin` / `default` / `repo:` / `agent:` 与对话轮次映射到主体）。 |
+| 包 SDK | `first_party/_shared/python/namespaces.py`，自包含，不依赖 `agent_base`。 |
+| 文件中转站 | 空间 `namespace_id`；存量空间归默认域，每个活跃域自动一个空间（slug = 域 code）。Agent 授权仍是包内不透明 grant，视图写入 grant 定义；人类 API 在空间所属域逐项检查权限。 |
+| 知识库 | 项目表新增列名为 `domain_id`（表本身叫 `namespaces`，避免同名混淆），值即平台命名空间 id。所有签发路径（兼容路径与共享内置部署）都与视图求交；enforce 下 Default Agent 每轮取会话域内可读项目。 |
+| 新治理权限 | `knowledge.write`、`knowledge.admin`（授予 `domain_admin` 与 `platform_admin`），对已有数据库由附加式升级补齐，不覆盖管理员对既有权限的调整。工作区管理员保留全部知识库写权限。 |
+| 信息台 | 首个使用公开 v2 授权的第一方包；存量帖子归 `platform`；enforce 下写操作实时 introspect，拒绝 v1 授权。 |
+| 第三方 | `examples/mcp-packages/echo_panel` 只用 SDK、公钥和推送即可按域隔离便签（端到端测试 `tests/test_namespaces.py`）。 |
+| 未做 | P5 跨域共享（可选）。§7.3 的独立迁移脚本未单独提供：归属打标在各包启动 / 签发时自动执行并写审计，结果可在审计中逐条核对。 |
+

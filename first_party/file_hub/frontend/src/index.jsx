@@ -332,7 +332,9 @@ export default function FilesPage({token,onOpenNav}){
   useEffect(()=>()=>{for(const controller of downloadAbort.current.values())controller.abort();},[]);
 
   const currentSpace=(status?.spaces||[]).find(item=>item.slug===space)||null;
-  const canWrite=!!status?.can_write,canDelete=!!status?.can_delete,canManage=!!status?.can_manage_quota;
+  // Rights are per domain: a space reports its own can_* flags when the account is domain-scoped.
+  const spaceRight=key=>currentSpace&&key in currentSpace?!!currentSpace[key]:!!status?.[key];
+  const canWrite=spaceRight('can_write'),canDelete=spaceRight('can_delete'),canManage=spaceRight('can_manage_quota');
   const maxFile=status?.limits?.max_file_bytes||10*GIB;
 
   const visible=useMemo(()=>{

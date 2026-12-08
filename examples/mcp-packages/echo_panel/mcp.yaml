@@ -48,6 +48,17 @@ installation:
   uninstall: keep-data
   requires_agent_base: ">=0.1.0"
 
+# Per-domain data: each note belongs to one namespace (a domain, or platform).
+namespaces:
+  mode: per-domain
+  platform_namespace: true
+  tool_rights:
+    panel_echo: read
+    panel_note_add: write
+    panel_note_list: read
+  sync:
+    path: /namespaces/sync
+
 permissions:
   anonymous: false
   session: capability-token

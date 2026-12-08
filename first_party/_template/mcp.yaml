@@ -48,6 +48,14 @@ installation:
   uninstall: keep-data
   requires_agent_base: ">=0.1.0"
 
+# 数据按 Agent 域划分时取消注释（docs/McpNamespaceDesign.md §4）：每个域一个
+# namespace，平台签发带视图的 v2 授权，包用 first_party/_shared/python/namespaces.py 校验。
+# namespaces:
+#   mode: per-domain
+#   platform_namespace: true
+#   tool_rights: {echo: read}
+#   sync: {path: /namespaces/sync}
+
 permissions:
   anonymous: false
   session: same-origin-cookie

@@ -196,3 +196,53 @@ def test_enforcement_is_operator_configured(config):
     assert ns.enforcement(config, "file-hub") == "enforce" and ns.enforcement(config, "knowledge") == "shadow"
     config.namespaces = {"enforce": "all"}
     assert ns.enforcement(config, "knowledge") == "enforce"
+
+
+def test_third_party_package_keeps_domains_apart_end_to_end(gov, config):
+    """echo-panel (outside first_party) uses only the SDK, public key and push."""
+    import asyncio
+    import json
+
+    import httpx
+    from mcp import ClientSession
+    from mcp.client.streamable_http import streamable_http_client
+
+    from agent_base.config import PROJECT
+    from agent_base.mcp_packages import Installations, load_package
+    from agent_base.mcp_runtime import PackageRuntime
+
+    config.namespaces = {"enforce": ["echo-panel"]}
+    package = load_package(PROJECT / "examples" / "mcp-packages" / "echo_panel")
+    Installations(config.data / "mcp").install(package)
+    runtime = PackageRuntime(config, package)
+    status = runtime.ensure()
+    policy = ns.parse_policy(package.manifest["namespaces"])
+    assert policy.per_domain and policy.sync_path == "/namespaces/sync"
+
+    def grant(domain_id):
+        principal = ns.Principal("agent", "repo:" + domain_id[:6], agent="repo", domain_id=domain_id)
+        return ns.issue_view_grant(config, "echo-panel", principal,
+                                   ns.view_for(gov["store"], principal, policy), expires=time.time() + 60)
+
+    async def session(token, calls):
+        async with httpx.AsyncClient(headers={"Authorization": "Bearer " + token}, trust_env=False) as client:
+            async with streamable_http_client(status["endpoint"], http_client=client) as streams:
+                async with ClientSession(streams[0], streams[1]) as connection:
+                    await connection.initialize()
+                    results = []
+                    for name, arguments in calls:
+                        result = await connection.call_tool(name, arguments)
+                        results.append((result.isError, json.loads(result.content[0].text)))
+                    return results
+
+    try:
+        assert ns.sync_state(config)["echo-panel"]["error"] is None
+        finance = asyncio.run(session(grant(gov["finance"]), [
+            ("panel_note_add", {"text": "财务便签"}),
+            ("panel_note_add", {"text": "越界", "namespace": "default"})]))
+        assert finance[0] == (False, finance[0][1]) and finance[0][1]["namespace_id"] == gov["finance"]
+        assert finance[1][0] is True  # default is outside the finance view
+        default = asyncio.run(session(grant(gov["default"]), [("panel_note_list", {})]))
+        assert default[0][1]["items"] == []
+    finally:
+        runtime.stop()
