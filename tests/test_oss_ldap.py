@@ -83,8 +83,21 @@ def test_parse_ldap_empty_disables():
 
 def test_parse_ldap_host_and_base_dn_with_defaults():
     assert parse_ldap({"host": "china.huawei.com", "base_dn": "DC=china,DC=huawei,DC=com"}) == {
-        "host": "china.huawei.com", "base_dn": "DC=china,DC=huawei,DC=com",
-        "port": 389, "use_ssl": False}
+        "backend": "auto", "host": "china.huawei.com",
+        "base_dn": "DC=china,DC=huawei,DC=com", "port": 389, "use_ssl": False}
+
+
+def test_parse_ldap_backend_switch():
+    # 显式 mock 无需 host
+    assert parse_ldap({"backend": "mock"}) == {"backend": "mock"}
+    # 显式 ado/ldap 必须有 host
+    with pytest.raises(ValueError, match="host"):
+        parse_ldap({"backend": "ado"})
+    with pytest.raises(ValueError, match="host"):
+        parse_ldap({"backend": "ldap"})
+    # 非法 backend
+    with pytest.raises(ValueError, match="backend"):
+        parse_ldap({"host": "h", "base_dn": "dc", "backend": "nope"})
 
 
 def test_parse_ldap_requires_base_dn():
@@ -221,6 +234,19 @@ def test_select_directory_falls_back_to_empty_mock():
     assert directory.lookup_by_account("t00123123") is None
     assert directory.lookup_by_employee_id("00123123") is None
     assert select_directory(None) is not None
+
+
+def test_select_directory_backend_switch():
+    """backend 显式开关：mock/ldap 直接命中；ado 在非 Windows（或 host 为空）回落 Mock。"""
+    from agent_base.sso import AdLdapDirectory
+
+    assert isinstance(select_directory({"backend": "mock"}), MockDirectory)
+    assert isinstance(select_directory({"backend": "ldap", "host": "h", "base_dn": "dc"}),
+                      AdLdapDirectory)
+    # ado：非 Windows 上不选 ADO（构造会走防护），安全回落空 Mock
+    assert isinstance(select_directory({"backend": "ado", "host": "h", "base_dn": "dc"}),
+                      MockDirectory)
+    assert isinstance(select_directory({"backend": "ado"}), MockDirectory)  # host 为空不选 ADO
 
 
 def test_ado_directory_guarded_on_non_windows():

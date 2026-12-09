@@ -13,7 +13,7 @@ OSS 登录后 `getUserDetail` 只回工号（`w3account`，即域账号），部
 
 - `displayName` —— 姓名
 - `sn` —— 工号（8 位数字）
-- `department` —— 部门
+- `physicalDeliveryOfficeName` —— 部门
 
 ## 2. 前置条件
 
@@ -48,8 +48,9 @@ RESULT: EmployeeInfo(display_name='王伟', employee_id='00123123', department='
 2. **过滤**：域账号 `(&(objectClass=user)(sAMAccountName={账号}))`；
    工号 `(&(objectClass=user)(sn={工号}))`。若 `sn` 不是工号（例如工号在别的属性），
    改 `lookup_by_account` / `lookup_by_employee_id` 里的属性名。
-3. **返回字段**：`AdoDirectory.ATTRS = ("displayName", "sn", "department")` 与
-   `_search` 里的取值一一对应。若部门字段不叫 `department`，改 `ATTRS` 与取值。
+3. **返回字段**：`AdoDirectory.ATTRS = ("displayName", "sn", "physicalDeliveryOfficeName")`
+   与 `_search` 里的取值一一对应（部门属性是 `physicalDeliveryOfficeName`，不是
+   `department`）。若内网属性名有差异，改 `ATTRS` 与取值。
 4. **认证**：`connect()` 里 `conn.Open()` 不带凭据即走集成认证。若内网要求显式绑定
    （极少见），改 `connect()` 的 connection string；正常无需改。
 5. **分页**：`cmd.Properties["Page Size"] = 1000`，单条查询无需调。

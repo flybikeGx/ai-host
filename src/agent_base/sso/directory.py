@@ -78,6 +78,10 @@ def _first(value) -> str:
     return str(value or "")
 
 
+# AD 目录里「部门」的属性名（不是 department，内网实测用 physicalDeliveryOfficeName）。
+DEPT_ATTR = "physicalDeliveryOfficeName"
+
+
 def _pywin32_available() -> bool:
     """仅 Windows 且 pywin32 可导入时返回 True；mac/Linux 恒为 False。"""
     if os.name != "nt":
@@ -129,7 +133,7 @@ class MockDirectory:
 class AdLdapDirectory:
     """跨平台真实后端：``ldap3`` 匿名绑定，明文/SSL 可选。``ldap3`` 在 ``connect`` 时才导入。"""
 
-    ATTRS = ("displayName", "sn", "department")
+    ATTRS = ("displayName", "sn", DEPT_ATTR)
 
     def __init__(self, host: str, base_dn: str, *, port: int = 389,
                  use_ssl: bool = False, timeout: float = 10.0):
@@ -165,7 +169,7 @@ class AdLdapDirectory:
             return EmployeeInfo(
                 display_name=_first(attrs.get("displayName")),
                 employee_id=_first(attrs.get("sn")),
-                department=_first(attrs.get("department")),
+                department=_first(attrs.get(DEPT_ATTR)),
             )
         return None
 
@@ -183,7 +187,7 @@ class AdoDirectory:
     上测试**，验证交给内网 Windows 的探路脚本（``scripts/ado_probe/probe_ado.py``）。
     """
 
-    ATTRS = ("displayName", "sn", "department")
+    ATTRS = ("displayName", "sn", DEPT_ATTR)
 
     def __init__(self, host: str = "", base_dn: str = ""):
         if os.name != "nt":  # 防护：非 Windows 不得构造 ADO 后端
@@ -231,7 +235,7 @@ class AdoDirectory:
             return EmployeeInfo(
                 display_name=_first(fields("displayName").Value),
                 employee_id=_first(fields("sn").Value),
-                department=_first(fields("department").Value),
+                department=_first(fields(DEPT_ATTR).Value),
             )
         finally:
             rs.Close()
@@ -243,19 +247,38 @@ class AdoDirectory:
 
 
 def select_directory(ldap_config: dict | None = None) -> EmployeeDirectory:
-    """按环境自动选择目录后端。
+    """按 ``backend`` 开关与环境选择目录后端。
 
-    1. Windows 且 pywin32 可用 → ADO（集成认证）；
-    2. 配置了 ``[ldap].host`` → 标准 LDAP（ldap3，跨平台）；
-    3. 都不满足 → 回落空 ``MockDirectory``（不触网、无假数据，补全退化为无操作）。
+    ``backend``：``auto``（默认）/ ``ado`` / ``ldap`` / ``mock``。
+
+    - ``ado``：Windows 且 pywin32 可用、且配了 host 才选 ADO（host 为空不选 ADO）；
+    - ``ldap``：配了 host 才选 ldap3；
+    - ``mock``：显式空目录；
+    - ``auto``：Windows + pywin32 + host → ADO；配 host → ldap3；否则空 Mock。
     """
     ldap = ldap_config or {}
-    if os.name == "nt" and _pywin32_available():
-        return AdoDirectory(ldap.get("host", ""), ldap.get("base_dn", ""))
-    if ldap.get("host"):
-        return AdLdapDirectory(
-            ldap["host"], ldap.get("base_dn", ""),
-            port=ldap.get("port", 389), use_ssl=ldap.get("use_ssl", False))
+    backend = ldap.get("backend", "auto")
+    host = (ldap.get("host") or "").strip()
+    base_dn = (ldap.get("base_dn") or "").strip()
+    port = ldap.get("port", 389)
+    use_ssl = ldap.get("use_ssl", False)
+
+    def _ado_ok() -> bool:
+        # host 为空不选 ADO；非 Windows 由 AdoDirectory 构造防护兜底。
+        return bool(host) and os.name == "nt" and _pywin32_available()
+
+    if backend == "ado":
+        return AdoDirectory(host, base_dn) if _ado_ok() else MockDirectory({})
+    if backend == "ldap":
+        return (AdLdapDirectory(host, base_dn, port=port, use_ssl=use_ssl)
+                if host else MockDirectory({}))
+    if backend == "mock":
+        return MockDirectory({})
+    # auto
+    if _ado_ok():
+        return AdoDirectory(host, base_dn)
+    if host:
+        return AdLdapDirectory(host, base_dn, port=port, use_ssl=use_ssl)
     return MockDirectory({})
 
 

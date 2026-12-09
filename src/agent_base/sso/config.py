@@ -92,19 +92,30 @@ def parse_oss(raw) -> dict:
     return result
 
 
+LDAP_BACKENDS = ("auto", "ado", "ldap", "mock")
+
+
 def parse_ldap(raw) -> dict:
     """``[ldap]`` 配置解析：OSS 登录后查 AD 目录补部门/姓名。
 
-    匿名、明文（389）是内网现状；只要求 ``host``（启用开关）与 ``base_dn``。
+    匿名、明文（389）是内网现状；``host``（启用开关）与 ``base_dn`` 是真实后端
+    的必要项。``backend`` 显式指定后端：``auto``（默认，按环境自动选）/
+    ``ado`` / ``ldap`` / ``mock``。
     """
     if not isinstance(raw, dict):
         raise ValueError("ldap 必须是表")
-    unknown = set(raw) - {"host", "base_dn", "port", "use_ssl"}
+    unknown = set(raw) - {"host", "base_dn", "port", "use_ssl", "backend"}
     if unknown:
         raise ValueError(f"ldap 包含不支持的字段：{sorted(unknown)}")
+    backend = raw.get("backend", "auto")
+    if not isinstance(backend, str) or backend not in LDAP_BACKENDS:
+        raise ValueError(f"ldap.backend 必须是 {'/'.join(LDAP_BACKENDS)} 之一")
     host = raw.get("host")
     if host is None:
-        return {}
+        # 显式 mock 无需 host；ado/ldap 必须有 host；auto 无 host 视为未启用。
+        if backend in {"ado", "ldap"}:
+            raise ValueError("ldap.backend=ado/ldap 时必须配置 ldap.host")
+        return {"backend": backend} if backend == "mock" else {}
     if not isinstance(host, str) or not host or any(ch.isspace() for ch in host):
         raise ValueError("ldap.host 必须是非空且不含空白的主机名")
     base_dn = raw.get("base_dn")
@@ -116,4 +127,5 @@ def parse_ldap(raw) -> dict:
     use_ssl = raw.get("use_ssl", False)
     if not isinstance(use_ssl, bool):
         raise ValueError("ldap.use_ssl 必须是布尔值")
-    return {"host": host, "base_dn": base_dn.strip(), "port": port, "use_ssl": use_ssl}
+    return {"backend": backend, "host": host, "base_dn": base_dn.strip(),
+            "port": port, "use_ssl": use_ssl}
