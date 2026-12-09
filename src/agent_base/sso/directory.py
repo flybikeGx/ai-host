@@ -98,10 +98,15 @@ DEFAULT_DIRECTORY = {
 
 
 class MockDirectory:
-    """开发/测试用内存目录，实现同一接口，不触网、不承载真实凭据。"""
+    """开发/测试用内存目录，实现同一接口，不触网、不承载真实凭据。
+
+    ``MockDirectory()`` 使用演示目录（``DEFAULT_DIRECTORY``）；显式传 ``{}`` 得到
+    空目录（生产回落用，避免注入假数据）。
+    """
 
     def __init__(self, directory: dict | None = None):
-        self._directory = {k: dict(v) for k, v in (directory or DEFAULT_DIRECTORY).items()}
+        source = DEFAULT_DIRECTORY if directory is None else directory
+        self._directory = {k: dict(v) for k, v in source.items()}
 
     def connect(self) -> None:
         return None
@@ -237,12 +242,12 @@ class AdoDirectory:
             self._conn = None
 
 
-def select_directory(ldap_config: dict | None = None) -> EmployeeDirectory | None:
+def select_directory(ldap_config: dict | None = None) -> EmployeeDirectory:
     """按环境自动选择目录后端。
 
     1. Windows 且 pywin32 可用 → ADO（集成认证）；
     2. 配置了 ``[ldap].host`` → 标准 LDAP（ldap3，跨平台）；
-    3. 都不满足 → ``None``（不启用补全；测试/演示用 ``MockDirectory`` 显式构造）。
+    3. 都不满足 → 回落空 ``MockDirectory``（不触网、无假数据，补全退化为无操作）。
     """
     ldap = ldap_config or {}
     if os.name == "nt" and _pywin32_available():
@@ -251,7 +256,7 @@ def select_directory(ldap_config: dict | None = None) -> EmployeeDirectory | Non
         return AdLdapDirectory(
             ldap["host"], ldap.get("base_dn", ""),
             port=ldap.get("port", 389), use_ssl=ldap.get("use_ssl", False))
-    return None
+    return MockDirectory({})
 
 
 class IdentityEnricher:

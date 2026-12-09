@@ -12,12 +12,11 @@ from fastapi.responses import JSONResponse
 from .browser_login import OssProxyLoginManager, SqliteLoginStore
 
 
-def _build_enricher(config) -> "IdentityEnricher | None":
-    """按环境选择目录后端并构建补全器；无可用后端时返回 ``None``（不启用）。"""
+def _build_enricher(config) -> "IdentityEnricher":
+    """按环境选择目录后端并构建补全器；无可用后端时回落空 Mock（补全退化为无操作）。"""
     from .directory import IdentityEnricher, select_directory
 
-    directory = select_directory(getattr(config, "ldap", None) or {})
-    return IdentityEnricher(directory) if directory is not None else None
+    return IdentityEnricher(select_directory(getattr(config, "ldap", None) or {}))
 
 
 def register(app, browser, config) -> None:

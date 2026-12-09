@@ -20,6 +20,7 @@ dependencies = [
     { name = "ldap3" },
     { name = "mcp" },
     { name = "psutil" },
+    { name = "pywin32", marker = "sys_platform == 'win32'" },
     { name = "pyyaml" },
     { name = "uvicorn" },
 ]
@@ -38,6 +39,7 @@ requires-dist = [
     { name = "ldap3", specifier = ">=2.9.1" },
     { name = "mcp", specifier = ">=1.20,<2" },
     { name = "psutil", specifier = ">=6,<8" },
+    { name = "pywin32", marker = "sys_platform == 'win32'", specifier = ">=306" },
     { name = "pyyaml", specifier = ">=6,<7" },
     { name = "uvicorn", specifier = ">=0.30,<1" },
 ]

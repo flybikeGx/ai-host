@@ -214,10 +214,13 @@ def test_select_directory_picks_ldap_when_configured():
     assert isinstance(directory, AdLdapDirectory)
 
 
-def test_select_directory_returns_none_without_backend():
-    """无 [ldap].host 且非 Windows → None（不启用补全）。"""
-    assert select_directory({}) is None
-    assert select_directory(None) is None
+def test_select_directory_falls_back_to_empty_mock():
+    """无 [ldap].host 且非 Windows → 回落空 Mock（无假数据，补全退化为无操作）。"""
+    directory = select_directory({})
+    assert isinstance(directory, MockDirectory)
+    assert directory.lookup_by_account("t00123123") is None
+    assert directory.lookup_by_employee_id("00123123") is None
+    assert select_directory(None) is not None
 
 
 def test_ado_directory_guarded_on_non_windows():
