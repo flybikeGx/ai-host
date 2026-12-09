@@ -11,8 +11,8 @@ import json
 import httpx
 import pytest
 
-from agent_base.sso import (IdentityEnricher, MockLdapDirectory, account_to_employee_id,
-                            parse_ldap)
+from agent_base.sso import (IdentityEnricher, MockDirectory, account_to_employee_id,
+                            parse_ldap, select_directory)
 from agent_base.sso.browser_login import MemoryLoginStore, OssProxyLoginManager
 from agent_base.sso.config import DEFAULT_CLIENT_ID
 from agent_base.sso.mock_oss import create_app
@@ -44,7 +44,7 @@ def test_account_to_employee_id(account, expected):
 
 
 def test_escape_filter_neutralizes_ldap_specials():
-    from agent_base.sso.ldap_directory import escape_filter
+    from agent_base.sso.directory import escape_filter
     assert escape_filter("a*b(c)") == r"a\2ab\28c\29"
     assert escape_filter("t00123123") == "t00123123"
 
@@ -52,7 +52,7 @@ def test_escape_filter_neutralizes_ldap_specials():
 # ---- mock 目录与补全器 -----------------------------------------------------
 
 def test_mock_directory_lookup_by_account_and_employee_id():
-    directory = MockLdapDirectory()
+    directory = MockDirectory()
     emp = directory.lookup_by_account("t00123123")
     assert emp is not None
     assert (emp.display_name, emp.employee_id, emp.department) == ("王伟", "00123123", "平台部")
@@ -62,7 +62,7 @@ def test_mock_directory_lookup_by_account_and_employee_id():
 
 
 def test_enricher_account_primary_and_employee_id_fallback():
-    enricher = IdentityEnricher(MockLdapDirectory())
+    enricher = IdentityEnricher(MockDirectory())
     # 域账号主查命中
     out = enricher.enrich({"w3account": "t00123123"})
     assert out == {"name": "王伟", "department": "平台部", "employee_id": "00123123"}
@@ -117,7 +117,7 @@ def test_exchange_enriches_empty_department_and_name():
         store=MemoryLoginStore(),
         http_transport=httpx.MockTransport(
             _oss_http_handler({"w3account": "t00123123"})),   # 缺 department/name
-        enricher=IdentityEnricher(MockLdapDirectory()))
+        enricher=IdentityEnricher(MockDirectory()))
     started = manager.start()
     identity = manager.exchange(started["client_code"])
     assert identity["w3account"] == "t00123123"
@@ -132,7 +132,7 @@ def test_exchange_skips_enrich_when_department_and_name_present():
         store=MemoryLoginStore(),
         http_transport=httpx.MockTransport(
             _oss_http_handler({"w3account": "t00123123", "department": "已有部门", "name": "已有名"})),
-        enricher=IdentityEnricher(MockLdapDirectory()))
+        enricher=IdentityEnricher(MockDirectory()))
     started = manager.start()
     identity = manager.exchange(started["client_code"])
     # 两者都在 → 不触发补全，保持 getUserDetail 原值（目录里是「王伟/平台部」）。
@@ -169,7 +169,7 @@ def test_full_flow_against_live_mock_with_ldap_enrich():
     assert server.started
     try:
         manager = _manager(endpoint, store=MemoryLoginStore(),
-                           enricher=IdentityEnricher(MockLdapDirectory()))
+                           enricher=IdentityEnricher(MockDirectory()))
         started = manager.start()
 
         with httpx.Client(follow_redirects=False, timeout=10) as client:
@@ -201,3 +201,31 @@ def test_login_with_identity_uses_enriched_department_and_name(config):
         "name": "王伟", "region": "y"})
     assert session["user"]["huawei_w3account"] == "t00123123"
     assert session["user"]["display_name"] == "王伟"
+
+
+# ---- 后端选择与 ADO 防护（ADO 本身只写不测，这里只验证选择逻辑与防护）-------
+
+def test_select_directory_picks_ldap_when_configured():
+    """配了 [ldap].host → 标准 LDAP(ldap3)；非 Windows 上永不选 ADO。"""
+    from agent_base.sso import AdLdapDirectory
+
+    directory = select_directory({"host": "china.huawei.com",
+                                  "base_dn": "DC=china,DC=huawei,DC=com"})
+    assert isinstance(directory, AdLdapDirectory)
+
+
+def test_select_directory_returns_none_without_backend():
+    """无 [ldap].host 且非 Windows → None（不启用补全）。"""
+    assert select_directory({}) is None
+    assert select_directory(None) is None
+
+
+def test_ado_directory_guarded_on_non_windows():
+    """防护：非 Windows 上构造 ADO 后端直接报错，不进 mac 的 CI。"""
+    import os
+    from agent_base.sso import AdoDirectory
+
+    if os.name == "nt":  # pragma: no cover - 本机就是 Windows 时跳过
+        pytest.skip("ADO 探路请在内网 Windows 上运行 scripts/ado_probe/probe_ado.py")
+    with pytest.raises(RuntimeError, match="仅.*Windows"):
+        AdoDirectory("china.huawei.com", "DC=china,DC=huawei,DC=com")

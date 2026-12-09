@@ -13,16 +13,11 @@ from .browser_login import OssProxyLoginManager, SqliteLoginStore
 
 
 def _build_enricher(config) -> "IdentityEnricher | None":
-    """按 ``[ldap]`` 配置构建 AD 目录补全器；未配置时返回 ``None``（不启用）。"""
-    ldap_config = getattr(config, "ldap", None) or {}
-    if not ldap_config.get("host"):
-        return None
-    from .ldap_directory import AdLdapDirectory, IdentityEnricher
+    """按环境选择目录后端并构建补全器；无可用后端时返回 ``None``（不启用）。"""
+    from .directory import IdentityEnricher, select_directory
 
-    directory = AdLdapDirectory(
-        ldap_config["host"], ldap_config.get("base_dn", ""),
-        port=ldap_config.get("port", 389), use_ssl=ldap_config.get("use_ssl", False))
-    return IdentityEnricher(directory)
+    directory = select_directory(getattr(config, "ldap", None) or {})
+    return IdentityEnricher(directory) if directory is not None else None
 
 
 def register(app, browser, config) -> None:
