@@ -1,5 +1,5 @@
 import React,{useCallback,useEffect,useState} from 'react';
-import {Activity,ArrowUpRight,MessageSquareText,Bot,CheckCircle2,ChevronRight,Clock3,Cpu,Database,HardDrive,Info,LoaderCircle,Menu,Pause,Play,RefreshCw,Server,TriangleAlert} from 'lucide-react';
+import {Activity,ArrowUpRight,MessageSquareText,Bot,CheckCircle2,ChevronRight,Clock3,Cpu,Database,Eye,HardDrive,Info,LoaderCircle,Menu,Pause,Play,RefreshCw,Server,TrendingUp,TriangleAlert,Users,Zap} from 'lucide-react';
 import {api} from '../../first_party/_shared/frontend/api.js';
 import './dashboard.css';
 
@@ -29,6 +29,48 @@ function WorkspaceSize({workspace}) {
   return <div className="dash-resource-cell" data-testid="workspace-size"><strong>{size.complete?'':'≥ '}{bytes(size.logical_bytes)}</strong><small>{size.files} 文件 · {size.complete?'逻辑大小':'部分扫描'}{size.allocated_bytes!==null?` · 分配约 ${bytes(size.allocated_bytes)}`:''}</small></div>;
 }
 
+const count=value=>value===null||value===undefined?'—':Number(value).toLocaleString('zh-CN');
+const tokens=value=>{if(value===null||value===undefined)return '—';const n=Number(value);if(n>=1e9)return (n/1e9).toFixed(1)+'B';if(n>=1e6)return (n/1e6).toFixed(1)+'M';if(n>=1e3)return (n/1e3).toFixed(1)+'K';return String(n);};
+
+function ActivityChart({trend}){
+  const width=760,height=150,left=40,top=12,bottom=128;
+  const maxTurns=Math.max(1,...trend.map(d=>d.turns||0)),maxUsers=Math.max(1,...trend.map(d=>d.active_users||0));
+  const x=i=>left+(width-left-12)*(trend.length>1?i/(trend.length-1):0);
+  const yT=v=>bottom-Math.min(1,v/maxTurns)*(bottom-top);
+  const yU=v=>bottom-Math.min(1,v/maxUsers)*(bottom-top);
+  const turnsPath=trend.map((d,i)=>(i?' L ':'M ')+x(i).toFixed(1)+' '+yT(d.turns||0).toFixed(1)).join('');
+  const usersPath=trend.map((d,i)=>(i?' L ':'M ')+x(i).toFixed(1)+' '+yU(d.active_users||0).toFixed(1)).join('');
+  const dayLabel=t=>new Date(t*1000).toLocaleDateString('zh-CN',{month:'2-digit',day:'2-digit'});
+  return <div className="dash-chart"><svg viewBox={`0 0 ${width} ${height}`} role="img" aria-label="活跃度趋势"><line x1={left} y1={bottom} x2={width-12} y2={bottom} stroke="#e8edf5"/><line x1={left} y1={top} x2={left} y2={bottom} stroke="#e8edf5"/>{trend.length>0&&<path d={turnsPath} fill="none" stroke="#7289cf" strokeWidth="2.5" strokeLinejoin="round" strokeLinecap="round"/>}{trend.length>0&&<path d={usersPath} fill="none" stroke="#76aa9a" strokeWidth="2.5" strokeLinejoin="round" strokeLinecap="round"/>}{trend.length>0&&<><text x={left} y={height-3}>{dayLabel(trend[0].ts)}</text><text x={width-12} y={height-3} textAnchor="end">{dayLabel(trend.at(-1).ts)}</text></>}</svg>{trend.length<2&&<span className="dash-chart-warming">正在积累活动数据…</span>}</div>;
+}
+
+function ActivitySection({token,onError}){
+  const [days,setDays]=useState(30),[data,setData]=useState(null),[error,setError]=useState('');
+  const load=useCallback(async d=>{try{setData(await api('activity?days='+d,{token}));setError('');}catch(e){if(e.status===401)onError(e);else setError(e.message);}},[token,onError]);
+  useEffect(()=>{load(days);},[load,days]);
+  const s=data?.summary;
+  return <section className="dash-card dash-activity" aria-label="项目活跃度">
+    <div className="dash-card-heading"><div><h3><TrendingUp size={15}/>项目活跃度</h3><p>近 {days} 天使用情况 · 只读统计，不触发任务或模型调用</p></div><div className="dash-tabs">{['7','30','90'].map(d=><button key={d} className={days===Number(d)?'active':''} onClick={()=>setDays(Number(d))}>{d} 天</button>)}</div></div>
+    {error?<div className="dash-empty" role="alert">活跃度加载失败：{error}</div>:!data?<div className="dash-empty"><LoaderCircle className="spin" size={18}/>正在加载</div>:<>
+      <div className="dash-stats dash-activity-stats">
+        <article><span className="dash-stat-label"><Eye size={15}/>访问次数</span><strong data-testid="activity-visits">{count(s.visits)}</strong><small>近 {days} 天 · 去重访客 {count(s.visitors)} 位</small></article>
+        <article><span className="dash-stat-label"><Users size={15}/>活跃用户</span><strong data-testid="activity-users">{count(s.active_users)}</strong><small>近 {days} 天发起对话的去重用户</small></article>
+        <article><span className="dash-stat-label"><MessageSquareText size={15}/>对话 / 消息</span><strong>{count(s.conversations)} <em>对话</em></strong><small>{count(s.turns)} 条消息 · 累计 {count(s.conversations_total)} 对话</small></article>
+        <article><span className="dash-stat-label"><Zap size={15}/>Token 消耗</span><strong data-testid="activity-tokens">{tokens(s.tokens)}</strong><small>输入 {tokens(s.input_tokens)} · 输出 {tokens(s.output_tokens)}</small></article>
+      </div>
+      <div className="dash-activity-grid">
+        <div className="dash-activity-chart"><div className="dash-chart-legend"><span><i/>消息数</span><span><i className="managed"/>活跃用户</span></div><ActivityChart trend={data.trend}/></div>
+        <ul className="dash-activity-more">
+          <li><span>后台任务</span><strong>{count(s.runs)}</strong><small>累计 {count(s.runs_total)} · 成功 {count(s.runs_succeeded)}</small></li>
+          <li><span>用户反馈</span><strong>{count(s.feedback)}</strong><small>累计 {count(s.feedback_total)} 条</small></li>
+          <li><span>注册用户</span><strong>{count(s.users_total)}</strong><small>近 {days} 天新增 {count(s.users_new)}</small></li>
+          <li><span>已装 Agent / 定时任务</span><strong>{count(s.installed_agents)} / {count(s.schedules)}</strong><small>已安装仓库 Agent 与启用的定时计划</small></li>
+        </ul>
+      </div>
+    </>}
+  </section>;
+}
+
 function FeedbackWidget({token,onError}){
   const [feedback,setFeedback]=useState(null),[error,setError]=useState(''),[loading,setLoading]=useState(false);
   // Feedback changes rarely, so it is loaded on its own and not with the 3-second snapshot.
@@ -52,6 +94,7 @@ export default function DashboardPage({token,onError,onOpenNav,onOpenChat,onOpen
     <header className="topbar"><button className="icon-button mobile-only" aria-label="打开侧栏" onClick={onOpenNav}><Menu size={20}/></button><div className="conversation-heading"><div className="breadcrumb">运行中心<ChevronRight size={12}/><span>本机状态</span></div><div className="title-row"><h1>仪表盘</h1></div></div><div className="dash-header-actions"><button className="dash-auto" aria-label={auto?'暂停自动刷新':'恢复自动刷新'} onClick={()=>setAuto(!auto)}>{auto?<Pause size={12}/>:<Play size={12}/>}<span>{auto?'自动刷新':'已暂停'}</span></button><button className="icon-button" aria-label="刷新仪表盘" disabled={refreshing} onClick={()=>load()}><RefreshCw size={15} className={refreshing?'spin':''}/></button></div></header>
     <div className="dash-scroll">
       <div className="dash-intro"><div><span className="eyebrow">AGENT BASE · OPERATIONS</span><h2>运行状态，一目了然。</h2><p>查看 Agent 实例、共享 MCP 和本机资源，不触发任务或模型调用。</p></div><span className={'dash-live '+(stale?'warning':'')}><span className="presence"/>{!auto?'已暂停刷新':stale?'采样延迟':data?.available?'实时采样':'正在连接'}</span></div>
+      <ActivitySection token={token} onError={onError}/>
       {error&&<div className="error-banner" role="alert">{error}<button className="icon-button" aria-label="关闭错误" onClick={()=>setError('')}>×</button></div>}
       {!data?.available?<div className="dash-loading"><LoaderCircle className="spin" size={24}/><h3>{data?.sampling_error?'暂时无法完成采样':'正在采样本机状态'}</h3><p>首次 CPU 数值需要两个采样点。权限不足时会保留未知状态。</p></div>:<>
       {stale&&<div className="dash-stale" role="status">{data.sampling_error?'最近一次采样失败，暂时显示上次快照。':'正在显示较早的采样。'}上次采样：{stamp(data.sampled_at)}</div>}

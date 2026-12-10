@@ -276,9 +276,61 @@ def codeagent_command(runtime: dict) -> list[str]:
             "--no-session-persistence", "--model", runtime["model"], "--effort", runtime["effort"]]
 
 
+def _usage_fields(value) -> dict | None:
+    """Normalize a dsh TokenUsage-shaped object into ``{input_tokens, output_tokens, total_tokens}``.
+
+    dsh reports disjoint buckets (``inputTokens`` is uncached input only, ``outputTokens``
+    already includes reasoning). The billing total is the four-bucket sum; a provider
+    ``totalTokens`` is preferred when present. Any missing field stays None.
+    """
+    if not isinstance(value, dict):
+        return None
+
+    def num(*keys):
+        for key in keys:
+            raw = value.get(key)
+            if isinstance(raw, bool):
+                continue
+            if isinstance(raw, (int, float)):
+                return max(0, int(raw))
+        return None
+
+    input_tokens = num("inputTokens", "input_tokens", "prompt_tokens")
+    output_tokens = num("outputTokens", "output_tokens", "completion_tokens")
+    cache_read = num("cacheReadTokens", "cache_read_tokens", "prompt_cache_hit_tokens")
+    cache_write = num("cacheWriteTokens", "cache_write_tokens", "prompt_cache_miss_tokens")
+    total = num("totalTokens", "total_tokens")
+    if total is None:
+        parts = [input_tokens, output_tokens, cache_read, cache_write]
+        if all(part is None for part in parts):
+            return None
+        total = sum(part for part in parts if part is not None)
+    input_total = None
+    if input_tokens is not None:
+        input_total = input_tokens + (cache_read or 0) + (cache_write or 0)
+    return {"input_tokens": input_total, "output_tokens": output_tokens, "total_tokens": total}
+
+
+def _usage_from_event(item: dict) -> dict | None:
+    """Extract usage from the event shapes dsh emits: ``type: usage`` or an
+    ``assistant/chunk`` whose chunk carries ``type: usage``."""
+    if not isinstance(item, dict):
+        return None
+    if item.get("type") == "usage":
+        nested = item.get("usage")
+        return _usage_fields(nested if isinstance(nested, dict) else item)
+    chunk = item.get("chunk")
+    if isinstance(chunk, dict):
+        if chunk.get("type") == "usage" or item.get("type") in ("assistant/chunk", "assistant.chunk"):
+            nested = chunk.get("usage")
+            return _usage_fields(nested if isinstance(nested, dict) else chunk)
+    return None
+
+
 def parse_dsh_output(file: Path) -> dict:
     session = None
     final = None
+    usage = None
     for line in file.read_text(encoding="utf-8").splitlines():
         if not line.strip():
             continue
@@ -298,6 +350,13 @@ def parse_dsh_output(file: Path) -> dict:
             if final is not None:
                 raise RuntimeError("dsh 返回多个 final，不能确认任务结果")
             final = item
+            candidate = _usage_fields(item.get("usage"))
+            if candidate:
+                usage = candidate
+        else:
+            candidate = _usage_from_event(item)
+            if candidate:
+                usage = candidate
     if final is None or not session:
         raise RuntimeError("dsh 未返回 session/final；请查看 runtime.jsonl / runtime.stderr.log")
     if not isinstance(final.get("text"), str):
@@ -307,4 +366,5 @@ def parse_dsh_output(file: Path) -> dict:
     if "sessionId" in final and final["sessionId"] != session:
         raise RuntimeError("dsh final 的会话身份不匹配")
     return {"text": final.get("text", ""), "session_id": session,
-            "finish_reason": final.get("reason"), "event_contract": "typed_final" if "reason" in final else "legacy_final_exit_code"}
+            "finish_reason": final.get("reason"), "event_contract": "typed_final" if "reason" in final else "legacy_final_exit_code",
+            "usage": usage}
