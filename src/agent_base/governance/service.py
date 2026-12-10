@@ -95,31 +95,29 @@ class Governance:
             raise ValueError("账号不可用")
         return self._issue_session(user)
 
-    def login_with_identity(self, identity: dict) -> dict:
+    def login_with_identity(self, identity: dict, *, enricher=None) -> dict:
         """企业内网账号（OSS 代理）身份登录：身份 → 映射/建号 → 签发 JWT。
 
         身份已由 OSS 代理登录客户端（``OssProxyLoginManager``）用 client_code 轮询
         getToken + getUserDetail 校验，这里只做「工号 → 平台账号」映射与审计。
-        首次自动建号为低权 ``viewer``（域内），管理员后续复核提权（I-4）。
+
+        目录查询只在**首次建号**时按需发生（``enricher`` 补部门/姓名）；后续登录
+        复用已落库的部门、不重复查询、不重算映射——部门刷新由管理员在成员授权页
+        点「刷新部门」手动触发。
         """
         w3account = identity["w3account"]
         user = self.store.get_user_by_w3account(w3account)
         first_login = False
         if user is None:
+            # 首次登录才查目录补部门/姓名（避免每次登录都查 LDAP/ADO）。
+            if enricher is not None and (not identity.get("department") or not identity.get("name")):
+                identity = {**identity, **enricher.enrich(identity)}
             user = self._auto_provision(w3account, identity)
             first_login = True
         if user["status"] == "disabled":
             raise ValueError("账号已停用")
         if user["status"] == "locked" and user["locked_until"] > time.time():
             raise ValueError("账号已锁定，请稍后再试")
-        # 持久化部门，并按部门重算 IdP 映射角色（部门可能变化 / 映射可能新增）。
-        # attributes_available=False 时身份属性不可信：不落部门、不重算映射。
-        available = identity.get("attributes_available", True)
-        department = (identity.get("department") or "").strip() if available else ""
-        if (user.get("department") or "") != department:
-            user = self.store.update_user(user["id"], department=department)
-        if available:
-            self.reapply_idp_roles(user["id"], department)
         # 显示名用姓名；只在占位值（空 / 工号 / 旧部门名）时同步，避免覆盖管理员手工改过的名字。
         name = (identity.get("name") or "").strip()
         placeholder = {None, "", user.get("username"), w3account,

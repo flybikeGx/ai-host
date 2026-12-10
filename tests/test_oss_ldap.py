@@ -112,7 +112,7 @@ def test_parse_ldap_rejects_unknown_and_bad_port():
         parse_ldap({"host": "h", "base_dn": "dc", "port": 0})
 
 
-# ---- exchange 补全（HTTP mock transport）----------------------------------
+# ---- exchange 不查询目录；首次建号才补全 -----------------------------------
 
 def _oss_http_handler(detail: dict):
     def handler(request: httpx.Request) -> httpx.Response:
@@ -124,7 +124,8 @@ def _oss_http_handler(detail: dict):
     return handler
 
 
-def test_exchange_enriches_empty_department_and_name():
+def test_exchange_returns_raw_user_detail_without_directory_query():
+    """exchange 不再每次登录查目录，只返回 getUserDetail 原值（部门/姓名留空）。"""
     manager = _manager(
         "http://127.0.0.1:9",
         store=MemoryLoginStore(),
@@ -134,26 +135,41 @@ def test_exchange_enriches_empty_department_and_name():
     started = manager.start()
     identity = manager.exchange(started["client_code"])
     assert identity["w3account"] == "t00123123"
-    assert identity["department"] == "平台部"
-    assert identity["name"] == "王伟"
-    assert identity["employee_id"] == "00123123"
+    assert identity.get("department") == ""   # 未补全（目录补全移到首次建号）
+    assert identity.get("name") == ""
 
 
-def test_exchange_skips_enrich_when_department_and_name_present():
-    manager = _manager(
-        "http://127.0.0.1:9",
-        store=MemoryLoginStore(),
-        http_transport=httpx.MockTransport(
-            _oss_http_handler({"w3account": "t00123123", "department": "已有部门", "name": "已有名"})),
-        enricher=IdentityEnricher(MockDirectory()))
-    started = manager.start()
-    identity = manager.exchange(started["client_code"])
-    # 两者都在 → 不触发补全，保持 getUserDetail 原值（目录里是「王伟/平台部」）。
-    assert identity["department"] == "已有部门"
-    assert identity["name"] == "已有名"
+def test_login_with_identity_enriches_on_first_login_only(config):
+    """目录补全只在首次建号发生；二次登录不重复查询、不重算映射。"""
+    from agent_base.governance.service import Governance
+
+    gov = Governance(config)
+    gov.bootstrap(admin_password="pw")
+
+    class CountingDirectory(MockDirectory):
+        def __init__(self):
+            super().__init__()
+            self.calls = 0
+        def lookup_by_account(self, account):
+            self.calls += 1
+            return super().lookup_by_account(account)
+
+    directory = CountingDirectory()
+    enricher = IdentityEnricher(directory)
+    first = gov.login_with_identity(
+        {"w3account": "t00123123", "department": "", "name": ""}, enricher=enricher)["user"]
+    assert first["department"] == "平台部"
+    assert first["display_name"] == "王伟"
+    assert directory.calls == 1
+    # 二次登录：不查目录、不重算，部门与显示名保持原值。
+    second = gov.login_with_identity(
+        {"w3account": "t00123123", "department": "", "name": ""}, enricher=enricher)["user"]
+    assert second["department"] == "平台部"
+    assert second["display_name"] == "王伟"
+    assert directory.calls == 1  # 未新增查询
 
 
-# ---- 端到端：live uvicorn mock OSS + LDAP 补全 -----------------------------
+# ---- 端到端：live uvicorn mock OSS client_code 轮询 -------------------------
 
 def test_full_flow_against_live_mock_with_ldap_enrich():
     import socket
@@ -168,7 +184,7 @@ def test_full_flow_against_live_mock_with_ldap_enrich():
     sock.close()
     endpoint = f"http://127.0.0.1:{port}"
 
-    # getUserDetail 只回 w3account，department/name 留空 → 触发 LDAP 补全。
+    # getUserDetail 只回 w3account，department/name 留空。
     app = create_app(directory={
         "t00123123": {"password": "demo-pass-1", "department": "", "name": "", "region": "y"},
     })
@@ -196,8 +212,7 @@ def test_full_flow_against_live_mock_with_ldap_enrich():
 
         identity = manager.exchange(started["client_code"])
         assert identity["w3account"] == "t00123123"
-        assert identity["department"] == "平台部"     # 由 LDAP 目录补全
-        assert identity["name"] == "王伟"
+        assert identity.get("department") == ""   # exchange 不再查目录（首次建号才补全）
     finally:
         server.should_exit = True
         thread.join(timeout=5)

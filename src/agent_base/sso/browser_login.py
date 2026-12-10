@@ -480,12 +480,8 @@ class OssProxyLoginManager:
         if token is None:
             return None
         identity = self._get_user_detail(token)
-        # 部门/姓名缺省时，用 AD 目录（LDAP）补全；查不到保持原值，不阻断登录。
-        if self.enricher is not None and (not identity.get("department") or not identity.get("name")):
-            try:
-                identity = {**identity, **self.enricher.enrich(identity)}
-            except Exception:  # noqa: BLE001 - 目录不可达/异常只降级，不影响登录
-                pass
+        # 部门/姓名的目录补全在首次建号时由 login_with_identity 触发（enricher），
+        # 这里不再每次登录都查 LDAP/ADO，避免频繁查询。
         self.store.update(client_code, identity=identity)
         return identity
 

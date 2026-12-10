@@ -54,7 +54,9 @@ def register(app, browser, config) -> None:
         if identity is None:
             return response({"status": "pending"})
         try:
-            account = browser.gov.login_with_identity(identity)["user"]
+            # 目录补全（enricher）只在首次建号时由 login_with_identity 触发。
+            account = browser.gov.login_with_identity(
+                identity, enricher=getattr(browser.login_manager, "enricher", None))["user"]
         except ValueError as exc:
             browser.login_manager.fail(client_code, str(exc))
             raise HTTPException(401, str(exc))

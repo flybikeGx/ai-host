@@ -130,8 +130,8 @@ def test_reapply_idp_roles_syncs_on_department_change(config):
     gov.store.create_idp_group_mapping("department", "安全部", sec["id"])
     user = gov.login_with_identity({"w3account": "w200002", "department": "研发部"})["user"]
     assert sorted(g["role_name"] for g in gov.store.list_user_roles(user["id"])) == ["dept-dev", "viewer"]
-    # 部门变化 → 撤销 dept-dev、授予 dept-sec；viewer 基线始终保留
-    gov.login_with_identity({"w3account": "w200002", "department": "安全部"})
+    # 登录不会重算映射；管理员刷新部门/映射时 reapply_idp_roles 才撤销 dept-dev、授予 dept-sec
+    gov.reapply_idp_roles(user["id"], "安全部")
     assert sorted(g["role_name"] for g in gov.store.list_user_roles(user["id"])) == ["dept-sec", "viewer"]
 
 
