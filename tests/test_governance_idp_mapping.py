@@ -202,3 +202,45 @@ def test_web_refresh_department_and_known_departments(config, monkeypatch):
 
         page = client.get("/api/v1/idp-mappings", headers=admin).json()
         assert [d["name"] for d in page["known_departments"]] == ["平台部"]
+
+
+def test_refresh_all_departments_with_mock_directory(config):
+    from agent_base.sso import MockDirectory
+
+    gov = Governance(config)
+    gov.bootstrap(admin_password="pw")
+    role = gov.create_role("dept-dev", permissions=["task.read"])
+    gov.store.create_idp_group_mapping("department", "平台部", role["id"])
+    gov.login_with_identity({"w3account": "t00123123", "department": "", "name": ""})
+    gov.login_with_identity({"w3account": "t99999999", "department": "", "name": ""})
+
+    result = gov.refresh_all_departments(MockDirectory())
+    assert result["updated"] == 2
+    hit = gov.store.get_user_by_w3account("t00123123")
+    miss = gov.store.get_user_by_w3account("t99999999")
+    assert hit["department"] == "平台部"
+    assert sorted(g["role_name"] for g in gov.store.list_user_roles(hit["id"])) == ["dept-dev", "viewer"]
+    assert miss["department"] == ""   # 目录查不到，保持空、仅 viewer
+
+
+def test_web_refresh_all_departments(config, monkeypatch):
+    from agent_base.sso import MockDirectory
+    import agent_base.sso.directory as directory_mod
+
+    with _client(config, monkeypatch) as client:
+        gov = client.app.state.governance
+        gov.bootstrap(admin_password="fixture-admin-pw")
+        admin = _admin_headers(client)
+        role = client.post("/api/v1/roles", headers=admin,
+                           json={"name": "dept-dev", "permissions": ["task.read"]}).json()
+        client.post("/api/v1/idp-mappings", headers=admin,
+                    json={"claim": "department", "match": "平台部", "role_id": role["id"]})
+        gov.login_with_identity({"w3account": "t00123123", "department": "", "name": ""})
+
+        monkeypatch.setattr(directory_mod, "select_directory", lambda cfg: MockDirectory())
+        resp = client.post("/api/v1/users/refresh-departments", headers=admin)
+        assert resp.status_code == 200
+        assert resp.json()["updated"] == 1
+        user = gov.store.get_user_by_w3account("t00123123")
+        assert user["department"] == "平台部"
+        assert sorted(g["role_name"] for g in gov.store.list_user_roles(user["id"])) == ["dept-dev", "viewer"]

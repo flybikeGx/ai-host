@@ -112,6 +112,16 @@ export default function MemberGrantPage({identity,notice}){
     finally{setSaving(false);}
   };
 
+  const refreshAllDepts=async()=>{
+    setBusy(true);setError('');
+    try{
+      const result=await api('v1/users/refresh-departments',{method:'POST'});
+      notice?.(`已刷新 ${result.updated} 个成员的部门`);
+      await load();
+    }catch(e){setError(e.message||'刷新全部部门失败');}
+    finally{setBusy(false);}
+  };
+
   const createUser=async()=>{
     if(!newUser.username.trim()||!newUser.password)return;
     setCreating(true);setError('');
@@ -154,6 +164,9 @@ export default function MemberGrantPage({identity,notice}){
         </select>}
         <button className="admin-btn" type="submit">搜索</button>
         <button className="admin-btn" type="button" onClick={load}><RefreshCw size={13}/>刷新</button>
+        {platformAdmin&&<button className="admin-btn" type="button" onClick={refreshAllDepts} disabled={busy}
+          title="重新查询所有 OSS 成员的部门并刷新映射权限">
+          <RefreshCw size={13}/>刷新全部部门</button>}
       </form>
       <table className="admin-table member-table">
         <thead><tr><th>用户</th><th>部门</th><th>角色</th><th>状态</th></tr></thead>

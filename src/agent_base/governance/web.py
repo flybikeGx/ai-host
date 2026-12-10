@@ -337,6 +337,15 @@ def register(app: FastAPI, config):
         except ValueError as error:
             raise HTTPException(400, str(error))
 
+    @app.post("/api/v1/users/refresh-departments")
+    def refresh_all_departments(payload: dict = Depends(current_user),
+                                who: str = Depends(actor), identity: Identity = Depends(get_identity)):
+        """批量重新查询所有 OSS 用户的部门并刷新其部门映射权限（仅平台管理员）。"""
+        require_platform_admin(identity)
+        from ..sso.directory import select_directory
+        directory = select_directory(gov.config.ldap)
+        return gov.refresh_all_departments(directory, actor=who, trace_id=payload.get("jti"))
+
     @app.get("/api/v1/service-access")
     def list_service_access(limit: int = 20, offset: int = 0, q: str = "",
                             _: dict = Depends(permission("role.manage")),

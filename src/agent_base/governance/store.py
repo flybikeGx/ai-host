@@ -660,6 +660,14 @@ class ControlStore:
                     (department,)).fetchall()
         return [dict(row) for row in rows]
 
+    def list_users_with_w3account(self) -> list[dict]:
+        """列出所有带工号（OSS 登录）的用户，供「刷新全部部门」批量重查。"""
+        with self.connection() as conn:
+            rows = conn.execute(
+                "SELECT * FROM users WHERE huawei_w3account IS NOT NULL AND huawei_w3account != ''"
+                " ORDER BY username").fetchall()
+        return [dict(row) for row in rows]
+
     def legacy_deny_grants(self) -> list[dict]:
         """v1 之前写入的 ``effect='deny'`` 直授；现在不再参与求值，供清理脚本导出。"""
         with self.connection() as conn:

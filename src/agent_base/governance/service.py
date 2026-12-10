@@ -264,6 +264,34 @@ class Governance:
         return {"department": department, "mapped_roles": roles,
                 "user": _public_user(self.store.get_user(user_id))}
 
+    def refresh_all_departments(self, directory, *,
+                                actor: str | None = None, trace_id: str | None = None) -> dict:
+        """重新查询所有 OSS 用户的部门并刷新其部门映射权限（批量）。
+
+        逐个按 ``w3account`` 查目录、落库、``reapply_idp_roles`` 重算映射；单个失败
+        不影响整体。返回处理汇总。
+        """
+        from ..sso.directory import IdentityEnricher
+
+        enricher = IdentityEnricher(directory)
+        updated = 0
+        for user in self.store.list_users_with_w3account():
+            w3account = (user.get("huawei_w3account") or "").strip()
+            if not w3account:
+                continue
+            department = ""
+            try:
+                enriched = enricher.enrich({"w3account": w3account})
+                department = (enriched.get("department") or "").strip()
+            except Exception:  # noqa: BLE001 - 单个目录查询失败只跳过，不阻断批量
+                department = (user.get("department") or "")
+            self.store.update_user(user["id"], department=department)
+            self.reapply_idp_roles(user["id"], department)
+            updated += 1
+        self.store.audit(domain_id=None, user_id=actor, trace_id=trace_id, level="gateway",
+                         action="user.departments_refresh_all", detail={"updated": updated})
+        return {"updated": updated}
+
     def reapply_department_mapping(self, department: str, *,
                                    actor: str | None = None, trace_id: str | None = None) -> int:
         """对某部门（支持 ``前缀/*`` 模式）下的所有成员重算 IdP 映射角色。
