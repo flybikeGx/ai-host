@@ -109,12 +109,12 @@ export default function RoleMatrixPage({identity,notice,scope='admin'}){
 
   const columns=useMemo(()=>{
     const platform=permissions.filter(p=>PLATFORM_PERMISSIONS.has(p.name)).map(p=>({type:'perm',key:p.name,label:labels[p.name]||p.name,section:'平台管理'}));
-    if(scope==='admin')return platform;
     const business=permissions.filter(p=>!PLATFORM_PERMISSIONS.has(p.name)&&!GROUP_PERMISSIONS.has(p.name))
       .map(p=>({type:'perm',key:p.name,label:labels[p.name]||p.name,section:'任务/资源/文件'}));
+    if(scope==='admin')return [...platform,...business];
     const service=groups.filter(g=>g.kind==='service').map(g=>({type:'group',key:g.id,label:g.name,section:'服务组'}));
     const agent=groups.filter(g=>g.kind==='agent').map(g=>({type:'group',key:g.id,label:g.name,section:'Agent 组'}));
-    return [...business,...service,...agent];
+    return [...service,...agent];
   },[permissions,groups,scope]);
 
   const sections=useMemo(()=>{
@@ -166,10 +166,10 @@ export default function RoleMatrixPage({identity,notice,scope='admin'}){
   if(busy)return <section className="admin-panel"><div className="loading-state"><LoaderIcon/>正在加载角色矩阵…</div></section>;
 
   return <section className="admin-panel">
-    <h2><ShieldCheck size={16}/>{scope==='admin'?'管理权限':'业务权限'}矩阵</h2>
+    <h2><ShieldCheck size={16}/>{scope==='admin'?'权限':'服务权限'}矩阵</h2>
     <p className="admin-hint">{scope==='admin'
-      ? '平台管理权限：系统、域、用户、角色、配额、审计。每一行是一个角色，勾选即授予。'
-      : '业务权限：任务/资源/文件 + 服务组/Agent 组开关。组开关只给使用权限（服务读+执行 / Agent 读+运行），写与管理动作放在管理权限里。'}</p>
+      ? '平台管理与任务/资源/文件权限：系统、域、用户、角色、配额、审计 + 任务/资源/文件。每一行是一个角色，勾选即授予。'
+      : '服务权限：服务组 / Agent 组开关。组开关只给使用权限（服务读+执行 / Agent 读+运行）。'}</p>
     {error&&<div className="error-banner page-level" role="alert"><span>{error}</span><button className="admin-link" onClick={()=>setError('')}><X size={12}/></button></div>}
     <div className="admin-card">
       <div className="matrix-toolbar">
