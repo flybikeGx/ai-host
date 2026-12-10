@@ -112,6 +112,14 @@ class Governance:
             raise ValueError("账号已停用")
         if user["status"] == "locked" and user["locked_until"] > time.time():
             raise ValueError("账号已锁定，请稍后再试")
+        # 持久化部门，并按部门重算 IdP 映射角色（部门可能变化 / 映射可能新增）。
+        # attributes_available=False 时身份属性不可信：不落部门、不重算映射。
+        available = identity.get("attributes_available", True)
+        department = (identity.get("department") or "").strip() if available else ""
+        if (user.get("department") or "") != department:
+            user = self.store.update_user(user["id"], department=department)
+        if available:
+            self.reapply_idp_roles(user["id"], department)
         # 显示名用姓名；只在占位值（空 / 工号 / 旧部门名）时同步，避免覆盖管理员手工改过的名字。
         name = (identity.get("name") or "").strip()
         placeholder = {None, "", user.get("username"), w3account,
@@ -174,7 +182,7 @@ class Governance:
             username = f"{w3account}@oss"
         user = self.store.create_user(username, user_type="person", huawei_w3account=w3account,
                                       display_name=name or w3account,
-                                      home_domain_id=domain_id)
+                                      home_domain_id=domain_id, department=department)
         mapped_roles = self._resolve_idp_roles(department) if available else []
         mapped = bool(mapped_roles)
         roles = mapped_roles
@@ -205,6 +213,89 @@ class Governance:
                                  "source": "idp" if mapped else "default",
                                  "unmatched_department": department if department and not mapped else None})
         return user
+
+    def reapply_idp_roles(self, user_id: str, department: str) -> list[str]:
+        """按部门重算 IdP 映射角色：撤销不再命中的、授予新命中的，返回命中角色 id。
+
+        与 ``_auto_provision`` 的授权口径一致：命中映射授予 ``source='idp'`` 角色并
+        撤销系统默认 ``viewer``；未命中则撤销 ``idp`` 角色并回落到系统默认 ``viewer``。
+        手工角色（``source='manual'``）一律不动。
+        """
+        desired = [role["id"] for role in self._resolve_idp_roles(department)]
+        desired_set = set(desired)
+        current_idp = {grant["role_id"] for grant in self.store.list_user_roles(user_id)
+                       if grant.get("source") == "idp"}
+        for grant in self.store.list_user_roles(user_id):
+            if grant.get("source") == "idp" and grant["role_id"] not in desired_set:
+                self.store.revoke_role(grant["id"])
+        for role_id in desired:
+            if role_id not in current_idp:
+                self.store.grant_role(user_id, role_id, granted_by="system",
+                                      source="idp", source_ref=department)
+        # 同步系统默认 viewer 兜底：命中映射则撤销，未命中则授予（手工 viewer 不动）。
+        viewer = self.store.get_role_by_name(DEFAULT_IDP_ROLE)
+        system_viewer = [grant for grant in self.store.list_user_roles(user_id)
+                         if grant.get("source") == "system" and grant["role_id"] == viewer["id"]]
+        if desired:
+            for grant in system_viewer:
+                self.store.revoke_role(grant["id"])
+        elif not system_viewer:
+            self.store.grant_role(user_id, viewer["id"], granted_by="system", source="system")
+        # 角色覆盖到的域自动补成员关系，否则授了也进不去。
+        for role_id in desired:
+            try:
+                role = self.store.get_role(role_id)
+            except ValueError:
+                continue
+            for group_id in role.get("group_ids", []):
+                try:
+                    group = self.store.get_group(group_id)
+                except ValueError:
+                    continue
+                if group.get("domain_id"):
+                    self.store.add_membership(user_id, group["domain_id"])
+        return desired
+
+    def refresh_user_department(self, user_id: str, directory, *,
+                                actor: str | None = None, trace_id: str | None = None) -> dict:
+        """重新查询某成员的部门并刷新其部门映射权限。
+
+        ``directory`` 是 ``sso.directory`` 里按环境选出的目录后端（ADO/LDAP/Mock）。
+        按 ``w3account`` 查回最新部门，落库后 ``reapply_idp_roles`` 同步映射角色。
+        """
+        user = self.store.get_user(user_id)
+        w3account = (user.get("huawei_w3account") or "").strip()
+        department = ""
+        if w3account:
+            from ..sso.directory import IdentityEnricher
+            enriched = IdentityEnricher(directory).enrich({"w3account": w3account})
+            department = (enriched.get("department") or "").strip()
+        self.store.update_user(user_id, department=department)
+        roles = self.reapply_idp_roles(user_id, department)
+        self.store.audit(domain_id=user.get("home_domain_id"), user_id=actor, trace_id=trace_id,
+                         level="gateway", action="user.department_refresh",
+                         detail={"target": user_id, "w3account": w3account,
+                                 "department": department, "roles": roles})
+        return {"department": department, "mapped_roles": roles,
+                "user": _public_user(self.store.get_user(user_id))}
+
+    def reapply_department_mapping(self, department: str, *,
+                                   actor: str | None = None, trace_id: str | None = None) -> int:
+        """对某部门（支持 ``前缀/*`` 模式）下的所有成员重算 IdP 映射角色。
+
+        用于「已有部门新增/修改映射后刷新权限」。返回处理的用户数。
+        """
+        count = 0
+        for user in self.store.list_users_with_department():
+            if not self._match_department(user.get("department") or "", department):
+                continue
+            self.reapply_idp_roles(user["id"], user["department"])
+            count += 1
+        if count:
+            self.store.audit(domain_id=None, user_id=actor, trace_id=trace_id, level="gateway",
+                             action="idp.mapping_reapply",
+                             detail={"department": department, "users": count})
+        return count
 
     def _issue_session(self, user: dict, *, ttl: int | None = None) -> dict:
         payload = {

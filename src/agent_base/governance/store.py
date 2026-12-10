@@ -90,6 +90,7 @@ CREATE TABLE IF NOT EXISTS users (
     user_type TEXT NOT NULL DEFAULT 'person', status TEXT NOT NULL DEFAULT 'active',
     home_domain_id TEXT, mfa_enabled INTEGER NOT NULL DEFAULT 0,
     huawei_w3account TEXT,
+    department TEXT NOT NULL DEFAULT '',
     failed_count INTEGER NOT NULL DEFAULT 0, locked_until REAL NOT NULL DEFAULT 0,
     created REAL NOT NULL, updated REAL NOT NULL
 );
@@ -208,6 +209,8 @@ class ControlStore:
         if "huawei_w3account" not in cols:
             conn.execute("ALTER TABLE users ADD COLUMN huawei_w3account TEXT")
         conn.execute("CREATE UNIQUE INDEX IF NOT EXISTS users_w3account ON users(huawei_w3account)")
+        if "department" not in cols:
+            conn.execute("ALTER TABLE users ADD COLUMN department TEXT NOT NULL DEFAULT ''")
         # 服务 ↔ 组多对多：把旧的 services.group_id 回填到关联表（幂等）。
         conn.execute("INSERT OR IGNORE INTO service_groups(service_id, group_id)"
                      " SELECT id, group_id FROM services WHERE group_id IS NOT NULL")
@@ -333,7 +336,8 @@ class ControlStore:
     # ---- 用户 ----
     def create_user(self, username: str, *, password: str | None = None, api_key: str | None = None,
                     email: str | None = None, display_name: str = "", user_type: str = "person",
-                    home_domain_id: str | None = None, huawei_w3account: str | None = None) -> dict:
+                    home_domain_id: str | None = None, huawei_w3account: str | None = None,
+                    department: str | None = None) -> dict:
         if user_type not in {"person", "service"}:
             raise ValueError("user_type 只支持 person / service")
         now = time.time()
@@ -342,10 +346,10 @@ class ControlStore:
             try:
                 conn.execute(
                     "INSERT INTO users(id,username,email,password_hash,api_key_hash,display_name,user_type,status,"
-                    "home_domain_id,mfa_enabled,huawei_w3account,failed_count,locked_until,created,updated)"
-                    " VALUES(?,?,?,?,?,?,?,?,?,0,?,0,0,?,?)",
+                    "home_domain_id,mfa_enabled,huawei_w3account,department,failed_count,locked_until,created,updated)"
+                    " VALUES(?,?,?,?,?,?,?,?,?,0,?,?,0,0,?,?)",
                     (user_id, username, email, password, api_key, display_name, user_type, "active",
-                     home_domain_id, huawei_w3account, now, now))
+                     home_domain_id, huawei_w3account, department or "", now, now))
             except sqlite3.IntegrityError:
                 raise ValueError(f"用户名、邮箱或工号已存在：{username}")
         return self.get_user(user_id)
@@ -402,10 +406,11 @@ class ControlStore:
             if ids:
                 marks = ",".join("?" * len(ids))
                 for row in conn.execute(
-                        f"SELECT ur.user_id, ur.role_id, r.name FROM user_roles ur"
+                        f"SELECT ur.user_id, ur.role_id, r.name, ur.source, ur.source_ref FROM user_roles ur"
                         f" JOIN roles r ON r.id=ur.role_id"
                         f" WHERE ur.is_active=1 AND ur.user_id IN ({marks}) ORDER BY r.name", ids):
-                    roles.setdefault(row[0], []).append({"role_id": row[1], "name": row[2]})
+                    roles.setdefault(row[0], []).append(
+                        {"role_id": row[1], "name": row[2], "source": row[3], "source_ref": row[4]})
                 for row in conn.execute(
                         f"SELECT user_id, domain_id FROM user_domains"
                         f" WHERE status='active' AND user_id IN ({marks})", ids):
@@ -417,23 +422,29 @@ class ControlStore:
 
     def set_user_roles(self, user_id: str, role_ids: list[str], *,
                        granted_by: str | None = None) -> list[str]:
-        """幂等集合写入：缺的插入、多的停用、未变化的不动。"""
+        """幂等集合写入：只管理手工授权（``source!='idp'``），不动 IdP 映射角色。
+
+        IdP 映射角色由 ``Governance.reapply_idp_roles`` 按部门维护，这里只增删
+        管理员手工分配的角色，避免整集合写入时把映射角色误停用。
+        """
         self.get_user(user_id)
         desired = list(dict.fromkeys(role_ids))
         for role_id in desired:
             self.get_role(role_id)
-        current = {grant["role_id"] for grant in self.list_user_roles(user_id)}
+        current = {grant["role_id"] for grant in self.list_user_roles(user_id)
+                   if grant.get("source") != "idp"}
         now = time.time()
         with self.connection() as conn:
             for role_id in desired:
                 if role_id not in current:
                     conn.execute(
-                        "INSERT INTO user_roles(id,user_id,role_id,granted_by,granted_at,is_active)"
-                        " VALUES(?,?,?,?,?,1)",
+                        "INSERT INTO user_roles(id,user_id,role_id,granted_by,granted_at,is_active,source)"
+                        " VALUES(?,?,?,?,?,1,'manual')",
                         (uuid.uuid4().hex, user_id, role_id, granted_by, now))
             for role_id in current - set(desired):
                 conn.execute("UPDATE user_roles SET is_active=0"
-                             " WHERE user_id=? AND role_id=? AND is_active=1", (user_id, role_id))
+                             " WHERE user_id=? AND role_id=? AND is_active=1 AND source!='idp'",
+                             (user_id, role_id))
         return sorted(set(desired))
 
     def set_user_domains(self, user_id: str, domain_ids: list[str]) -> list[str]:
@@ -478,7 +489,7 @@ class ControlStore:
 
     def update_user(self, user_id: str, **fields) -> dict:
         allowed = {"display_name", "status", "email", "home_domain_id", "password_hash",
-                   "huawei_w3account", "failed_count", "locked_until"}
+                   "huawei_w3account", "department", "failed_count", "locked_until"}
         if not fields or set(fields) - allowed:
             raise ValueError("无效用户字段")
         fields["updated"] = time.time()
@@ -626,6 +637,28 @@ class ControlStore:
                 counts[department] = counts.get(department, 0) + 1
         return [{"department": name, "count": count}
                 for name, count in sorted(counts.items(), key=lambda item: (-item[1], item[0]))]
+
+    def list_known_departments(self) -> list[dict]:
+        """现有成员里出现过的部门，按人数聚合，供 SSO 部门映射页列出可选部门。"""
+        with self.connection() as conn:
+            rows = conn.execute(
+                "SELECT department AS name, COUNT(*) AS count FROM users"
+                " WHERE department IS NOT NULL AND department != ''"
+                " GROUP BY department ORDER BY count DESC, name").fetchall()
+        return [dict(row) for row in rows]
+
+    def list_users_with_department(self, department: str | None = None) -> list[dict]:
+        """按部门列出用户；``department=None`` 列出所有有部门的用户。"""
+        with self.connection() as conn:
+            if department is None:
+                rows = conn.execute(
+                    "SELECT * FROM users WHERE department IS NOT NULL AND department != ''"
+                    " ORDER BY username").fetchall()
+            else:
+                rows = conn.execute(
+                    "SELECT * FROM users WHERE department=? ORDER BY username",
+                    (department,)).fetchall()
+        return [dict(row) for row in rows]
 
     def legacy_deny_grants(self) -> list[dict]:
         """v1 之前写入的 ``effect='deny'`` 直授；现在不再参与求值，供清理脚本导出。"""

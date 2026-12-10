@@ -306,7 +306,9 @@ def register(app: FastAPI, config):
         require_not_platform_admin(user_id)
         require_self_edit_forbidden(identity, user_id)
         require_user_scope(identity, user_id)
-        current = sorted({grant["role_id"] for grant in gov.store.list_user_roles(user_id)})
+        # 乐观锁只对账手工授权；IdP 映射角色由部门映射维护，不参与这里的手工编辑。
+        current = sorted({grant["role_id"] for grant in gov.store.list_user_roles(user_id)
+                          if grant.get("source") != "idp"})
         if body.expected is not None and current != sorted(body.expected):
             raise IdentityError(409, "stale_write", "该用户的角色已被他人修改，请刷新后重试")
         for role_id in set(current) | set(body.role_ids):
@@ -315,6 +317,25 @@ def register(app: FastAPI, config):
             require_role_group_scope(identity, role_id)
         return gov.set_user_roles(user_id, body.role_ids, actor=who,
                                   trace_id=payload.get("jti"))
+
+    @app.post("/api/v1/users/{user_id}/refresh-department")
+    def refresh_user_department(user_id: str, payload: dict = Depends(permission("role.manage")),
+                                who: str = Depends(actor), identity: Identity = Depends(get_identity)):
+        """重新查询成员的部门（ADO/LDAP/Mock）并刷新其部门映射权限。"""
+        try:
+            gov.store.get_user(user_id)
+        except ValueError:
+            raise HTTPException(404, "用户不存在")
+        require_not_platform_admin(user_id)
+        require_self_edit_forbidden(identity, user_id)
+        require_user_scope(identity, user_id)
+        from ..sso.directory import select_directory
+        directory = select_directory(gov.config.ldap)
+        try:
+            return gov.refresh_user_department(user_id, directory, actor=who,
+                                               trace_id=payload.get("jti"))
+        except ValueError as error:
+            raise HTTPException(400, str(error))
 
     @app.get("/api/v1/service-access")
     def list_service_access(limit: int = 20, offset: int = 0, q: str = "",
@@ -806,11 +827,13 @@ def register(app: FastAPI, config):
         mappable = [role for role in gov.store.list_roles()
                     if not (set(role["permissions"]) & ADMIN_PERMISSIONS)]
         return {"items": mappings, "unmatched_departments": gov.store.unmatched_departments(),
+                "known_departments": gov.store.list_known_departments(),
                 "mappable_roles": [{"id": role["id"], "name": role["name"],
                                     "is_builtin": role["is_builtin"]} for role in mappable]}
 
     @app.post("/api/v1/idp-mappings", status_code=201)
-    def create_idp_mapping(body: IdpMappingInput, identity: Identity = Depends(get_identity)):
+    def create_idp_mapping(body: IdpMappingInput, payload: dict = Depends(current_user),
+                           who: str = Depends(actor), identity: Identity = Depends(get_identity)):
         require_platform_admin(identity)
         try:
             role = gov.store.get_role(body.role_id)
@@ -819,9 +842,13 @@ def register(app: FastAPI, config):
         if set(role["permissions"]) & ADMIN_PERMISSIONS:
             raise IdentityError(403, "admin_grant_forbidden", "管理员级角色不能由 SSO 映射授予")
         try:
-            return gov.store.create_idp_group_mapping(body.claim, body.match, body.role_id)
+            mapping = gov.store.create_idp_group_mapping(body.claim, body.match, body.role_id)
         except ValueError as error:
             raise HTTPException(400, str(error))
+        # 已有部门新增映射后，立即刷新该部门成员的映射权限。
+        refreshed = gov.reapply_department_mapping(body.match, actor=who,
+                                                   trace_id=payload.get("jti"))
+        return {**mapping, "refreshed_users": refreshed}
 
     @app.delete("/api/v1/idp-mappings/{mapping_id}")
     def delete_idp_mapping(mapping_id: str, identity: Identity = Depends(get_identity)):

@@ -108,3 +108,96 @@ def test_admin_roles_cannot_be_mapped_and_api_is_platform_admin_only(config, mon
 
         assert client.delete(f"/api/v1/idp-mappings/{mapping['id']}", headers=admin).status_code == 200
         assert client.get("/api/v1/idp-mappings", headers=admin).json()["items"] == []
+
+
+# ---- 部门落库 / 刷新 / 映射角色区分（P5 扩展）----
+
+def test_login_persists_department(config):
+    gov = Governance(config)
+    gov.bootstrap(admin_password="pw")
+    user = gov.login_with_identity({"w3account": "w200001", "department": "平台部",
+                                    "name": "王伟"})["user"]
+    assert gov.store.get_user(user["id"])["department"] == "平台部"
+
+
+def test_reapply_idp_roles_syncs_on_department_change(config):
+    gov = Governance(config)
+    gov.bootstrap(admin_password="pw")
+    dev = gov.create_role("dept-dev", permissions=["task.read"])
+    sec = gov.create_role("dept-sec", permissions=["resource.read"])
+    gov.store.create_idp_group_mapping("department", "研发部", dev["id"])
+    gov.store.create_idp_group_mapping("department", "安全部", sec["id"])
+    user = gov.login_with_identity({"w3account": "w200002", "department": "研发部"})["user"]
+    assert [g["role_name"] for g in gov.store.list_user_roles(user["id"])] == ["dept-dev"]
+    # 部门变化 → 撤销 dept-dev、授予 dept-sec
+    gov.login_with_identity({"w3account": "w200002", "department": "安全部"})
+    assert [g["role_name"] for g in gov.store.list_user_roles(user["id"])] == ["dept-sec"]
+
+
+def test_refresh_user_department_with_mock_directory(config):
+    from agent_base.sso import MockDirectory
+
+    gov = Governance(config)
+    gov.bootstrap(admin_password="pw")
+    role = gov.create_role("dept-dev", permissions=["task.read"])
+    gov.store.create_idp_group_mapping("department", "平台部", role["id"])
+    user = gov.login_with_identity({"w3account": "t00123123", "department": "", "name": ""})["user"]
+    # 空部门 → 系统默认 viewer
+    assert [g["role_name"] for g in gov.store.list_user_roles(user["id"])] == ["viewer"]
+
+    result = gov.refresh_user_department(user["id"], MockDirectory())
+    assert result["department"] == "平台部"
+    assert [g["role_name"] for g in gov.store.list_user_roles(user["id"])] == ["dept-dev"]
+
+
+def test_reapply_department_mapping_refreshes_existing_users(config):
+    gov = Governance(config)
+    gov.bootstrap(admin_password="pw")
+    role = gov.create_role("dept-dev", permissions=["task.read"])
+    u1 = gov.login_with_identity({"w3account": "w200003", "department": "研发部"})["user"]
+    u2 = gov.login_with_identity({"w3account": "w200004", "department": "研发部"})["user"]
+    # 成员已存在后才加映射 → 立即刷新该部门成员
+    gov.store.create_idp_group_mapping("department", "研发部", role["id"])
+    count = gov.reapply_department_mapping("研发部")
+    assert count == 2
+    for uid in (u1["id"], u2["id"]):
+        assert [g["role_name"] for g in gov.store.list_user_roles(uid)] == ["dept-dev"]
+
+
+def test_set_user_roles_preserves_idp_roles(config):
+    gov = Governance(config)
+    gov.bootstrap(admin_password="pw")
+    dev = gov.create_role("dept-dev", permissions=["task.read"])
+    manual = gov.create_role("manual-role", permissions=["resource.read"])
+    gov.store.create_idp_group_mapping("department", "研发部", dev["id"])
+    user = gov.login_with_identity({"w3account": "w200005", "department": "研发部"})["user"]
+    # 手工整集合写入只含 manual-role → 映射的 dept-dev 不被停用
+    gov.store.set_user_roles(user["id"], [manual["id"]])
+    names = {g["role_name"] for g in gov.store.list_user_roles(user["id"])}
+    assert names == {"dept-dev", "manual-role"}
+
+
+def test_web_refresh_department_and_known_departments(config, monkeypatch):
+    from agent_base.sso import MockDirectory
+    import agent_base.sso.directory as directory_mod
+
+    with _client(config, monkeypatch) as client:
+        gov = client.app.state.governance
+        gov.bootstrap(admin_password="fixture-admin-pw")
+        admin = _admin_headers(client)
+        role = client.post("/api/v1/roles", headers=admin,
+                           json={"name": "dept-dev", "permissions": ["task.read"]}).json()
+        client.post("/api/v1/idp-mappings", headers=admin,
+                    json={"claim": "department", "match": "平台部", "role_id": role["id"]})
+        gov.login_with_identity({"w3account": "t00123123", "department": "", "name": ""})
+        user = gov.store.get_user_by_w3account("t00123123")
+
+        # 让刷新走带演示数据的 mock 目录
+        monkeypatch.setattr(directory_mod, "select_directory", lambda cfg: MockDirectory())
+        resp = client.post(f"/api/v1/users/{user['id']}/refresh-department", headers=admin)
+        assert resp.status_code == 200
+        assert resp.json()["department"] == "平台部"
+        assert [g["role_name"] for g in gov.store.list_user_roles(user["id"])] == ["dept-dev"]
+
+        page = client.get("/api/v1/idp-mappings", headers=admin).json()
+        assert [d["name"] for d in page["known_departments"]] == ["平台部"]

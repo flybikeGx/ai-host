@@ -21,6 +21,7 @@ export default function AdminGrantPage({notice}){
   const [grants,setGrants]=useState(null);
   const [mappings,setMappings]=useState([]);
   const [unmatched,setUnmatched]=useState([]);
+  const [knownDepts,setKnownDepts]=useState([]);
   const [mappableRoles,setMappableRoles]=useState([]);
   const [mappingDept,setMappingDept]=useState('');
   const [mappingRole,setMappingRole]=useState('');
@@ -37,6 +38,7 @@ export default function AdminGrantPage({notice}){
       setRoles(roleList.filter(role=>role.permissions.some(name=>ADMIN_PERMISSIONS.has(name))));
       setMappings(mappingData.items||[]);
       setUnmatched(mappingData.unmatched_departments||[]);
+      setKnownDepts(mappingData.known_departments||[]);
       setMappableRoles(mappingData.mappable_roles||[]);
     }catch(e){setError(e.message||'加载失败');}
   };
@@ -134,8 +136,18 @@ export default function AdminGrantPage({notice}){
     </div>
     <div className="admin-card">
       <h3>SSO 部门映射 <span>{mappings.length}</span></h3>
-      <p className="admin-hint">首次自动建号时按部门名精确匹配（支持 <code>前缀/*</code>），命中则授予对应业务角色；
-        未命中回落默认 viewer。管理员级角色不能映射。只影响之后的新账号。</p>
+      <p className="admin-hint">按部门名精确匹配（支持 <code>前缀/*</code>），命中则授予对应业务角色；
+        未命中回落默认 viewer。管理员级角色不能映射。对已有部门新增映射后会立即刷新该部门成员的权限。</p>
+      {knownDepts.length>0&&<div className="admin-hint">
+        已有部门：
+        <div className="dept-chip-list">
+          {knownDepts.map(item=>
+            <button key={item.name} type="button" className="dept-chip"
+              onClick={()=>setMappingDept(item.name)} title={`${item.count} 人`}>
+              {item.name}（{item.count}）
+            </button>)}
+        </div>
+      </div>}
       <table className="admin-table">
         <thead><tr><th>IdP 部门</th><th>授予角色</th><th>来源字段</th><th></th></tr></thead>
         <tbody>

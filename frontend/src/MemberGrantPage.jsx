@@ -60,7 +60,8 @@ export default function MemberGrantPage({identity,notice}){
 
   const openDrawer=user=>{
     setDrawer(user);
-    setDraftRoles(new Set(user.roles.map(role=>role.role_id)));
+    // 只编辑手工角色；映射角色（source='idp'）由部门映射维护，只读展示。
+    setDraftRoles(new Set(user.roles.filter(role=>role.source!=='idp').map(role=>role.role_id)));
     setDraftDomains(new Set(user.domain_ids||[]));
   };
 
@@ -74,7 +75,7 @@ export default function MemberGrantPage({identity,notice}){
     if(!drawer)return;
     setSaving(true);setError('');
     try{
-      const expectedRoles=drawer.roles.map(role=>role.role_id);
+      const expectedRoles=drawer.roles.filter(role=>role.source!=='idp').map(role=>role.role_id);
       if(!sameSet(expectedRoles,[...draftRoles])){
         await api(`v1/users/${drawer.id}/roles`,{method:'PUT',
           body:{role_ids:[...draftRoles],expected:expectedRoles}});
@@ -94,6 +95,23 @@ export default function MemberGrantPage({identity,notice}){
     }finally{setSaving(false);}
   };
 
+  const refreshDept=async()=>{
+    if(!drawer)return;
+    setSaving(true);setError('');
+    try{
+      const result=await api(`v1/users/${drawer.id}/refresh-department`,{method:'POST'});
+      const mapped=result.mapped_roles.map(roleId=>{
+        const role=roles.find(item=>item.id===roleId);
+        return {role_id:roleId,name:role?.name||roleId,source:'idp',source_ref:result.department};
+      });
+      setDrawer({...drawer,department:result.department,
+        roles:[...drawer.roles.filter(role=>role.source!=='idp'),...mapped]});
+      notice?.(`部门已刷新：${result.department||'（未查到）'}`);
+      await load();
+    }catch(e){setError(e.message||'刷新部门失败');}
+    finally{setSaving(false);}
+  };
+
   const createUser=async()=>{
     if(!newUser.username.trim()||!newUser.password)return;
     setCreating(true);setError('');
@@ -110,6 +128,9 @@ export default function MemberGrantPage({identity,notice}){
   for(const role of selectedRoles)for(const permission of role.permissions)effective.add(permission);
   const groupSwitches=selectedRoles.reduce((sum,role)=>sum+(role.group_ids?.length||0),0);
   const protectedTarget=!!drawer?.protected;
+  const mappedRoles=(drawer?.roles||[]).filter(role=>role.source==='idp');
+  const mappedRoleIds=new Set(mappedRoles.map(role=>role.role_id));
+  const manualCatalogRoles=roles.filter(role=>!mappedRoleIds.has(role.id));
   const pages=Math.max(1,Math.ceil(total/PAGE_SIZE));
 
   return <section className="admin-panel">
@@ -133,12 +154,13 @@ export default function MemberGrantPage({identity,notice}){
         <button className="admin-btn" type="button" onClick={load}><RefreshCw size={13}/>刷新</button>
       </form>
       <table className="admin-table member-table">
-        <thead><tr><th>用户</th><th>角色</th><th>状态</th></tr></thead>
+        <thead><tr><th>用户</th><th>部门</th><th>角色</th><th>状态</th></tr></thead>
         <tbody>
           {users.map(user=>{
             const account=identityOf(user);
             return <tr key={user.id} className="clickable" onClick={()=>openDrawer(user)}>
               <td className="member-account"><strong>{account.name}</strong><small>{account.id}</small></td>
+              <td>{user.department||<span className="muted">—</span>}</td>
               <td>
                 {user.roles.slice(0,3).map(role=><span key={role.role_id} className="role-chip">{role.name}</span>)}
                 {user.roles.length>3&&<span className="role-chip more">+{user.roles.length-3}</span>}
@@ -147,7 +169,7 @@ export default function MemberGrantPage({identity,notice}){
               <td>{user.status}</td>
             </tr>;
           })}
-          {!users.length&&!busy&&<tr><td colSpan={3} className="muted">没有匹配的用户</td></tr>}
+          {!users.length&&!busy&&<tr><td colSpan={4} className="muted">没有匹配的用户</td></tr>}
         </tbody>
       </table>
       <div className="member-pager">
@@ -178,11 +200,29 @@ export default function MemberGrantPage({identity,notice}){
         <header className="member-drawer-head">
           <div>
             <h3>{identityOf(drawer).name}</h3>
-            <small>{identityOf(drawer).id} · {drawer.status}</small>
+            <small>{identityOf(drawer).id} · {drawer.status}{drawer.department?` · ${drawer.department}`:''}</small>
           </div>
           <button className="admin-link" onClick={()=>setDrawer(null)}>关闭</button>
         </header>
         <div className="member-drawer-body">
+          <section>
+            <h4>部门</h4>
+            <div className="member-dept-row">
+              <span>{drawer.department||<span className="muted">未记录部门</span>}</span>
+              <button className="admin-btn" onClick={refreshDept} disabled={saving}>
+                <RefreshCw size={13}/>刷新部门</button>
+            </div>
+            <p className="admin-hint">刷新部门会重新查询该成员的 AD 目录，并按最新部门同步其「映射角色」。</p>
+          </section>
+          <section>
+            <h4>映射角色 <span>{mappedRoles.length}</span></h4>
+            <div className="role-chip-list">
+              {mappedRoles.map(role=><span key={role.role_id} className="role-chip mapped">
+                {role.name}{role.source_ref?` · ${role.source_ref}`:''}</span>)}
+              {!mappedRoles.length&&<span className="muted">无（部门未命中映射）</span>}
+            </div>
+            <p className="admin-hint">映射角色由部门自动授予，不能在这里手工增删；点「刷新部门」同步。</p>
+          </section>
           {showDomains&&<section>
             <h4>域成员 <span>{draftDomains.size}</span></h4>
             <div className="member-options">
@@ -198,7 +238,7 @@ export default function MemberGrantPage({identity,notice}){
             <h4>角色 <span>{draftRoles.size}</span></h4>
             {protectedTarget&&<p className="admin-protected">平台管理员的角色受保护，不能在这里修改。</p>}
             <div className="member-options">
-              {roles.map(role=><label key={role.id} className="member-option">
+              {manualCatalogRoles.map(role=><label key={role.id} className="member-option">
                 <input type="checkbox" checked={draftRoles.has(role.id)} disabled={protectedTarget}
                   onChange={()=>toggle(setDraftRoles,role.id)}/>
                 <span>{role.name}

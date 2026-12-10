@@ -5,6 +5,7 @@
 | 你的目标 | 指南 |
 | --- | --- |
 | 接入自己的模型网关 | [Provider 配置](Providers.md) |
+| 启用企业统一登录（OSS）与 AD 目录部门映射 | [SSO 与 LDAP 配置](SSO-LDAP.md) |
 | 把本地 Agent 整理成仓库 | [导出指南](export-guild.md) |
 | 安装仓库、复用技能与 MCP | [Repo 安装](RepoInstallation.md) |
 | 定义后台任务与报告 | [运行契约](RepoContract.md) |
