@@ -422,17 +422,17 @@ class ControlStore:
 
     def set_user_roles(self, user_id: str, role_ids: list[str], *,
                        granted_by: str | None = None) -> list[str]:
-        """幂等集合写入：只管理手工授权（``source!='idp'``），不动 IdP 映射角色。
+        """幂等集合写入：只管理手工授权（``source='manual'``）。
 
-        IdP 映射角色由 ``Governance.reapply_idp_roles`` 按部门维护，这里只增删
-        管理员手工分配的角色，避免整集合写入时把映射角色误停用。
+        基线 ``viewer``（``source='system'``）与 IdP 映射角色（``source='idp'``）都由
+        系统维护，这里只增删管理员手工分配的角色，避免整集合写入时把它们误停用。
         """
         self.get_user(user_id)
         desired = list(dict.fromkeys(role_ids))
         for role_id in desired:
             self.get_role(role_id)
         current = {grant["role_id"] for grant in self.list_user_roles(user_id)
-                   if grant.get("source") != "idp"}
+                   if grant.get("source") == "manual"}
         now = time.time()
         with self.connection() as conn:
             for role_id in desired:
@@ -443,7 +443,7 @@ class ControlStore:
                         (uuid.uuid4().hex, user_id, role_id, granted_by, now))
             for role_id in current - set(desired):
                 conn.execute("UPDATE user_roles SET is_active=0"
-                             " WHERE user_id=? AND role_id=? AND is_active=1 AND source!='idp'",
+                             " WHERE user_id=? AND role_id=? AND is_active=1 AND source='manual'",
                              (user_id, role_id))
         return sorted(set(desired))
 

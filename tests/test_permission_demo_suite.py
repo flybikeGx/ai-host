@@ -485,7 +485,7 @@ def test_admin_boundary_and_self_edit_guards(demo):
 # ---------------------------------------------------------------------------
 
 def test_sso_department_mapping_first_login_only(demo):
-    """部门映射在首次建号生效；未命中回落 viewer；管理员角色不可映射。"""
+    """部门映射在首次建号生效；基线 viewer 始终保留；未命中仅回落 viewer；管理员角色不可映射。"""
     client, admin = demo["client"], _admin(demo["client"])
     gov = demo["gov"]
 
@@ -493,7 +493,7 @@ def test_sso_department_mapping_first_login_only(demo):
         {"w3account": "w3-9001", "name": "孙悦", "department": "支付部"})
     provisioned = gov.store.get_user(session["user"]["id"])
     roles = [item["role_name"] for item in gov.store.list_user_roles(provisioned["id"])]
-    assert roles == ["支付运营"]
+    assert sorted(roles) == ["viewer", "支付运营"]
     assert provisioned["display_name"] == "孙悦"
 
     fallback = gov.login_with_identity(
@@ -512,9 +512,9 @@ def test_sso_department_mapping_first_login_only(demo):
                          json={"claim": "department", "match": "管理层", "role_id": platform})
     assert denied.status_code == 403
 
-    # 二次登录不重复授权（映射只消费一次）。
+    # 二次登录幂等：viewer + 映射角色各一条，不重复授权。
     gov.login_with_identity({"w3account": "w3-9001", "name": "孙悦", "department": "支付部"})
-    assert len(gov.store.list_user_roles(provisioned["id"])) == 1
+    assert len(gov.store.list_user_roles(provisioned["id"])) == 2
 
 
 # ---------------------------------------------------------------------------

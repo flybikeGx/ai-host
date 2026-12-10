@@ -29,9 +29,10 @@ def test_first_login_uses_department_mapping(config):
     user = session["user"]
     assert user["display_name"] == "李娜"
     grants = gov.store.list_user_roles(user["id"])
-    assert [grant["role_name"] for grant in grants] == ["dept-dev"]
-    assert grants[0]["source"] == "idp"
-    assert grants[0]["source_ref"] == "研发部"
+    assert sorted(g["role_name"] for g in grants) == ["dept-dev", "viewer"]
+    dev = next(g for g in grants if g["role_name"] == "dept-dev")
+    assert dev["source"] == "idp"
+    assert dev["source_ref"] == "研发部"
     assert gov.store.unmatched_departments() == []
 
 
@@ -66,7 +67,7 @@ def test_prefix_mapping_matches_sub_department(config):
     role = gov.create_role("dept-dev", permissions=["task.read"])
     gov.store.create_idp_group_mapping("department", "研发部/*", role["id"])
     user = gov.login_with_identity({"w3account": "w100004", "department": "研发部/Agent 平台"})["user"]
-    assert [grant["role_name"] for grant in gov.store.list_user_roles(user["id"])] == ["dept-dev"]
+    assert sorted(g["role_name"] for g in gov.store.list_user_roles(user["id"])) == ["dept-dev", "viewer"]
 
 
 def test_admin_roles_cannot_be_mapped_and_api_is_platform_admin_only(config, monkeypatch):
@@ -128,10 +129,10 @@ def test_reapply_idp_roles_syncs_on_department_change(config):
     gov.store.create_idp_group_mapping("department", "研发部", dev["id"])
     gov.store.create_idp_group_mapping("department", "安全部", sec["id"])
     user = gov.login_with_identity({"w3account": "w200002", "department": "研发部"})["user"]
-    assert [g["role_name"] for g in gov.store.list_user_roles(user["id"])] == ["dept-dev"]
-    # 部门变化 → 撤销 dept-dev、授予 dept-sec
+    assert sorted(g["role_name"] for g in gov.store.list_user_roles(user["id"])) == ["dept-dev", "viewer"]
+    # 部门变化 → 撤销 dept-dev、授予 dept-sec；viewer 基线始终保留
     gov.login_with_identity({"w3account": "w200002", "department": "安全部"})
-    assert [g["role_name"] for g in gov.store.list_user_roles(user["id"])] == ["dept-sec"]
+    assert sorted(g["role_name"] for g in gov.store.list_user_roles(user["id"])) == ["dept-sec", "viewer"]
 
 
 def test_refresh_user_department_with_mock_directory(config):
@@ -147,7 +148,7 @@ def test_refresh_user_department_with_mock_directory(config):
 
     result = gov.refresh_user_department(user["id"], MockDirectory())
     assert result["department"] == "平台部"
-    assert [g["role_name"] for g in gov.store.list_user_roles(user["id"])] == ["dept-dev"]
+    assert sorted(g["role_name"] for g in gov.store.list_user_roles(user["id"])) == ["dept-dev", "viewer"]
 
 
 def test_reapply_department_mapping_refreshes_existing_users(config):
@@ -161,7 +162,7 @@ def test_reapply_department_mapping_refreshes_existing_users(config):
     count = gov.reapply_department_mapping("研发部")
     assert count == 2
     for uid in (u1["id"], u2["id"]):
-        assert [g["role_name"] for g in gov.store.list_user_roles(uid)] == ["dept-dev"]
+        assert sorted(g["role_name"] for g in gov.store.list_user_roles(uid)) == ["dept-dev", "viewer"]
 
 
 def test_set_user_roles_preserves_idp_roles(config):
@@ -171,10 +172,10 @@ def test_set_user_roles_preserves_idp_roles(config):
     manual = gov.create_role("manual-role", permissions=["resource.read"])
     gov.store.create_idp_group_mapping("department", "研发部", dev["id"])
     user = gov.login_with_identity({"w3account": "w200005", "department": "研发部"})["user"]
-    # 手工整集合写入只含 manual-role → 映射的 dept-dev 不被停用
+    # 手工整集合写入只含 manual-role → 映射的 dept-dev 与基线 viewer 都不被停用
     gov.store.set_user_roles(user["id"], [manual["id"]])
     names = {g["role_name"] for g in gov.store.list_user_roles(user["id"])}
-    assert names == {"dept-dev", "manual-role"}
+    assert names == {"viewer", "dept-dev", "manual-role"}
 
 
 def test_web_refresh_department_and_known_departments(config, monkeypatch):
@@ -197,7 +198,7 @@ def test_web_refresh_department_and_known_departments(config, monkeypatch):
         resp = client.post(f"/api/v1/users/{user['id']}/refresh-department", headers=admin)
         assert resp.status_code == 200
         assert resp.json()["department"] == "平台部"
-        assert [g["role_name"] for g in gov.store.list_user_roles(user["id"])] == ["dept-dev"]
+        assert sorted(g["role_name"] for g in gov.store.list_user_roles(user["id"])) == ["dept-dev", "viewer"]
 
         page = client.get("/api/v1/idp-mappings", headers=admin).json()
         assert [d["name"] for d in page["known_departments"]] == ["平台部"]

@@ -60,8 +60,8 @@ export default function MemberGrantPage({identity,notice}){
 
   const openDrawer=user=>{
     setDrawer(user);
-    // 只编辑手工角色；映射角色（source='idp'）由部门映射维护，只读展示。
-    setDraftRoles(new Set(user.roles.filter(role=>role.source!=='idp').map(role=>role.role_id)));
+    // 只编辑手工角色；基线 viewer（system）与映射角色（idp）由系统维护，只读展示。
+    setDraftRoles(new Set(user.roles.filter(role=>role.source==='manual').map(role=>role.role_id)));
     setDraftDomains(new Set(user.domain_ids||[]));
   };
 
@@ -75,7 +75,7 @@ export default function MemberGrantPage({identity,notice}){
     if(!drawer)return;
     setSaving(true);setError('');
     try{
-      const expectedRoles=drawer.roles.filter(role=>role.source!=='idp').map(role=>role.role_id);
+      const expectedRoles=drawer.roles.filter(role=>role.source==='manual').map(role=>role.role_id);
       if(!sameSet(expectedRoles,[...draftRoles])){
         await api(`v1/users/${drawer.id}/roles`,{method:'PUT',
           body:{role_ids:[...draftRoles],expected:expectedRoles}});
@@ -129,8 +129,10 @@ export default function MemberGrantPage({identity,notice}){
   const groupSwitches=selectedRoles.reduce((sum,role)=>sum+(role.group_ids?.length||0),0);
   const protectedTarget=!!drawer?.protected;
   const mappedRoles=(drawer?.roles||[]).filter(role=>role.source==='idp');
+  const baselineRoles=(drawer?.roles||[]).filter(role=>role.source==='system');
   const mappedRoleIds=new Set(mappedRoles.map(role=>role.role_id));
-  const manualCatalogRoles=roles.filter(role=>!mappedRoleIds.has(role.id));
+  const baselineRoleIds=new Set(baselineRoles.map(role=>role.role_id));
+  const manualCatalogRoles=roles.filter(role=>!mappedRoleIds.has(role.id)&&!baselineRoleIds.has(role.id));
   const pages=Math.max(1,Math.ceil(total/PAGE_SIZE));
 
   return <section className="admin-panel">
@@ -219,9 +221,11 @@ export default function MemberGrantPage({identity,notice}){
             <div className="role-chip-list">
               {mappedRoles.map(role=><span key={role.role_id} className="role-chip mapped">
                 {role.name}{role.source_ref?` · ${role.source_ref}`:''}</span>)}
-              {!mappedRoles.length&&<span className="muted">无（部门未命中映射）</span>}
+              {baselineRoles.map(role=><span key={role.role_id} className="role-chip">
+                {role.name}（默认兜底）</span>)}
+              {!mappedRoles.length&&!baselineRoles.length&&<span className="muted">无</span>}
             </div>
-            <p className="admin-hint">映射角色由部门自动授予，不能在这里手工增删；点「刷新部门」同步。</p>
+            <p className="admin-hint">映射角色按部门自动授予、默认 viewer 兜底始终保留，都不能在这里手工增删；点「刷新部门」同步映射。</p>
           </section>
           {showDomains&&<section>
             <h4>域成员 <span>{draftDomains.size}</span></h4>

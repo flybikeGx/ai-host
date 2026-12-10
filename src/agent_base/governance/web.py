@@ -306,9 +306,9 @@ def register(app: FastAPI, config):
         require_not_platform_admin(user_id)
         require_self_edit_forbidden(identity, user_id)
         require_user_scope(identity, user_id)
-        # 乐观锁只对账手工授权；IdP 映射角色由部门映射维护，不参与这里的手工编辑。
+        # 乐观锁只对账手工授权；基线 viewer 与 IdP 映射角色由系统维护，不参与手工编辑。
         current = sorted({grant["role_id"] for grant in gov.store.list_user_roles(user_id)
-                          if grant.get("source") != "idp"})
+                          if grant.get("source") == "manual"})
         if body.expected is not None and current != sorted(body.expected):
             raise IdentityError(409, "stale_write", "该用户的角色已被他人修改，请刷新后重试")
         for role_id in set(current) | set(body.role_ids):

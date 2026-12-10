@@ -185,16 +185,13 @@ class Governance:
                                       home_domain_id=domain_id, department=department)
         mapped_roles = self._resolve_idp_roles(department) if available else []
         mapped = bool(mapped_roles)
-        roles = mapped_roles
-        if mapped:
-            for role in roles:
-                self.store.grant_role(user["id"], role["id"], granted_by="system",
-                                      source="idp", source_ref=department)
-        else:
-            default = self.store.get_role_by_name(DEFAULT_IDP_ROLE)
-            roles = [default]
-            self.store.grant_role(user["id"], default["id"], granted_by="system",
-                                  source="system")
+        # 基线 viewer 始终授予（兜底），映射角色叠加授予（source='idp'）；两者职责分开、互不撤销。
+        viewer = self.store.get_role_by_name(DEFAULT_IDP_ROLE)
+        self.store.grant_role(user["id"], viewer["id"], granted_by="system", source="system")
+        for role in mapped_roles:
+            self.store.grant_role(user["id"], role["id"], granted_by="system",
+                                  source="idp", source_ref=department)
+        roles = [viewer] + mapped_roles
         self.store.add_membership(user["id"], domain_id)
         # 角色覆盖到的域自动补成员关系，否则授了也进不去。
         for role in roles:
@@ -217,9 +214,8 @@ class Governance:
     def reapply_idp_roles(self, user_id: str, department: str) -> list[str]:
         """按部门重算 IdP 映射角色：撤销不再命中的、授予新命中的，返回命中角色 id。
 
-        与 ``_auto_provision`` 的授权口径一致：命中映射授予 ``source='idp'`` 角色并
-        撤销系统默认 ``viewer``；未命中则撤销 ``idp`` 角色并回落到系统默认 ``viewer``。
-        手工角色（``source='manual'``）一律不动。
+        只管理 ``source='idp'`` 的映射角色；基线 ``viewer``（``source='system'``）
+        始终保留不撤销，手工角色（``source='manual'``）也不动——三者职责分开、叠加授权。
         """
         desired = [role["id"] for role in self._resolve_idp_roles(department)]
         desired_set = set(desired)
@@ -232,15 +228,6 @@ class Governance:
             if role_id not in current_idp:
                 self.store.grant_role(user_id, role_id, granted_by="system",
                                       source="idp", source_ref=department)
-        # 同步系统默认 viewer 兜底：命中映射则撤销，未命中则授予（手工 viewer 不动）。
-        viewer = self.store.get_role_by_name(DEFAULT_IDP_ROLE)
-        system_viewer = [grant for grant in self.store.list_user_roles(user_id)
-                         if grant.get("source") == "system" and grant["role_id"] == viewer["id"]]
-        if desired:
-            for grant in system_viewer:
-                self.store.revoke_role(grant["id"])
-        elif not system_viewer:
-            self.store.grant_role(user_id, viewer["id"], granted_by="system", source="system")
         # 角色覆盖到的域自动补成员关系，否则授了也进不去。
         for role_id in desired:
             try:
