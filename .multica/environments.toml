@@ -1,0 +1,6 @@
+[environments.web]
+label = "Agent Base Web"
+start = ".venv/bin/python -m agent_base serve --port $MULTICA_PORT --host 127.0.0.1"
+url = "http://localhost:$MULTICA_PORT"
+ready = "http://localhost:$MULTICA_PORT/api/auth/session"
+ttl = "24h"

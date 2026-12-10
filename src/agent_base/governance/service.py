@@ -246,15 +246,20 @@ class Governance:
         """重新查询某成员的部门并刷新其部门映射权限。
 
         ``directory`` 是 ``sso.directory`` 里按环境选出的目录后端（ADO/LDAP/Mock）。
-        按 ``w3account`` 查回最新部门，落库后 ``reapply_idp_roles`` 同步映射角色。
+        按 ``w3account`` 查回最新部门；**查不到（空结果/异常）时保留原部门，不清空**，
+        再 ``reapply_idp_roles`` 同步映射角色。
         """
         user = self.store.get_user(user_id)
         w3account = (user.get("huawei_w3account") or "").strip()
-        department = ""
+        department = (user.get("department") or "")
         if w3account:
-            from ..sso.directory import IdentityEnricher
-            enriched = IdentityEnricher(directory).enrich({"w3account": w3account})
-            department = (enriched.get("department") or "").strip()
+            try:
+                from ..sso.directory import IdentityEnricher
+                enriched = IdentityEnricher(directory).enrich({"w3account": w3account})
+                if enriched.get("department"):
+                    department = enriched["department"].strip()
+            except Exception:  # noqa: BLE001 - 目录不可达只保留原值，不阻断
+                pass
         self.store.update_user(user_id, department=department)
         roles = self.reapply_idp_roles(user_id, department)
         self.store.audit(domain_id=user.get("home_domain_id"), user_id=actor, trace_id=trace_id,
@@ -268,8 +273,8 @@ class Governance:
                                 actor: str | None = None, trace_id: str | None = None) -> dict:
         """重新查询所有 OSS 用户的部门并刷新其部门映射权限（批量）。
 
-        逐个按 ``w3account`` 查目录、落库、``reapply_idp_roles`` 重算映射；单个失败
-        不影响整体。返回处理汇总。
+        逐个按 ``w3account`` 查目录；**查不到（空结果/异常）保留原部门，不清空**，
+        再 ``reapply_idp_roles`` 重算映射。返回处理汇总。
         """
         from ..sso.directory import IdentityEnricher
 
@@ -279,12 +284,13 @@ class Governance:
             w3account = (user.get("huawei_w3account") or "").strip()
             if not w3account:
                 continue
-            department = ""
+            department = (user.get("department") or "")
             try:
                 enriched = enricher.enrich({"w3account": w3account})
-                department = (enriched.get("department") or "").strip()
-            except Exception:  # noqa: BLE001 - 单个目录查询失败只跳过，不阻断批量
-                department = (user.get("department") or "")
+                if enriched.get("department"):
+                    department = enriched["department"].strip()
+            except Exception:  # noqa: BLE001 - 单个目录查询失败只保留原值，不阻断批量
+                pass
             self.store.update_user(user["id"], department=department)
             self.reapply_idp_roles(user["id"], department)
             updated += 1

@@ -223,6 +223,19 @@ def test_refresh_all_departments_with_mock_directory(config):
     assert miss["department"] == ""   # 目录查不到，保持空、仅 viewer
 
 
+def test_refresh_keeps_existing_department_when_directory_misses(config):
+    from agent_base.sso import MockDirectory
+
+    gov = Governance(config)
+    gov.bootstrap(admin_password="pw")
+    user = gov.login_with_identity({"w3account": "t99999999", "department": "平台部",
+                                    "name": "王伟"})["user"]
+    # 目录（空 mock）查不到 → 保留原部门，不清空
+    result = gov.refresh_user_department(user["id"], MockDirectory({}))
+    assert result["department"] == "平台部"
+    assert gov.store.get_user(user["id"])["department"] == "平台部"
+
+
 def test_web_refresh_all_departments(config, monkeypatch):
     from agent_base.sso import MockDirectory
     import agent_base.sso.directory as directory_mod
