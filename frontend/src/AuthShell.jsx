@@ -154,6 +154,7 @@ export default function AuthShell({children}){
     const value=await api('auth/session');
     if(version!==epoch.current)return value;
     setFailure('');setSession(value);
+    if(value.authenticated&&!current.current?.authenticated)setNotice(old=>old==='登录已过期，请重新登录。'||old==='你已退出登录。'?'':old);
     if(!value.authenticated&&value.login_required){
       // A lost account session clears the cached identity and domain selector
       // once; the local account-free bootstrap keeps its identity while probing.
@@ -187,8 +188,7 @@ export default function AuthShell({children}){
     const focus=()=>refresh().catch(()=>{});
     const required=event=>{
       if(event.detail?.status!==401)return;
-      if(current.current?.authenticated)setNotice('登录已过期，请重新登录。');
-      refresh().catch(()=>{});
+      const was=current.current?.authenticated;refresh().then(value=>{if(was&&!value?.authenticated)setNotice('登录已过期，请重新登录。');}).catch(()=>{});
     };
     const invalidDomain=()=>{selectDomain('');setDomainId('');setNotice('当前域不可用，已重新选择可用的域。');refresh().catch(()=>{});};
     const pop=()=>setPath(location.pathname);
@@ -197,7 +197,7 @@ export default function AuthShell({children}){
     return()=>{epoch.current++;removeEventListener('focus',focus);removeEventListener('app:auth-required',required);removeEventListener('app:domain-invalid',invalidDomain);removeEventListener('popstate',pop)};
   },[refresh]);
 
-  useEffect(()=>{if(!session?.authenticated)return;const timer=setTimeout(()=>{setNotice('登录已过期，请重新登录。');refresh().catch(()=>{});},Math.max(0,session.expires_at*1000-Date.now())+100);return()=>clearTimeout(timer);},[session?.expires_at,session?.authenticated,refresh]);
+  useEffect(()=>{if(!session?.authenticated)return;const timer=setTimeout(()=>{refresh().then(value=>{if(!value?.authenticated)setNotice('登录已过期，请重新登录。');}).catch(()=>{});},Math.max(0,session.expires_at*1000-Date.now())+100);return()=>clearTimeout(timer);},[session?.expires_at,session?.authenticated,refresh]);
 
   const identity=me?pageIdentity(me,domainId):null;
   const canManage=!!session?.can_manage_workspace||!!identity?.platformAdmin;

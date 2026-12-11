@@ -141,6 +141,8 @@ Authorization: Bearer <平台→包控制凭据>
 - **存活校验**：`POST /api/mcp/v1/grants/introspect`（包控制凭据）→ `{"active": true, "view": {...}, "reason": null}`。**写操作必须做存活校验**（可缓存 ≤10 秒），读操作可只验签和 `exp`。这取代知识库 / 文件中转站直接读平台 SQLite 判断 run/turn 存活的做法，第三方因此无需访问平台数据库。
 - 网页侧：平台自身的 HTTP 路由直接用同一个视图函数；iframe 包的能力票据携带相同的 `view` 声明。
 
+可选字段 `view.permissions`：`{"<domain_id>": ["<本包自定义权限>"]}`。仅当包声明了 `permissions.custom`、调用者是人类主体（`sub.kind=user`）且持有该权限时下发；Agent 主体（包括代表人类的 `on_behalf_of`）不下发；旧版 MCP 忽略未知字段即可。详见 [MCP 自定义权限](McpCustomPermissions.md)。
+
 ### 4.5 MCP 端义务（写入包开发规范与模板）
 
 1. 每个对象持久化 `namespace_id`；跨命名空间的移动 / 复制要求两侧都有 `write`。

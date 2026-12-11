@@ -170,3 +170,9 @@ Git 导入前要把目标 repo 的必要文件提交为 Git commit。不要把�
 - [ ] 安装与真实运行已分别验证，或明确列出尚未验证的依赖。
 
 结构化汇报与新旧 repo 的兼容规则见 [Repo 运行契约](RepoContract.md)。
+
+## 8. 需要人工审批或自定义权限？
+
+Installation.md 或 agent.yaml 的 `mcp.servers` 声明的是 Agent 私有常驻进程，不声明权限，也不接收平台下发的调用者视图；不写权限字段即没有自定义权限，旧 repo 无需改动。
+
+需要由人审批或单独授权的能力（投稿审批、报销审批等）应发布为带页面的 MCP 包（第一方或第三方均可，见 [MCP 包契约](MCP_PACKAGE.md)）：在 `permissions.custom` 中声明权限，管理员在「权限治理 → 权限矩阵」中授予角色。审批由持有权限的人在该包的页面上完成；Agent 通过绑定使用包的其他工具（例如提交投稿），自定义权限不会下发给 Agent。详见 [MCP 自定义权限](McpCustomPermissions.md)。

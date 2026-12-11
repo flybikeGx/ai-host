@@ -31,13 +31,13 @@ Enter 发送，Shift+Enter 换行。工具卡片可展开真实参数与结果�
 
 ## 在个人电脑上运行模型
 
-在个人电脑上启动支持 OpenAI API 的模型服务，让它监听回环地址，例如 `127.0.0.1:11434`。使用 [本地模型转发脚本](../scripts/local_model_bridge.py)（Python 3.10+，仅用标准库）监听内网或 VPN 网卡，由 Agent Base 服务器发起 HTTPS 请求。先确认服务器到这台电脑的地址和端口可达，并确认服务器连接到这里时使用的**来源 IP**。如果个人电脑只有不可入站的 NAT 网络，需要先接入可互访的内网或 VPN。
+在个人电脑上启动支持 OpenAI API 的模型服务，让它监听回环地址，例如 `127.0.0.1:11434`。使用 [本地模型转发脚本](../src/agent_base/local_model_bridge.py)（Python 3.10+，仅用标准库；也可在网页「模型设置」中直接下载该脚本）监听内网或 VPN 网卡，由 Agent Base 服务器发起 HTTPS 请求。先确认服务器到这台电脑的地址和端口可达，并确认服务器连接到这里时使用的**来源 IP**。如果个人电脑只有不可入站的 NAT 网络，需要先接入可互访的内网或 VPN。
 
 准备与监听域名匹配的 TLS 证书链和私钥。Agent Base 后端和 dsh 运行时都应信任证书的签发 CA。生成一枚独立的访问令牌，用于启动时的隐藏输入和网页的 API Key 字段：
 
 ```bash
 python3 -c 'import secrets; print(secrets.token_urlsafe(32))'
-python3 scripts/local_model_bridge.py \
+python3 local_model_bridge.py \
   --listen 192.168.1.20 --port 8443 \
   --allow-server 192.168.1.10 \
   --local-api http://127.0.0.1:11434/v1 \

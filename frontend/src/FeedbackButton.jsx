@@ -1,9 +1,9 @@
-import React, {useEffect, useRef, useState} from 'react';
+import React, {useEffect, useId, useRef, useState} from 'react';
 import {MessageSquarePlus, X} from 'lucide-react';
 import {api, newClientKey} from '../../first_party/_shared/frontend/api.js';
 
 export default function FeedbackButton({token}) {
-  const dialog = useRef(null);
+  const dialog = useRef(null), titleId = useId();
   const textarea = useRef(null);
   const submitButton = useRef(null);
   const pending = useRef(null);
@@ -44,17 +44,17 @@ export default function FeedbackButton({token}) {
       dialog.current.showModal();
       textarea.current.focus();
     }}><MessageSquarePlus size={15}/><span>一键反馈</span></button>
-    <dialog ref={dialog} className="feedback-dialog" aria-labelledby="feedback-title"
+    <dialog ref={dialog} className="feedback-dialog" aria-labelledby={titleId}
       onClose={() => setStatus('idle')} onCancel={event => {if (sending) event.preventDefault();}}>
       <form onSubmit={submit}>
         <div className="modal-header">
-          <h2 id="feedback-title">一键反馈</h2>
+          <h2 id={titleId}>一键反馈</h2>
           <button className="icon-button" type="button" aria-label="关闭反馈"
             disabled={sending} onClick={() => dialog.current.close()}><X size={18}/></button>
         </div>
         <div hidden={saved}>
-          <label htmlFor="feedback-text">反馈内容</label>
-          <textarea id="feedback-text" ref={textarea} rows={5} maxLength={2000}
+          <label htmlFor={titleId+"-text"}>反馈内容</label>
+          <textarea id={titleId+"-text"} ref={textarea} rows={5} maxLength={2000}
             placeholder="描述你遇到的问题或想提出的建议" value={draft}
             readOnly={sending} onChange={event => setDraft(event.target.value)}/>
         </div>

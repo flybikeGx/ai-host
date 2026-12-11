@@ -1,6 +1,7 @@
 import React, {useEffect, useState} from 'react';
 import {Cpu, LoaderCircle, X} from 'lucide-react';
 import {api} from '../../first_party/_shared/frontend/api.js';
+import ModelBridgeGuide from './ModelBridgeGuide';
 
 const empty = {enabled: true, api: 'openai-completions', base_url: '', model: '', api_key: '', context_window: ''};
 
@@ -48,6 +49,7 @@ export default function ModelSettings({token, onClose, onSaved}) {
   return <div className="modal-overlay" onMouseDown={e => { if (e.target === e.currentTarget) onClose(); }}>
     <form className="connection-modal model-settings" onSubmit={save} aria-labelledby="model-settings-title">
       <div className="modal-header"><Cpu size={22}/><button className="icon-button" type="button" aria-label="关闭模型设置" onClick={onClose}><X size={18}/></button></div>
+      <ModelBridgeGuide token={token}/>
       <h2 id="model-settings-title">个人模型端点</h2>
       <p>填写 Agent Base 服务器可访问的 OpenAI 兼容 API。设置从下一轮起影响你的所有对话。使用本机模型时，填写 Python 转发脚本的 HTTPS 地址和访问令牌。平台默认模型为 {state?.default?.model || '服务器配置的模型'}。</p>
       {!state && !error ? <div className="model-settings-loading"><LoaderCircle size={16} className="spin"/>正在读取…</div> : <>

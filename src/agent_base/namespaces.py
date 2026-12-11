@@ -26,7 +26,7 @@ import logging
 import os
 import secrets
 import time
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 PLATFORM = "platform"
@@ -138,16 +138,39 @@ class Policy:
     tool_rights: dict = field(default_factory=dict)
     permission_rights: dict = field(default_factory=lambda: dict(DEFAULT_PERMISSION_RIGHTS))
     sync_path: str | None = None
+    # Names of the package's declared custom permissions (McpPackage.custom_permissions).
+    custom: tuple = ()
 
     @property
     def per_domain(self) -> bool:
         return self.mode == "per-domain"
 
 
-def parse_policy(raw) -> Policy:
-    """Validate the ``namespaces`` manifest section; absent means mode none."""
+def _custom_permission_rights(base: dict, custom) -> dict:
+    """Fold declared custom permissions into a ``permission_rights`` mapping."""
+    rights = {right: tuple(base.get(right, ())) for right in ("write", "manage")}
+    for item in custom:
+        right = item.get("grants")
+        if right in rights and item["name"] not in rights[right]:
+            rights[right] = (*rights[right], item["name"])
+    return rights
+
+
+def parse_policy(raw, custom=()) -> Policy:
+    """Validate the ``namespaces`` manifest section; absent means mode none.
+
+    ``custom`` is the package's ``custom_permissions`` list (dicts with at least
+    ``name`` and ``grants``). A declared name may be used as a ``tool_rights``
+    value and, when it grants ``write``/``manage``, it also lifts that right
+    inside a domain.
+    """
+    custom = list(custom or ())
+    declared_names = tuple(item["name"] for item in custom)
     if raw is None:
-        return Policy()
+        if not custom:
+            return Policy()
+        return Policy(custom=declared_names,
+                      permission_rights=_custom_permission_rights(DEFAULT_PERMISSION_RIGHTS, custom))
     if not isinstance(raw, dict):
         raise ValueError("namespaces 必须是映射")
     unknown = set(raw) - {"mode", "platform_namespace", "tool_rights", "permission_rights", "sync"}
@@ -159,16 +182,18 @@ def parse_policy(raw) -> Policy:
     platform = raw.get("platform_namespace", True)
     if not isinstance(platform, bool):
         raise ValueError("namespaces.platform_namespace 必须是布尔值")
+    allowed = set(RIGHTS) | set(declared_names)
     tool_rights = raw.get("tool_rights", {}) or {}
     if not isinstance(tool_rights, dict) or not all(
-            isinstance(name, str) and value in RIGHTS for name, value in tool_rights.items()):
-        raise ValueError("namespaces.tool_rights 必须是 工具名 → read/write/manage")
+            isinstance(name, str) and value in allowed for name, value in tool_rights.items()):
+        raise ValueError("namespaces.tool_rights 必须是 工具名 → read/write/manage 或已声明的自定义权限名")
     permission_rights = dict(DEFAULT_PERMISSION_RIGHTS)
     for right, names in (raw.get("permission_rights", {}) or {}).items():
         if right not in ("write", "manage") or not isinstance(names, list) or not all(
                 isinstance(name, str) and name for name in names):
             raise ValueError("namespaces.permission_rights 只能声明 write/manage 的治理权限名列表")
         permission_rights[right] = tuple(names)
+    permission_rights = _custom_permission_rights(permission_rights, custom)
     sync = raw.get("sync")
     sync_path = None
     if sync is not None:
@@ -176,7 +201,7 @@ def parse_policy(raw) -> Policy:
                 or not sync["path"].startswith("/"):
             raise ValueError("namespaces.sync 只能包含以 / 开头的 path")
         sync_path = sync["path"]
-    return Policy(mode, platform, dict(tool_rights), permission_rights, sync_path)
+    return Policy(mode, platform, dict(tool_rights), permission_rights, sync_path, declared_names)
 
 
 # Builtin adapters that predate manifests still need a policy.
@@ -192,9 +217,15 @@ def policy_for(config, package_id: str) -> Policy:
         package = default_registry(config.data).packages.get(package_id)
     except Exception:
         package = None
+    custom = list(getattr(package, "custom_permissions", None) or ()) if package is not None else []
     if package is not None and package.manifest.get("namespaces") is not None:
-        return parse_policy(package.manifest.get("namespaces"))
-    return BUILTIN_POLICIES.get(package_id, Policy())
+        return parse_policy(package.manifest.get("namespaces"), custom)
+    base = BUILTIN_POLICIES.get(package_id, Policy())
+    if not custom:
+        return base
+    # Builtin adapters keep their per-domain policy; custom permissions only add.
+    return replace(base, custom=tuple(item["name"] for item in custom),
+                   permission_rights=_custom_permission_rights(base.permission_rights, custom))
 
 
 def enforcement(config, package_id: str) -> str:
@@ -352,7 +383,25 @@ def view_for(store, principal: Principal, policy: Policy) -> dict:
     if policy.platform_namespace is False:
         view.pop(PLATFORM, None)
     view = _apply_domain_state(store, view)
-    return {"home": home if home in view else None, "namespaces": view}
+    result = {"home": home if home in view else None, "namespaces": view}
+    # Package-declared custom permissions are reported for humans only, and only
+    # where the member actually holds them in an active domain.
+    if principal.kind == "user" and policy.custom:
+        states = {d["id"]: d.get("status", "active") for d in store.list_domains()}
+        permissions = {}
+        if _platform_admin(store, principal.id):
+            for namespace in view:
+                if namespace != PLATFORM and states.get(namespace, "active") == "active":
+                    permissions[namespace] = sorted(policy.custom)
+        else:
+            for domain_id, held in user_domain_permissions(store, principal.id).items():
+                if domain_id in view and states.get(domain_id, "active") == "active":
+                    names = sorted(set(policy.custom) & set(held))
+                    if names:
+                        permissions[domain_id] = names
+        if permissions:
+            result["permissions"] = permissions
+    return result
 
 
 def principal_for_chat(config, chat: dict, *, run_id=None, turn_id=None, installation=None,

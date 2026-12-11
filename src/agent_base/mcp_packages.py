@@ -30,6 +30,7 @@ ENV_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]{0,127}")
 ROUTE = re.compile(r"/[a-z][a-z0-9-]{0,31}(?:/[a-z][a-z0-9-]{0,31}){0,2}")
 ICON = re.compile(r"[a-z][a-z0-9-]{0,31}")
 DATA_DIR = re.compile(r"[a-z][a-z0-9._-]{0,63}")
+CUSTOM_NAME = re.compile(r"[a-z][a-z0-9_-]*\.[a-z][a-z0-9_.-]*")
 ENDPOINT_PATH = re.compile(r"/[A-Za-z0-9._/-]{0,63}")
 REQUIRES_AGENT_BASE = re.compile(r"(?:>=|<=|==|>|<|\^|~)?[0-9]+(?:\.[0-9]+){0,2}(?:[ ,]+(?:>=|<=|==|>|<|\^|~)?[0-9]+(?:\.[0-9]+){0,2})*")
 
@@ -95,6 +96,18 @@ class McpPackage:
     @property
     def version(self) -> str:
         return self.manifest["version"]
+
+    @property
+    def custom_permissions(self) -> list[dict]:
+        result = []
+        for item in self.manifest.get("permissions", {}).get("custom") or []:
+            result.append({
+                "name": item["name"],
+                "label": item["label"],
+                "description": item.get("description", ""),
+                "grants": item.get("grants"),
+            })
+        return result
 
     @property
     def contract(self) -> str:
@@ -344,8 +357,9 @@ def _validate_installation(installation) -> None:
               REQUIRES_AGENT_BASE, maximum=64)
 
 
-def _validate_permissions(permissions, mount: str | None) -> None:
-    _fields(permissions, PERMISSION_FIELDS, "permissions")
+def _validate_permissions(permissions, mount: str | None, package_id: str,
+                          first_party: bool = False) -> None:
+    _fields(permissions, set(PERMISSION_FIELDS) | {"custom"}, "permissions")
     if _boolean(permissions.get("anonymous", False), "permissions.anonymous"):
         raise PackageError("permissions.anonymous 在 v1 只允许 false")
     session = permissions.get("session",
@@ -366,6 +380,35 @@ def _validate_permissions(permissions, mount: str | None) -> None:
         raise PackageError("permissions.service_tools 必须是工具名数组")
     if len(set(tools)) != len(tools):
         raise PackageError("permissions.service_tools 不能重复")
+    custom = permissions.get("custom", [])
+    if not isinstance(custom, list):
+        raise PackageError("permissions.custom 必须是数组")
+    from .governance.store import BUILTIN_PERMISSIONS
+    prefixes = {package_id, package_id.replace("-", "_")}
+    seen = set()
+    for item in custom:
+        if not isinstance(item, dict):
+            raise PackageError("permissions.custom 的每一项必须是对象")
+        _fields(item, {"name", "label", "description", "grants"}, "permissions.custom")
+        name = item.get("name")
+        if not isinstance(name, str) or not CUSTOM_NAME.fullmatch(name):
+            raise PackageError("permissions.custom.name 必须是形如 <包名>.<动作> 的权限名")
+        if name in BUILTIN_PERMISSIONS and not first_party:
+            raise PackageError(f"permissions.custom.name 不能使用内置权限名：{name}")
+        if name.split(".", 1)[0] not in prefixes:
+            raise PackageError(f"permissions.custom.name 的前缀必须是 {package_id}：{name}")
+        if name in seen:
+            raise PackageError(f"permissions.custom.name 不能重复：{name}")
+        seen.add(name)
+        label = item.get("label")
+        if not isinstance(label, str) or not label or len(label) > 12:
+            raise PackageError("permissions.custom.label 必须是 1-12 个字的非空字符串")
+        description = item.get("description")
+        if description is not None and (not isinstance(description, str) or len(description) > 200):
+            raise PackageError("permissions.custom.description 必须是不超过 200 字的字符串")
+        grants = item.get("grants")
+        if grants is not None and grants not in ("read", "write", "manage"):
+            raise PackageError("permissions.custom.grants 必须是 read、write 或 manage")
 
 
 def load_package(path: Path) -> McpPackage:
@@ -402,10 +445,12 @@ def load_package(path: Path) -> McpPackage:
     if permissions is None:
         raise PackageError("缺少 permissions 段")
     mount = frontend.get("mount") if frontend else None
-    _validate_permissions(permissions, mount)
+    from .config import PROJECT
+    first_party = manifest_path.resolve().is_relative_to((PROJECT / "first_party").resolve())
+    _validate_permissions(permissions, mount, manifest["id"], first_party)
     from .namespaces import parse_policy
     try:
-        policy = parse_policy(manifest.get("namespaces"))
+        policy = parse_policy(manifest.get("namespaces"), permissions.get("custom") or [])
     except ValueError as error:
         raise PackageError(str(error)) from None
     expected = set(manifest["service"].get("health", {}).get("expected_tools", []))

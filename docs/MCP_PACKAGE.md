@@ -217,6 +217,7 @@ permissions:
 | `session` | `same-origin-cookie`（第一方，同源 HttpOnly 会话）或 `capability-token`（第三方 iframe，短期能力票据） |
 | `api` | 页面/管理 API 权限名数组，如 `knowledge.read`、`file.write`、`quota.manage`；与现有治理权限同名 |
 | `service_tools` | MCP 工具名数组；是能力声明，不是授权；实际调用仍按现有绑定/grant 校验 |
+| `custom` | 可选数组，元素为 `{name,label,description,grants}`；缺省即无自定义权限。`name` 必须以包 id 为前缀，登记进治理权限目录并在权限矩阵中按包分组授予角色；持有者在 grant v2 的 `view.permissions` 中按域下发。详见 [MCP 自定义权限](McpCustomPermissions.md) |
 
 前端永远不直接访问数据根或数据库，只经同源 HTTP API；服务凭证、SQLite 文件、blob 目录不得进入浏览器。第三方包不得读取主应用 cookie 或本地存储。
 
@@ -310,7 +311,7 @@ D1 只定义接口与状态；进程管理在 D2（知识库试点）实现，D3
 
 - **授权不搬家**：Agent 工具授权继续由 `ServiceCatalog` 绑定、知识 grant、文件枢纽 scope 管理；包清单只声明“需要什么能力”，不直接授予。声明 `namespaces.mode: per-domain` 的包另由平台按域计算视图并签发 v2 授权（4.7）。
 - **会话**：第一方前端使用同源 HttpOnly cookie（`agent_base_session`），沿用 `web_auth`/`AuthShell` 的登录与工作区校验；第三方使用短期能力票据，见 MCP_FRONTEND。
-- **权限名**：`permissions.api` 使用现有治理权限名（`file.read` 等）或新增的包内只读/写权限；服务端按路由逐项校验，前端隐藏按钮不作为安全边界。
+- **权限名**：`permissions.api` 使用现有治理权限名（`file.read` 等），或包在 `permissions.custom` 中自行声明的权限；服务端按路由逐项校验，前端隐藏按钮不作为安全边界。
 - **凭证**：服务控制凭证由平台生成，放 `<data>/service-token`（0600），只用于健康探测和平台→服务调用；不进入前端、日志、清单或资源目录。
 - **审计**：沿用现有审计表/命名空间；安装、启停、卸载、权限变更都记录 actor 和结果，不记录正文/凭证。迁移前后同一业务动作的审计字段保持一致。
 - **文件系统**：清单中的 `entry`、`assets`、`steps.argv` 路径必须落在包内；`data.dir` 只能落在状态根下；拒绝绝对路径和 `..`。

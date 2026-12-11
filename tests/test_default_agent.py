@@ -222,3 +222,15 @@ def test_default_agent_gets_read_only_knowledge_binding(app_state):
     client.post(f"/api/conversations/{chat_id}/messages", json={"text": "再查", "client_key": "k2"})
     assert wait_turn(client, chat_id)["status"] == "succeeded"
     assert knowledge.binding("default")["enabled"] is False
+
+
+def test_bridge_script_download_requires_sign_in(app_state):
+    client = app_state["client"]
+    client.post("/api/auth/logout")
+    assert client.get("/api/me/model-settings/bridge-script").status_code == 401
+    login(client, "dev")
+    response = client.get("/api/me/model-settings/bridge-script")
+    assert response.status_code == 200
+    assert "attachment" in response.headers["content-disposition"]
+    assert "local_model_bridge.py" in response.headers["content-disposition"]
+    assert "def local_endpoint" in response.text

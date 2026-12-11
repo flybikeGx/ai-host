@@ -1,0 +1,40 @@
+.app-shell.has-titlebar{flex-direction:column}
+.app-titlebar{height:54px;flex-shrink:0;display:flex;align-items:center;gap:18px;padding:0 18px;background:#fff;border-bottom:1px solid #e3e7ee}
+.app-titlebar .brand{padding:0;font-size:16px;flex-shrink:0}
+.app-titlebar .brand small{display:none}
+.app-titlebar .brand-mark{width:26px;height:28px}
+.app-titlebar .page-nav{display:flex;flex-direction:row;align-items:center;gap:2px;flex:1;min-width:0;overflow-x:auto;margin:0;padding:0;border:0;scrollbar-width:none}
+.app-titlebar .page-nav>button,.app-titlebar .page-nav>a{display:flex;align-items:center;gap:7px;height:34px;padding:0 12px;border-radius:8px;white-space:nowrap;color:#4a5468;text-decoration:none;width:auto;margin:0;font-size:13.5px}
+.app-titlebar .page-nav>button:hover,.app-titlebar .page-nav>a:hover{background:#f0f2f6}
+.app-titlebar .page-nav>button.active{background:#e9edfb;color:#3048b5;font-weight:600}
+.app-titlebar .titlebar-account{display:flex;align-items:center;gap:4px;flex-shrink:0;margin:0;padding:0;border:0}
+.app-titlebar .titlebar-account>button{display:flex;align-items:center;gap:6px;height:32px;padding:0 10px;border-radius:8px;color:#4a5468;width:auto;margin:0}
+.app-titlebar .titlebar-account>button:hover{background:#f0f2f6}
+.app-titlebar .session-account{display:flex;align-items:center;gap:6px;padding:0 6px 0 10px;height:32px;border-left:1px solid #e3e7ee;margin-left:6px;order:10}
+.app-body{flex:1;min-height:0;display:flex}
+.chat-sidebar{padding-top:16px}
+.chat-sidebar .agent-list{max-height:34vh;overflow-y:auto;flex-shrink:0}
+.chat-sidebar.agents-collapsed .agent-list,.chat-sidebar.agents-collapsed .agent-create-hint{display:none}
+.chat-sidebar .history-list{flex:1;min-height:0;overflow-y:auto}
+.agents-toggle{display:inline-flex;align-items:center;justify-content:center;width:18px;height:18px;border-radius:4px;color:#8d95a6;margin-right:4px;padding:0}
+.chat-sidebar-head{justify-content:flex-end}
+@media (max-width:760px){.app-titlebar{gap:8px;padding:0 10px}.app-titlebar .brand>button>div:last-child{display:none}.app-titlebar .titlebar-account>button>span{display:none}.app-titlebar .session-account>span{display:none}}/* Phone: the title-bar navigation moves into the slide-in drawer. */
+.drawer-only{display:none}
+@media (max-width:720px){
+  .app-titlebar .page-nav,.app-titlebar .titlebar-account{display:none!important}
+  /* The drawer opens below the title bar so the brand/home stays reachable. */
+  .app-shell.has-titlebar .sidebar{top:54px;height:calc(100dvh - 54px)}
+  .app-shell.has-titlebar .nav-overlay{top:54px}
+  .drawer-only{display:flex;flex-direction:column;gap:10px;margin-top:auto;padding-top:12px;border-top:1px solid #e3e7ee}
+  .sidebar:not(.chat-sidebar) .drawer-only{margin-top:0;border-top:0}
+  .drawer-only .titlebar-account{display:flex;flex-direction:column;align-items:stretch;gap:2px}
+  .drawer-only .titlebar-account>button{display:flex;align-items:center;gap:8px;height:36px;padding:0 10px;border-radius:8px}
+  .drawer-only .session-account{display:flex;align-items:center;gap:8px;padding:6px 10px}
+}
+
+/* style.css pins .page-nav spacing with !important for the old vertical sidebar. */
+.app-titlebar .page-nav{padding:0!important;margin:0!important}
+/* style.css sizes .page-nav buttons for the old segmented sidebar (flex:1). */
+.app-titlebar .page-nav>button,.app-titlebar .page-nav>a{flex:none;justify-content:flex-start}
+.app-titlebar .titlebar-account>button{font-size:13px;white-space:nowrap}
+.app-titlebar .titlebar-account .session-account{font-size:13px;color:#4a5468}

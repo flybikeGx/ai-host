@@ -69,3 +69,6 @@ permissions:
     - knowledge_submit
     - knowledge_submission_get
     - knowledge_submission_list
+  custom:
+    - {name: knowledge.write, label: 知识写入, description: 直接发布、编辑文档, grants: write}
+    - {name: knowledge.admin, label: 知识审批, description: 审批投稿、管理知识项目（在项目所属域内生效）, grants: manage}

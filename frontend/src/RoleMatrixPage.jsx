@@ -12,6 +12,7 @@ const labels={
   'task.read':'任务读','task.write':'任务写','task.run':'任务执行',
   'resource.read':'资源读','resource.write':'资源写','resource.connect':'资源连接',
   'file.read':'文件读','file.write':'文件写','file.delete':'文件删',
+  'knowledge.write':'知识写入','knowledge.admin':'知识审批',
 };
 
 function sameSet(values,current){
@@ -109,9 +110,13 @@ export default function RoleMatrixPage({identity,notice,scope='admin'}){
 
   const columns=useMemo(()=>{
     const platform=permissions.filter(p=>PLATFORM_PERMISSIONS.has(p.name)).map(p=>({type:'perm',key:p.name,label:labels[p.name]||p.name,section:'平台管理'}));
-    const business=permissions.filter(p=>!PLATFORM_PERMISSIONS.has(p.name)&&!GROUP_PERMISSIONS.has(p.name))
+    const isPkg=p=>p.package_id||(p.source||'').startsWith('package:');
+    const business=permissions.filter(p=>!PLATFORM_PERMISSIONS.has(p.name)&&!GROUP_PERMISSIONS.has(p.name)&&!isPkg(p))
       .map(p=>({type:'perm',key:p.name,label:labels[p.name]||p.name,section:'任务/资源/文件'}));
-    if(scope==='admin')return [...platform,...business];
+    const pkg=permissions.filter(isPkg)
+      .map(p=>({type:'perm',key:p.name,label:(p.label||labels[p.name]||p.name)+(p.installed===false?'（已卸载）':''),section:p.package_title||((p.source||'').replace('package:','')||p.name.split('.')[0]),title:p.name+(p.description?'：'+p.description:'')}))
+      .sort((a,b)=>a.section===b.section?a.key.localeCompare(b.key):a.section.localeCompare(b.section));
+    if(scope==='admin')return [...platform,...business,...pkg];
     const service=groups.filter(g=>g.kind==='service').map(g=>({type:'group',key:g.id,label:g.name,section:'服务组'}));
     const agent=groups.filter(g=>g.kind==='agent').map(g=>({type:'group',key:g.id,label:g.name,section:'Agent 组'}));
     return [...service,...agent];
@@ -188,7 +193,7 @@ export default function RoleMatrixPage({identity,notice,scope='admin'}){
               {sections.map(section=><th key={section.label} colSpan={section.count}>{section.label}</th>)}
             </tr>
             <tr className="matrix-columns">
-              {columns.map(column=><th key={column.type+':'+column.key} title={column.key}>{column.label}</th>)}
+              {columns.map(column=><th key={column.type+':'+column.key} title={column.title||column.key}>{column.label}</th>)}
             </tr>
           </thead>
           <tbody>

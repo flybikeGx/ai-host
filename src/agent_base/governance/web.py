@@ -6,6 +6,8 @@
 """
 from __future__ import annotations
 
+import logging
+
 from fastapi import Depends, FastAPI, HTTPException, Request
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -154,8 +156,41 @@ class GatewayCallInput(BaseModel):
     arguments: dict = Field(default_factory=dict)
 
 
+def _sync_package_permissions(config, store) -> dict:
+    """登记 MCP 包声明的自定义权限，并返回 ``name -> 包信息`` 映射供权限列表富化。
+
+    包加载/注册的任何失败都不得影响治理面：整体 try/except 后返回空映射。
+    """
+    info: dict = {}
+    try:
+        from ..mcp_packages import default_registry
+
+        registry = default_registry(config.data)
+        for package in registry.packages.values():
+            installed = registry.installation(package).installed
+            for item in package.custom_permissions:
+                info.setdefault(item["name"], {
+                    "package_id": package.id,
+                    "package_title": package.title,
+                    "installed": installed,
+                })
+            if installed and package.custom_permissions:
+                try:
+                    store.register_package_permissions(package.id, package.custom_permissions)
+                except ValueError:
+                    logging.getLogger(__name__).exception("package permissions %s", package.id)
+    except Exception:
+        logging.getLogger(__name__).exception("package permissions sync failed")
+        return {}
+    return info
+
+
 def register(app: FastAPI, config):
     gov = Governance(config)
+    try:
+        _sync_package_permissions(config, gov.store)
+    except Exception:
+        logging.getLogger(__name__).exception("package permissions sync failed")
     registry = ServiceRegistry(gov.store,
                                allowed_credential_env=getattr(config, "service_credentials", frozenset()))
     gateway = Gateway(gov, registry)
@@ -240,7 +275,17 @@ def register(app: FastAPI, config):
 
     @app.get("/api/v1/permissions")
     def list_permissions(_: dict = Depends(current_user)):
-        return gov.list_permissions()
+        info = _sync_package_permissions(config, gov.store)
+        rows = gov.list_permissions()
+        return [{**row,
+                 "label": row.get("label") or "",
+                 "source": row.get("source") or "builtin",
+                 "description": row.get("description") or "",
+                 "package_id": info.get(row["name"], {}).get("package_id"),
+                 "package_title": info.get(row["name"], {}).get("package_title"),
+                 "installed": info.get(row["name"], {}).get(
+                     "installed", (row.get("source") or "builtin") == "builtin")}
+                for row in rows]
 
     @app.get("/api/v1/domains")
     def list_domains(_: dict = Depends(current_user)):

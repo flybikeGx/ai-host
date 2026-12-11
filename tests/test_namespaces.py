@@ -5,6 +5,7 @@ at a time; grant checks go through the self-contained package SDK exactly as a
 third-party MCP would.
 """
 import time
+from uuid import uuid4
 
 import pytest
 
@@ -246,3 +247,53 @@ def test_third_party_package_keeps_domains_apart_end_to_end(gov, config):
         assert default[0][1]["items"] == []
     finally:
         runtime.stop()
+
+
+def _grant_custom_permission(gov, user_id, domain_id, name="echo_panel.approve"):
+    """Declare a package permission, wrap it in a role and grant it in one domain."""
+    store = gov["store"]
+    permission_id = uuid4().hex
+    role_id = uuid4().hex
+    with store.connection() as conn:
+        conn.execute("INSERT INTO permissions(id,name) VALUES(?,?)", (permission_id, name))
+        conn.execute("INSERT INTO roles(id,name) VALUES(?,?)", (role_id, "echo_approver"))
+        conn.execute("INSERT INTO role_permissions(role_id,permission_id) VALUES(?,?)",
+                     (role_id, permission_id))
+    gov["gov"].grant_role(user_id, role_id, domain_id=domain_id)
+    return permission_id
+
+
+def test_custom_permissions_absent_keeps_view_unchanged(gov):
+    users = gov["users"]
+    plain = view(gov, ns.Principal("user", users["dev"]["id"]), ns.Policy(mode="per-domain"))
+    assert "permissions" not in plain
+    assert plain["namespaces"] == {gov["default"]: ["read"], ns.PLATFORM: ["read"]}
+
+
+def test_custom_permission_reaches_member_view(gov):
+    users = gov["users"]
+    _grant_custom_permission(gov, users["both"]["id"], gov["finance"])
+    policy = ns.Policy(mode="per-domain", custom=("echo_panel.approve",))
+    result = view(gov, ns.Principal("user", users["both"]["id"], domain_id=gov["finance"]), policy)
+    assert result["permissions"] == {gov["finance"]: ["echo_panel.approve"]}
+
+
+def test_custom_permissions_never_reach_agents(gov):
+    users = gov["users"]
+    policy = ns.Policy(mode="per-domain", custom=("echo_panel.approve",))
+    repo = view(gov, ns.Principal("agent", "repo:fin", agent="repo", domain_id=gov["finance"],
+                                  rights=("read",)), policy)
+    assert "permissions" not in repo
+    default = view(gov, ns.Principal("agent", "default", agent="default",
+                                     user_id=users["dev"]["id"], domain_id=gov["default"]), policy)
+    assert "permissions" not in default
+
+
+def test_custom_policy_parsing():
+    declared = [{"name": "echo_panel.approve", "label": "审批", "grants": "manage"}]
+    policy = ns.parse_policy({"mode": "per-domain",
+                              "tool_rights": {"x_approve": "echo_panel.approve"}}, declared)
+    assert "echo_panel.approve" in policy.permission_rights["manage"]
+    with pytest.raises(ValueError):
+        ns.parse_policy({"mode": "per-domain",
+                         "tool_rights": {"x_approve": "echo_panel.approve"}}, [])

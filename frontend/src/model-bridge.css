@@ -1,0 +1,58 @@
+.model-bridge-guide {
+  margin: 0 0 14px;
+  font-size: 13px;
+  color: #4a5468;
+  border: 1px solid #e3e7ee;
+  border-radius: 8px;
+  padding: 8px 12px;
+  background: #fafbfc;
+}
+
+.model-bridge-guide summary {
+  cursor: pointer;
+  font-weight: 600;
+  color: #3048b5;
+}
+
+.model-bridge-guide ol {
+  padding-left: 18px;
+  margin: 8px 0 0;
+  display: grid;
+  gap: 6px;
+  line-height: 1.55;
+}
+
+.model-bridge-guide pre {
+  margin: 4px 0 0;
+  overflow-x: auto;
+  background: #f0f2f6;
+  padding: 8px;
+  border-radius: 6px;
+  font-size: 12px;
+  white-space: pre;
+}
+
+.model-bridge-guide code {
+  font-size: 12px;
+  background: #f0f2f6;
+  padding: 0 4px;
+  border-radius: 4px;
+}
+
+.model-bridge-download {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  margin-left: 4px;
+  padding: 3px 9px;
+  border: 1px solid #c9d2e6;
+  border-radius: 6px;
+  background: #fff;
+  color: #3048b5;
+  font-size: 12.5px;
+}
+
+.model-bridge-error {
+  color: #c2412d;
+  margin: 6px 0 0;
+}

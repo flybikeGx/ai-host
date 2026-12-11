@@ -334,6 +334,11 @@ def create_app(config, *, background=True):
         user_id = model_owner(identity)
         return await asyncio.to_thread(user_models.probe, user_id, **body.model_dump())
 
+    @app.get("/api/me/model-settings/bridge-script")
+    def model_settings_bridge_script(identity: Identity = Depends(get_page_identity)):
+        path = Path(__file__).with_name("local_model_bridge.py")
+        return FileResponse(path, media_type="text/x-python", filename="local_model_bridge.py")
+
     @app.get("/api/conversations")
     def chat_list(archived: bool = False, domain_id: str | None = None, scope: str = "own",
                   identity: Identity = Depends(get_page_identity)):

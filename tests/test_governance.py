@@ -400,3 +400,70 @@ def test_legacy_deny_grants_listed_for_cleanup(config):
     rows = gov.store.legacy_deny_grants()
     assert [row["permission"] for row in rows] == ["agent.run"]
     assert rows[0]["username"] == "legacy"
+
+
+def test_register_package_permissions_inserts_without_granting(config):
+    store = Governance(config).store
+    store.register_package_permissions("echo-panel", [
+        {"name": "echo_panel.approve", "label": "审批", "description": "d"},
+    ])
+    with store.connection() as conn:
+        row = conn.execute(
+            "SELECT label, description, source FROM permissions WHERE name = ?",
+            ("echo_panel.approve",),
+        ).fetchone()
+        granted = conn.execute(
+            "SELECT COUNT(*) AS n FROM role_permissions rp"
+            " JOIN permissions p ON p.id = rp.permission_id"
+            " WHERE p.name = ?",
+            ("echo_panel.approve",),
+        ).fetchone()["n"]
+    assert row["source"] == "package:echo-panel"
+    assert row["label"] == "审批"
+    assert row["description"] == "d"
+    # 注册只登记权限本身，不自动授予任何角色
+    assert granted == 0
+
+
+def test_register_package_permissions_is_idempotent_and_updates_label(config):
+    store = Governance(config).store
+    store.register_package_permissions("echo-panel", [
+        {"name": "echo_panel.approve", "label": "审批", "description": "d"},
+    ])
+    store.register_package_permissions("echo-panel", [
+        {"name": "echo_panel.approve", "label": "审批（新）", "description": "d2"},
+    ])
+    with store.connection() as conn:
+        rows = conn.execute(
+            "SELECT label, description, source FROM permissions WHERE name = ?",
+            ("echo_panel.approve",),
+        ).fetchall()
+    assert len(rows) == 1
+    assert rows[0]["label"] == "审批（新）"
+    assert rows[0]["description"] == "d2"
+    assert rows[0]["source"] == "package:echo-panel"
+
+
+def test_register_package_permissions_rejects_cross_package_name(config):
+    store = Governance(config).store
+    store.register_package_permissions("echo-panel", [
+        {"name": "echo_panel.approve", "label": "审批", "description": "d"},
+    ])
+    with pytest.raises(ValueError):
+        store.register_package_permissions("other-panel", [
+            {"name": "echo_panel.approve", "label": "抢占", "description": "x"},
+        ])
+
+
+def test_register_package_permissions_keeps_builtin_source(config):
+    store = Governance(config).store
+    store.register_package_permissions("knowledge", [
+        {"name": "knowledge.admin", "label": "知识库管理", "description": "d"},
+    ])
+    with store.connection() as conn:
+        row = conn.execute(
+            "SELECT label, source FROM permissions WHERE name = ?",
+            ("knowledge.admin",),
+        ).fetchone()
+    assert row["source"] == "builtin"
+    assert row["label"] == "知识库管理"

@@ -99,7 +99,8 @@ CREATE TABLE IF NOT EXISTS roles (
     description TEXT NOT NULL DEFAULT ''
 );
 CREATE TABLE IF NOT EXISTS permissions (
-    id TEXT PRIMARY KEY, name TEXT UNIQUE NOT NULL, description TEXT NOT NULL DEFAULT ''
+    id TEXT PRIMARY KEY, name TEXT UNIQUE NOT NULL, description TEXT NOT NULL DEFAULT '',
+    label TEXT NOT NULL DEFAULT '', source TEXT NOT NULL DEFAULT 'builtin'
 );
 CREATE TABLE IF NOT EXISTS role_permissions (
     role_id TEXT NOT NULL, permission_id TEXT NOT NULL,
@@ -220,6 +221,11 @@ class ControlStore:
             conn.execute("ALTER TABLE user_roles ADD COLUMN source TEXT NOT NULL DEFAULT 'manual'")
         if "source_ref" not in ur_cols:
             conn.execute("ALTER TABLE user_roles ADD COLUMN source_ref TEXT")
+        perm_cols = {row["name"] for row in conn.execute("PRAGMA table_info(permissions)").fetchall()}
+        if "label" not in perm_cols:
+            conn.execute("ALTER TABLE permissions ADD COLUMN label TEXT NOT NULL DEFAULT ''")
+        if "source" not in perm_cols:
+            conn.execute("ALTER TABLE permissions ADD COLUMN source TEXT NOT NULL DEFAULT 'builtin'")
         # 跨域分组：groups.domain_id 允许 NULL（SQLite 无法就地去掉 NOT NULL，重建表）。
         group_cols = {row["name"]: row for row in conn.execute("PRAGMA table_info(groups)").fetchall()}
         if "domain_id" in group_cols and group_cols["domain_id"]["notnull"]:
@@ -742,6 +748,28 @@ class ControlStore:
         with self.connection() as conn:
             rows = conn.execute("SELECT * FROM permissions ORDER BY name").fetchall()
         return [dict(r) for r in rows]
+
+    def register_package_permissions(self, package_id: str, custom: list[dict]) -> None:
+        """注册包声明的自定义权限：按名称幂等 upsert label/description/source，不自动授予任何角色。"""
+        source = f"package:{package_id}"
+        with self.connection() as conn:
+            for item in custom:
+                name = item["name"]
+                label = item.get("label", "")
+                description = item.get("description", "")
+                row = conn.execute("SELECT source FROM permissions WHERE name = ?", (name,)).fetchone()
+                if row is None:
+                    conn.execute(
+                        "INSERT INTO permissions(id, name, label, description, source) VALUES(?, ?, ?, ?, ?)",
+                        (uuid.uuid4().hex, name, label, description, source),
+                    )
+                elif row["source"] not in ("builtin", source):
+                    raise ValueError(f"权限名 {name} 已由其他包注册：{row['source']}")
+                else:
+                    conn.execute(
+                        "UPDATE permissions SET label = ?, description = ? WHERE name = ?",
+                        (label, description, name),
+                    )
 
     # ---- 组内角色权限 / 服务直授 ----
     def list_role_group_permissions(self, role_id: str) -> list[dict]:

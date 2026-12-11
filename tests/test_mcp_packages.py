@@ -294,3 +294,44 @@ def test_frontend_registry_is_generated_from_manifests():
     assert "'file-hub': FileHubPage" in content
     assert "'info-board': InfoBoardPage" in content
     assert "routes = {'/files': 'file-hub', '/info': 'info-board', '/knowledge': 'knowledge'}" in content
+
+
+def test_custom_permissions_default_empty(tmp_path):
+    root = tmp_path / "example_package"
+    manifest = copy_template(root)
+    manifest["permissions"].pop("custom", None)
+    write_manifest(root, manifest)
+    assert load_package(root).custom_permissions == []
+
+
+def test_custom_permissions_load(tmp_path):
+    root = tmp_path / "example_package"
+    manifest = copy_template(root)
+    prefix = manifest["id"].replace("-", "_")
+    manifest["permissions"]["custom"] = [
+        {"name": f"{prefix}.approve", "label": "审批", "grants": "write"},
+        {"name": f"{prefix}.refund", "label": "退款", "description": "退款操作", "grants": "manage"},
+    ]
+    write_manifest(root, manifest)
+    package = load_package(root)
+    assert package.custom_permissions == [
+        {"name": f"{prefix}.approve", "label": "审批", "description": "", "grants": "write"},
+        {"name": f"{prefix}.refund", "label": "退款", "description": "退款操作", "grants": "manage"},
+    ]
+
+
+@pytest.mark.parametrize("custom,match", [
+    ([{"name": "other_package.approve", "label": "审批"}], "前缀"),
+    ([{"name": "example_package.a", "label": "甲"},
+      {"name": "example_package.a", "label": "乙"}], "重复"),
+    ([{"name": "task.read", "label": "读取"}], "内置"),
+    ([{"name": "example_package.approve", "label": "超过十二个字的标签名称测试"}], "label"),
+    ([{"name": "example_package.approve", "label": "审批", "grants": "delete"}], "grants"),
+])
+def test_rejects_bad_custom_permissions(tmp_path, custom, match):
+    root = tmp_path / "example_package"
+    manifest = copy_template(root)
+    manifest["permissions"]["custom"] = custom
+    write_manifest(root, manifest)
+    with pytest.raises(PackageError, match=match):
+        load_package(root)

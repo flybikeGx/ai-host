@@ -61,3 +61,7 @@ permissions:
   session: same-origin-cookie
   api: [example.read]
   service_tools: [echo]
+  # 可选；不声明即没有自定义权限。name 必须以包 id 为前缀，
+  # 登记进治理权限目录后由管理员在权限矩阵授予角色（docs/McpCustomPermissions.md）。
+  # custom:
+  #   - {name: example-package.write, label: 示例写入, description: 通过服务写数据, grants: write}
