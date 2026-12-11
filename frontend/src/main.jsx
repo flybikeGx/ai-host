@@ -26,6 +26,7 @@ const initials = name => name==='Admin Agent'?'A':(name||'Agent').slice(0,1).toU
 const time = value => new Date(value*1000).toLocaleTimeString('zh-CN',{hour:'2-digit',minute:'2-digit'});
 const phaseText = phase => ({turn_start:'准备回复',step_start:'正在处理',step_end:'继续处理',turn_end:'正在收尾'}[phase]||'正在处理');
 const pendingMessage = id => {try{const value=JSON.parse(sessionStorage.getItem('agent-pending:'+id)||'null');return value&&typeof value.text==='string'&&typeof value.key==='string'?{id,text:value.text,key:value.key}:null;}catch{return null;}};
+const visitorId=()=>{try{let id=localStorage.getItem('agent-base-visitor');if(!id){id=newClientKey();localStorage.setItem('agent-base-visitor',id);}return id;}catch{return '';}};
 
 function applyEvent(current,event){
   if(!current||event.conversation_id!==current.conversation.id||event.seq<=current.cursor)return current;
@@ -75,6 +76,8 @@ function App({session,onLogout,identity,notice,clearNotice,token,connect,autoCon
   const agentList=useRef(null);
   const viewport=useRef(null),textarea=useRef(null),cursor=useRef(0),activeId=useRef(selected),autoScroll=useRef(true),pending=useRef(null),latestToken=useRef(token),identityRef=useRef(identity),sessionRef=useRef(session);
   latestToken.current=token;activeId.current=selected;identityRef.current=identity;sessionRef.current=session;
+  const visited=useRef(false);
+  useEffect(()=>{if(!token||visited.current)return;visited.current=true;try{if(sessionStorage.getItem('agent-base-visit'))return;sessionStorage.setItem('agent-base-visit','1');api('activity/visit',{token,method:'POST',body:{path:location.pathname,visitor_id:visitorId()}}).catch(()=>{});}catch{}},[token]);
   const canAgentRead=can('agent.read'),canAgentRun=can('agent.run'),canRead=can('task.read'),canCancel=can('agent.cancel'),canFile=can('file.read');
   const serviceAccess=(identity.domains||[]).some(domain=>(domain.permissions||[]).includes('service.read'));
   const canServices=canManage||(!!identity.unifiedServices&&serviceAccess);

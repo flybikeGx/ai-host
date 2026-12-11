@@ -25,6 +25,19 @@ from .store import Store
 BUSY = {"queued", "running"}
 
 
+def _token_columns(usage):
+    """Map a parse_dsh_output usage dict to ``(input_tokens, output_tokens, total_tokens)``.
+
+    Returns an empty tuple when nothing usable is recorded, so callers can skip the columns.
+    """
+    if not isinstance(usage, dict):
+        return ()
+    values = (usage.get("input_tokens"), usage.get("output_tokens"), usage.get("total_tokens"))
+    if all(value is None for value in values):
+        return ()
+    return values
+
+
 class ConversationBusy(ValueError):
     pass
 
@@ -540,15 +553,16 @@ class Conversations:
         with self.store.connection() as conn:
             conn.execute(f"UPDATE conversation_turns SET {','.join(k+'=?' for k in fields)} WHERE id=?", (*fields.values(), turn_id))
 
-    def finish(self, turn_id, status, error=None, text=None):
+    def finish(self, turn_id, status, error=None, text=None, usage=None):
         with self.store.connection() as conn:
             conn.execute("BEGIN IMMEDIATE")
             turn = conn.execute("SELECT * FROM conversation_turns WHERE id=?", (turn_id,)).fetchone()
             if not turn or turn["status"] not in BUSY:
                 return
             answer = text if text is not None else turn["assistant_text"]
-            conn.execute("UPDATE conversation_turns SET status=?,error=?,assistant_text=?,updated=?,child_pid=NULL,child_birth=NULL WHERE id=?",
-                         (status, error, answer, time.time(), turn_id))
+            tokens = _token_columns(usage)
+            conn.execute(f"UPDATE conversation_turns SET status=?,error=?,assistant_text=?,updated=?,child_pid=NULL,child_birth=NULL{',input_tokens=?,output_tokens=?,total_tokens=?' if tokens else ''} WHERE id=?",
+                         (*((status, error, answer, time.time()) + tokens), turn_id))
             conn.execute("UPDATE conversations SET updated=? WHERE id=?", (time.time(), turn["conversation_id"]))
             self._event(conn, turn["conversation_id"], turn_id, "turn.finished", {"status": status, "error": error, "assistant_text": answer, "run_id": turn["run_id"]})
         if turn["run_id"]:
@@ -722,7 +736,7 @@ class Conversations:
                     raise RuntimeError("CLI 返回的 session 与当前对话不一致")
                 if cancel():
                     raise Cancelled("本轮已停止")
-                self.finish(turn_id, "succeeded", text=result["text"])
+                self.finish(turn_id, "succeeded", text=result["text"], usage=result.get("usage"))
         except BaseException as error:
             traceback.print_exc()
             status = "cancelled" if isinstance(error, Cancelled) else "timed_out" if isinstance(error, DeadlineExceeded) else "failed"

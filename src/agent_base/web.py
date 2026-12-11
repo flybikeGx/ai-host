@@ -92,6 +92,12 @@ class FeedbackInput(BaseModel):
     text: str = Field(min_length=1, max_length=2000)
 
 
+class VisitInput(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+    path: str = Field(default="", max_length=200)
+    visitor_id: str = Field(default="", max_length=128)
+
+
 class ScheduleInput(BaseModel):
     model_config = ConfigDict(extra="forbid")
     agent_id: str
@@ -287,6 +293,19 @@ def create_app(config, *, background=True):
     @app.get("/api/feedback", dependencies=[Depends(page_platform_admin)])
     def list_feedback(limit: int = Query(50, ge=1, le=200)):
         return scheduler.store.list_feedback(limit)
+
+    @app.get("/api/activity", dependencies=[Depends(page_platform_admin)])
+    def activity(days: int = Query(30, ge=7, le=90)):
+        from .activity import activity_snapshot
+        return activity_snapshot(scheduler.store, app.state.governance.store, days=days)
+
+    @app.post("/api/activity/visit", status_code=201)
+    def record_visit(body: VisitInput, identity: Identity = Depends(get_page_identity)):
+        # Every authenticated page surface records a visit so activity counts
+        # all users, not just platform admins; the client visitor_id stays anonymous.
+        scheduler.store.record_page_view(path=body.path, user_id=identity.user_id,
+                                         domain_id=identity.current_domain, visitor_id=body.visitor_id)
+        return {"ok": True}
 
     from .user_models import UserModels
     user_models = UserModels(config)

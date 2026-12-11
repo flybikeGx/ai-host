@@ -380,7 +380,9 @@ class Service:
                 raise RuntimeError(f"{engine} 退出码 {code}；见 {root / 'runtime.stderr.log'} 和 runtime.jsonl")
             result = parse_dsh_output(output) if engine == "dsh" else {"text": output.read_text(encoding="utf-8"), "session_id": None}
             result.update(report_path=str(root / "report.json"), verification="not_verified")
-            self.store.update(run_id, session_id=result.get("session_id"), status="verifying", session_status="finished")
+            token_updates = {key: result["usage"][key] for key in ("input_tokens", "output_tokens", "total_tokens")
+                             if isinstance(result.get("usage"), dict) and result["usage"].get(key) is not None}
+            self.store.update(run_id, session_id=result.get("session_id"), status="verifying", session_status="finished", **token_updates)
             report = parse_agent_report(result["text"], workspace)
             result["agent_report"] = report
             if report["status"] != "completed":

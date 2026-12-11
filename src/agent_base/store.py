@@ -74,14 +74,24 @@ class Store:
                 );
                 CREATE INDEX IF NOT EXISTS conversation_events_cursor ON conversation_events(conversation_id,seq);
                 CREATE INDEX IF NOT EXISTS conversation_turns_run ON conversation_turns(run_id);
+                CREATE TABLE IF NOT EXISTS page_views (
+                    id TEXT PRIMARY KEY, at REAL NOT NULL, user_id TEXT, domain_id TEXT,
+                    path TEXT NOT NULL DEFAULT '', visitor_id TEXT NOT NULL DEFAULT ''
+                );
             """)
+            conn.execute("CREATE INDEX IF NOT EXISTS page_views_at ON page_views(at)")
             columns = {r[1] for r in conn.execute("PRAGMA table_info(runs)")}
             for name, kind in (("executor_started", "INTEGER DEFAULT 0"), ("process_pid", "INTEGER"), ("process_birth", "REAL"),
                                ("dispatched", "INTEGER DEFAULT 1"), ("work_id", "TEXT"), ("workspace", "TEXT"),
                                ("started_at", "REAL"), ("finished_at", "REAL"), ("deadline", "REAL"),
-                               ("heartbeat", "REAL"), ("session_status", "TEXT")):
+                               ("heartbeat", "REAL"), ("session_status", "TEXT"),
+                               ("input_tokens", "INTEGER"), ("output_tokens", "INTEGER"), ("total_tokens", "INTEGER")):
                 if name not in columns:
                     conn.execute(f"ALTER TABLE runs ADD COLUMN {name} {kind}")
+            turn_columns = {r[1] for r in conn.execute("PRAGMA table_info(conversation_turns)")}
+            for name in ("input_tokens", "output_tokens", "total_tokens"):
+                if name not in turn_columns:
+                    conn.execute(f"ALTER TABLE conversation_turns ADD COLUMN {name} INTEGER")
             conn.execute("CREATE INDEX IF NOT EXISTS runs_queue ON runs(status,dispatched,created)")
             conn.execute("CREATE INDEX IF NOT EXISTS runs_work ON runs(work_id,status)")
             repo_columns = {r[1] for r in conn.execute("PRAGMA table_info(repo_installations)")}
@@ -139,7 +149,8 @@ class Store:
 
     def update(self, run_id: str, **fields):
         allowed = {"status", "pid", "birth", "cancel_requested", "error", "result", "session_id", "prepared", "spec", "process_pid", "process_birth",
-                   "workspace", "started_at", "finished_at", "deadline", "heartbeat", "session_status"}
+                   "workspace", "started_at", "finished_at", "deadline", "heartbeat", "session_status",
+                   "input_tokens", "output_tokens", "total_tokens"}
         if not fields or set(fields) - allowed:
             raise ValueError("无效任务字段")
         for key in ("spec", "result"):
@@ -202,3 +213,11 @@ class Store:
             rows = conn.execute("SELECT id,text,created,username FROM feedback ORDER BY created DESC LIMIT ?",
                                 (limit,)).fetchall()
         return {"total": total, "items": [dict(row) for row in rows]}
+
+    def record_page_view(self, *, path: str = "", user_id: str | None = None,
+                         domain_id: str | None = None, visitor_id: str = "") -> None:
+        """Append one page view. ``visitor_id`` is a client-generated anonymous key
+        used for distinct-visitor counts; it never carries credentials."""
+        with self.connection() as conn:
+            conn.execute("INSERT INTO page_views(id,at,user_id,domain_id,path,visitor_id) VALUES(?,?,?,?,?,?)",
+                         (uuid.uuid4().hex, time.time(), user_id, domain_id, path or "", visitor_id or ""))
